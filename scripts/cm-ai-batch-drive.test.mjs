@@ -143,10 +143,11 @@ test('batch_start records the starting executor release and a newer one is refus
   fs.writeFileSync(logFile,rows.join('\n')+'\n');
   const before=fs.readFileSync(logFile),tasks=fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'));
   const again=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'advance');
-  assert.equal(again.status,0,again.stderr);
-  const refused=JSON.parse(again.stdout).result;
-  assert.equal(refused.outcome,'blocked');assert.equal(refused.code,'run_created_by_newer_executor');
-  assert.match(refused.reason,/此运行由 CM 99\.0\.0 创建/);
+  // Refused while the batch is being set up, before any lock, member or log write.
+  assert.equal(again.status,2,again.stdout);
+  assert.match(again.stderr,/run_created_by_newer_executor: 此运行由 CM 99\.0\.0 创建/);
+  assert.doesNotMatch(again.stderr,/批次定义、scope 或 workflow 无效/);
+  assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews','.execution','batch.lock')),false);
   assert.deepEqual(fs.readFileSync(logFile),before,'the batch log is unchanged');
   assert.deepEqual(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md')),tasks);
 });

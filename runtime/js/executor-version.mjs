@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {tagDiagnosticReason} from './cm-ai/diagnostic-reason.mjs';
 
 const RELEASE=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..','..');
@@ -20,7 +21,8 @@ const REASONS={
   [EXECUTOR_VERSION_UNAVAILABLE]:()=>'CM 安装缺少或损坏版本文件（VERSION 或 templates/cm-VERSION），无法确定执行器版本，不能新建或继续运行。请重新安装 CM：npx @aibyzero/cm-workflow@latest install（Claude 安装重新运行 install.sh）。',
   [CREATED_BY_NEWER]:({created,current})=>`此运行由 CM ${created} 创建，当前是 ${current}。旧版本不能继续新版本开的运行，原记录未改动。请把 CM 升级到 ${created} 或更新版本（npx @aibyzero/cm-workflow@${created} install），再用原运行定义恢复。`,
   [CREATED_BY_INVALID]:()=>'运行记录里的创建版本（createdBy）格式不对，不能当作旧运行继续，原记录未改动。只读查看：node scripts/cm-ai-run.mjs inspect-history --config 原运行定义.json。'};
-const fail=(code,detail={})=>{const error=new Error(code);error.code=code;error.reason=REASONS[code](detail);throw error;};
+// Tagged so a host that folds a request failure into host_request_failed still prints the reason.
+const fail=(code,detail={})=>{const error=new Error(code);error.code=code;throw tagDiagnosticReason(error,REASONS[code](detail));};
 export const validRelease=value=>typeof value==='string'&&RELEASE.test(value);
 export function compareReleases(a,b){
   if(!validRelease(a)||!validRelease(b))fail(CREATED_BY_INVALID);
@@ -30,11 +32,12 @@ export function compareReleases(a,b){
 }
 
 function readMarker(file){
-  let stat;
-  try{stat=fs.lstatSync(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+  let stat,text;
+  try{stat=fs.lstatSync(file);}catch(error){if(error.code==='ENOENT')return null;fail(EXECUTOR_VERSION_UNAVAILABLE);}
   if(!stat.isFile()||stat.size>64)fail(EXECUTOR_VERSION_UNAVAILABLE);
+  try{text=fs.readFileSync(file,'utf8');}catch{fail(EXECUTOR_VERSION_UNAVAILABLE);}
   // A Codex cachebuster (+codex.*) only names the install, never a different release.
-  const value=fs.readFileSync(file,'utf8').trim().replace(/\+[0-9A-Za-z.-]+$/,'');
+  const value=text.trim().replace(/\+[0-9A-Za-z.-]+$/,'');
   if(!validRelease(value))fail(EXECUTOR_VERSION_UNAVAILABLE);
   return value;
 }
@@ -58,6 +61,16 @@ export function checkCreatedBy(value){
   if(value===null||typeof value!=='object'||Array.isArray(value)
     ||Object.keys(value).length!==2||value.version!==CREATED_BY_VERSION||!validRelease(value.release))fail(CREATED_BY_INVALID);
   return value;
+}
+
+// Top-level keys of an execution store state. v1 predates createdBy; a v2 state
+// without it is damage (run_created_by_invalid), never read as v1.
+const STATE_KEYS=['version','identity','fingerprints','records','revision'];
+export function storeStateKeys(state,extra=[]){
+  if(state?.version!==2)return [...STATE_KEYS,...extra];
+  if(!Object.hasOwn(state,'createdBy'))fail(CREATED_BY_INVALID);
+  checkCreatedBy(state.createdBy);
+  return ['version','identity','fingerprints','createdBy','records','revision',...extra];
 }
 
 // Resume guard: an older executor must not advance a run a newer one created,

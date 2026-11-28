@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {digest,need,shape,id,hex,json,JOURNAL_PAYLOAD_LIMIT} from './effect-contract.mjs';
-import {checkCreatedBy} from '../executor-version.mjs';
+import {checkCreatedBy,storeStateKeys} from '../executor-version.mjs';
 import {fixJournalWorkflow,journalPhysicalLimit,packFixJournalPayload,unpackFixJournalState} from './review-presentation.mjs';
 export function readExecutionSnapshot({specsRoot,identity}){
   shape(identity,['repositoryId','runId']);Object.values(identity).forEach(id);
@@ -27,7 +27,7 @@ export function readExecutionSnapshot({specsRoot,identity}){
   need(Buffer.from(JSON.stringify(raw)+'\n').equals(bytes),'store_corrupt');
   const v=unpackFixJournalState(raw);
   // Read-only: a v2 run created by a newer executor is still shown, never advanced here.
-  shape(v,v.version===2?['version','identity','fingerprints','createdBy','records','revision']:['version','identity','fingerprints','records','revision']);
+  shape(v,storeStateKeys(v));
   need((v.version===1||v.version===2)&&digest(v.identity)===digest(identity),'identity_mismatch');
   if(v.version===2)checkCreatedBy(v.createdBy);
   shape(v.fingerprints,['workflow','config','inputs']);Object.values(v.fingerprints).forEach(hex);

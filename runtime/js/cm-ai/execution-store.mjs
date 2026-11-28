@@ -9,7 +9,8 @@ import { need,shape,id,hex,json,digest,freeze,JOURNAL_PAYLOAD_LIMIT } from './ef
 import { isSupportedExecutionPlatform } from './execution-platform.mjs';
 import { MiB,STATE_LIMIT,PHYSICAL_LIMIT } from './execution-store-limits.mjs';
 import {fixJournalWorkflow,journalPhysicalLimit,packFixJournalPayload,packFixJournalState,unpackFixJournalState} from './review-presentation.mjs';
-import {createdByRecord,assertResumable} from '../executor-version.mjs';
+import {createdByRecord,assertResumable,storeStateKeys,executorRelease,EXECUTOR_REASON_CODES} from '../executor-version.mjs';
+import {readExecutionSnapshot} from './execution-snapshot.mjs';
 
 const APP_ID=0x434d5831;
 const PROTOCOL_SQL='CREATE TABLE protocol(version INTEGER NOT NULL CHECK(version=1))';
@@ -53,7 +54,7 @@ function validateState(raw,options) {
   const v=json(raw,STATE_LIMIT);
   // v1: created before runs recorded their executor (shown as unknown, resumed as before).
   // v2: createdBy is fixed at creation; an older executor never advances it.
-  shape(v,v.version===2?['version','identity','fingerprints','createdBy','records','revision']:['version','identity','fingerprints','records','revision']);
+  shape(v,storeStateKeys(v));
   need(v.version===1||v.version===2,'store_version');
   if(v.version===2)assertResumable(v.createdBy);
   need(digest(v.identity)===digest(options.identity),'identity_mismatch');
@@ -201,6 +202,16 @@ function probeLegacyWriter(legacyPath){
   }
 }
 export { appendFits } from './execution-store-limits.mjs';
+// Owners call this before writing anything of their own (bindings, archive
+// directories, guards): create needs a known release; resume refuses a run a
+// newer release created. Other read failures are left to the store's own open.
+export function assertExecutorMayOpen({specsRoot,identity,create}){
+  if(create){executorRelease();return;}
+  let snapshot;
+  try{snapshot=readExecutionSnapshot({specsRoot:fs.realpathSync(specsRoot),identity:{repositoryId:identity.repositoryId,runId:identity.runId}});}
+  catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))throw error;return;}
+  if(snapshot.version===2)assertResumable(snapshot.createdBy);
+}
 export function openExecutionStore(input) {
   const options=json(input);shape(options,['specsRoot','identity','fingerprints','create']);
   shape(options.identity,['repositoryId','runId']);Object.values(options.identity).forEach(id);

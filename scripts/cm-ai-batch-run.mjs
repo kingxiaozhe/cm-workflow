@@ -23,7 +23,7 @@ import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durab
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readControlPolicy,controlTarget,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
 import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchStarted,batchMemberWorktree,batchMemberBranch} from '../runtime/js/cm-ai/batch-location.mjs';
-import {createdByRecord,assertResumable} from '../runtime/js/executor-version.mjs';
+import {createdByRecord,assertResumable,EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {declaredTaskScope,assertDeclaredScope,parseTaskScopes,sessionTaskProblem,sessionTaskReason,taskDependents} from '../runtime/js/task-scope.mjs';
 import {soloWorktreeBlocker,soloQaCounter,soloQaBase,workflowDecidesQa} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {strictPriorAttemptResolved,sameTaskPriorAttemptResolved} from '../runtime/js/cm-ai/external-run-guard.mjs';
@@ -160,7 +160,13 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const qa=findCmAiQaDecision(binding);
     return qa?.status==='skipped'||soloMember(key)&&qa?.status==='triggered'&&latestCmAiQaRun(binding)?.status==='passed';
   };
-  const first=plans.keys().next().value,planDigest=digest(config),log=path.join(config.specsDir,'运行日志.jsonl');
+  const first=plans.keys().next().value,log=path.join(config.specsDir,'运行日志.jsonl');
+  // The release that started this batch, settled before any lock or write: its
+  // batch_start row's, else the store of a first member an interrupted serial start
+  // left, else this executor (a new batch). It is part of the plan digest, so a
+  // release that predates it (or a row stripped of it) reads batch_plan_mismatch.
+  const createdBy=batchCreatedBy(config,plans,log);
+  const planDigest=createdBy===null?digest(config):digest({config,createdBy});
   const batchControlTarget=async(taskKey,state=progress())=>{
     const definition=plans.get(taskKey);need(definition,'batch_member_action_unavailable');
     if(membership.has(taskKey))bindWorktree(taskKey);
@@ -214,7 +220,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       need(row.schema_version===1&&row.repository_id===config.repositoryId
         &&row.plan_digest===planDigest,'batch_plan_mismatch');
       need(!stopped&&row.from_key===current,'batch_history_invalid');
-      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');if(Object.hasOwn(row,'created_by'))assertResumable(row.created_by);continue;}
+      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');continue;}
       need(index>0&&rows[0].phase==='batch_start','batch_history_invalid');
       if(row.phase==='batch_task_committed'){
         need(typeof row.task_commit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.task_commit),'batch_history_invalid');continue;
@@ -228,7 +234,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // The first row names the executor that started the batch. A batch whose first
   // row predates this field is resumed as before; one started by a newer
   // executor is never advanced by this one (each member store checks the same).
-  const batchStart=()=>({from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),created_by:createdByRecord()});
+  const batchStart=()=>({from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{})});
   function record(phase,data){
     const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','decision','--phase',phase,
       '--runtime',runtime,'--project-root',config.codeProject,'--specs-dir',config.specsDir,'--run-id',config.batchId,
@@ -261,7 +267,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     for(const [index,row] of rows.entries()){
       need(row.schema_version===1&&row.repository_id===config.repositoryId&&row.plan_digest===planDigest,'batch_plan_mismatch');
       need(!stopped&&plans.has(row.from_key),'batch_history_invalid');
-      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');if(Object.hasOwn(row,'created_by'))assertResumable(row.created_by);continue;}
+      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');continue;}
       need(index>0&&rows[0].phase==='batch_start','batch_history_invalid');
       if(row.phase==='batch_task_committed'){
         need(typeof row.task_commit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.task_commit),'batch_history_invalid');continue;
@@ -1147,6 +1153,21 @@ function checkSoloQaCheckpoints(config,plans,groups,workflows){
       reason:`${key}: 单独在 worktree 里开发时 QA 可能按固定检查点触发（${rule}），批次没有 QA 修复出口；让它在主目录串行（用 cm-ai-batch-plan.mjs 带 --workflow-config 重新生成）`});
     counter.place(groupOf.has(key)?'solo':'main',scope,{workflow,hostDecides:workflowDecidesQa(workflow)||Boolean(config.controlPolicy)});
   }
+}
+export function batchCreatedBy(config,plans,log){
+  let start=null;
+  if(fs.existsSync(log))scanRows(log,row=>{if(start===null&&row?.workflow==='cm-ai'&&row.event==='decision'
+    &&row.phase==='batch_start'&&row.run_id===config.batchId)start=row;});
+  if(start)return Object.hasOwn(start,'created_by')?(assertResumable(start.created_by),start.created_by):null;
+  for(const plan of plans.values()){
+    let snapshot;
+    try{snapshot=readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:plan.identity.repositoryId,runId:plan.identity.runId}});}
+    // An unreadable member is left to its own open; only a release refusal stops here.
+    catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))throw error;continue;}
+    if(snapshot.version!==2)return null;
+    assertResumable(snapshot.createdBy);return snapshot.createdBy;
+  }
+  return createdByRecord();
 }
 function acquireBatchLock(config){
   const directory=path.join(config.specsDir,'.reviews','.execution');fs.mkdirSync(directory,{recursive:true,mode:0o700});

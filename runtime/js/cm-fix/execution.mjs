@@ -20,7 +20,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {randomUUID,createHash} from 'node:crypto';
 import {types} from 'node:util';
-import {openExecutionStore} from '../cm-ai/execution-store.mjs';
+import {openExecutionStore,assertExecutorMayOpen} from '../cm-ai/execution-store.mjs';
+import {executorRelease} from '../executor-version.mjs';
 import {inspectFixQaSource,readFixQaSourceHistory,qaFixIdentity,fixQaDiagnosisEvidence} from './qa-source.mjs';
 import {digest,id,json,need,shape,text,validIdentity,requestFor,failureCode} from '../cm-ai/effect-contract.mjs';
 import {createFixReproduction,inspectFixReproduction} from './reproduce.mjs';
@@ -224,6 +225,12 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   need(!Object.hasOwn(originalConfiguration,'archiveMode'),'invalid_fix_config');
   const configuration=json({...originalConfiguration,...(bare?{archiveMode:'bare'}:{})});
   need(typeof create==='boolean','invalid_input');
+  // Before the archive directory, evidence archiving or the run guard below write anything.
+  if(!inspectionSnapshot){
+    if(create)executorRelease();
+    else{let root=null;try{root=fixArchiveRoot(options.specsRoot,configuration.reproduction.cwd,false);}catch{}
+      if(root)assertExecutorMayOpen({specsRoot:root,identity,create:false});}
+  }
   const specsRoot=fixArchiveRoot(options.specsRoot,configuration.reproduction.cwd,create);
   shape(configuration,['hostContextId','defect','reproduction',...(Object.hasOwn(configuration,'externalModels')?['externalModels']:[]),...(Object.hasOwn(configuration,'executionPolicy')?['executionPolicy']:[]),
     ...(bare?['archiveMode']:[]),

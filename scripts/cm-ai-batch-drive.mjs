@@ -41,6 +41,7 @@ import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHo
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {HOST_ANSWER_TIMEOUT_DEFAULT_MS,hostAnswerTimeoutMs} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 
 // PLAN.liveEvidence: fresh current-session evidence; see docs/live-evidence-drivers.md.
@@ -195,7 +196,10 @@ function preflight(){
     // Use the batch owner's selection/parallel-group validator without opening a run.
     createCmAiBatch({configuration:batch,executionFor:async()=>({}),bootstrapKeys:Object.keys(bundle.bootstraps??{}),workflows:bundle.workflows,
       logHome:path.join(batch.specsDir,'.reviews','host-log-mirror')});
-  }catch(error){stop(2,`批次定义、scope 或 workflow 无效: ${error.code??error.message}${error.code==='protected_scope'&&typeof error.reason==='string'?`；${error.reason}`:''}`);}
+  }catch(error){
+    // A release refusal is not an invalid definition: show its own exit (upgrade or reinstall).
+    if(EXECUTOR_REASON_CODES.has(error?.code))stop(2,`${error.code}: ${error.reason}`);
+    stop(2,`批次定义、scope 或 workflow 无效: ${error.code??error.message}${error.code==='protected_scope'&&typeof error.reason==='string'?`；${error.reason}`:''}`);}
   const log=path.join(batch.specsDir,'运行日志.jsonl');
   // Members the batch already rescheduled into a serial second generation
   // (batch_member_blocked). Their gen-2 run starts fresh at attempt 1.
