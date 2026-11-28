@@ -198,3 +198,53 @@ test('a batch takes its release from batch_start, else from a member an interrup
   fs.writeFileSync(log,row('99.0.0'));
   assert.throws(()=>batchCreatedBy(config,plans,log),error=>error.code==='run_created_by_newer_executor');
 });
+
+// A batch host settles its release when built and again under batch.lock: a row or
+// member another executor wrote in between (long-lived host, race) stops it there.
+function batchProject(t){
+  const root=temp(t,'cm-batch-release-'),specsDir=path.join(root,'specs'),codeProject=path.join(root,'code');
+  fs.mkdirSync(path.join(specsDir,'1.work'),{recursive:true});fs.mkdirSync(codeProject);
+  for(const name of ['requirements.md','design.md'])fs.writeFileSync(path.join(specsDir,'1.work',name),'# Fixture\n');
+  fs.writeFileSync(path.join(specsDir,'1.work','tasks.md'),'- [ ] T-001: first\n  - 范围: `a.mjs`\n');
+  fs.writeFileSync(path.join(codeProject,'requirements.md'),'# Fixture\n');
+  return {root,specsDir,codeProject,batch:{version:1,repositoryId:'r',batchId:'release-batch',specsDir,codeProject,
+    tasks:[{feature:'1.work',taskId:'T-001',scope:['a.mjs'],requirements:['requirements.md']}]}};
+}
+const approve=async f=>{const {buildManifest}=await import('./cm-spec-manifest.mjs');
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));};
+const startRow=release=>JSON.stringify({schema_version:1,workflow:'cm-ai',event:'decision',phase:'batch_start',run_id:'release-batch',
+  created_by:{version:1,release}})+'\n';
+test('a built batch host re-checks its release under the lock and writes nothing when it changed',async t=>{
+  const {createCmAiBatch}=await import('./cm-ai-batch-run.mjs');
+  const f=batchProject(t);await approve(f);
+  const lock=path.join(f.specsDir,'.reviews','.execution','batch.lock'),log=path.join(f.specsDir,'运行日志.jsonl');
+  for(const change of [()=>fs.writeFileSync(log,startRow('99.0.0')),()=>{
+    // An older executor's first member (v1, no createdBy) written after this host was built.
+    const {openExecutionStore}=awaited.store;const runId=`task-${digest({batchId:'release-batch',task:'1.work/T-001'}).slice(0,48)}`;
+    const ident={repositoryId:'r',runId};openExecutionStore({specsRoot:f.specsDir,identity:ident,fingerprints,create:true}).close();
+    const file=path.join(f.specsDir,'.reviews','.execution',runId,'state.json'),{revision,createdBy,...data}=JSON.parse(fs.readFileSync(file,'utf8'));
+    const v1={...data,version:1};fs.writeFileSync(file,JSON.stringify({...v1,revision:digest(v1)})+'\n');}]){
+    for(const name of ['.reviews'])fs.rmSync(path.join(f.specsDir,name),{recursive:true,force:true});fs.rmSync(log,{force:true});
+    const batch=createCmAiBatch({configuration:f.batch,executionFor:async()=>{throw Error('no member may open');},logHome:path.join(f.root,'logs')});
+    change();const before=fs.existsSync(log)?fs.readFileSync(log):null;
+    await assert.rejects(batch.handle({requestId:'r1',operation:'advance'}),
+      error=>['run_created_by_newer_executor','batch_history_changed'].includes(error.code));
+    assert.equal(fs.existsSync(lock),false,'the lock is released');
+    assert.deepEqual(fs.existsSync(log)?fs.readFileSync(log):null,before,'no row written');
+  }
+});
+const awaited={store:await import('../runtime/js/cm-ai/execution-store.mjs')};
+
+test('the batch host entry shows the upgrade exit of a release refusal',async t=>{
+  const f=batchProject(t);await approve(f);
+  fs.writeFileSync(path.join(f.specsDir,'运行日志.jsonl'),startRow('99.0.0'));
+  const config=path.join(f.root,'batch.json');fs.writeFileSync(config,JSON.stringify({batch:f.batch,workflows:{'1.work/T-001':null}}));
+  const {spawnSync}=await import('node:child_process'),{configFingerprint}=await import('../runtime/js/cm-ai/codex-config.mjs');
+  const review=path.join(f.root,'review.json');fs.writeFileSync(review,JSON.stringify({model:'fixture',preflight:{passed:true,cli_model:'fixture',
+    prompt_transport:'stdin',config_fingerprint:configFingerprint({cwd:f.codeProject,model:'fixture'})}}));
+  const result=spawnSync(process.execPath,[path.join(repo,'scripts','cm-ai-batch-host.mjs'),'serve','--config',config,'--host-context','h',
+    '--allow-development','--review-config',review],{encoding:'utf8',input:'',timeout:60000});
+  assert.equal(result.status,1,result.stderr);
+  const error=JSON.parse(result.stderr.trim().split('\n').at(-1)).error;
+  assert.equal(error.code,'run_created_by_newer_executor',result.stderr);assert.match(error.reason,/此运行由 CM 99\.0\.0 创建/);
+});

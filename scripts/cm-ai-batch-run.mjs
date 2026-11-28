@@ -878,6 +878,9 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       catch(error){if(request.operation==='retry_review'&&error?.code==='batch_locked')return Object.freeze({outcome:'rejected',
         code:'review_retry_target_changed',staleRetry:true,batchId:config.batchId,taskKey:request.taskKey,operation:'retry_review',
         reason:'状态已变，未自动重试：另一个驾驶员正在推进本批次；本次没有派发任何操作'});throw error;}
+      // Re-settle the release under the lock: another executor may have written the
+      // first row or member since this host was built (a long-lived host or a race).
+      need(digest(batchCreatedBy(config,plans,log))===digest(createdBy),'batch_history_changed');
       const result=await (async()=>{
       const initial=progress();liveKey=initial.current;
       // A driver's timed rate-limit retry: checked against the frozen batch and member
