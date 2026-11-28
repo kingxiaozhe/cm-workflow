@@ -22,7 +22,8 @@
 // start itself (`disable-model-invocation`) get a rule with `invoke`. When one fits, the
 // hook tells the model to read that skill's SKILL.md and follow it (mode "direct"), or to
 // ask the user first (mode "ask"), and shows the user one line saying so. Whether it fits
-// is judged by Jev when a TypeSafe key exists (cm-skill-judge.mjs: first 500 characters
+// is judged by the rule's keywords; only when the local file says "judge": true (off by
+// default since 2026-11-27) and a TypeSafe key exists does Jev judge (cm-skill-judge.mjs: first 500 characters
 // only, never a message that looks like it holds a secret, 3 seconds at most), else and
 // on any Jev failure by the rule's keywords. Only the pinned author version is started.
 import fs from 'node:fs';
@@ -149,7 +150,9 @@ export function loadRules({env=process.env,rulesFile=defaultRulesPath()}={}){
   const replaced=new Set(user.map(rule=>rule.id));
   const cm=(Array.isArray(defaults.value?.rules)?defaults.value.rules:[])
     .map(rule=>normalizeRule(rule,false)).filter(rule=>rule&&!disabled.has(rule.id)&&!replaced.has(rule.id));
-  return {enabled:true,rules:[...user,...cm],judge:settings.judge!==false,localError:null,defaultsError:defaults.error??(defaults.missing?'missing':null),
+  // Jev is opt-in (2026-11-27, maintainer): message text leaves the machine only after the
+  // user writes "judge": true, not merely because a TypeSafe key happens to be set.
+  return {enabled:true,rules:[...user,...cm],judge:settings.judge===true,judgeSet:typeof settings.judge==='boolean',localError:null,defaultsError:defaults.error??(defaults.missing?'missing':null),
     userCount:user.length,disabledCount:disabled.size,cmCount:cm.length};
 }
 
@@ -499,7 +502,7 @@ export function refresh({env=process.env,write=text=>process.stdout.write(text)}
   if(!hintsInstalled(env))return 0;
   if(runningFromCopy(env)){write(`⚠ 这是运行副本本身（${installDir(env)}），拿不到已装版本，未刷新；请运行已装 CM 里的 cm-skill-hints.mjs refresh\n`);return 1;}
   try{copyInstall(env);}
-  catch(error){write(`⚠ 技能提醒运行副本未刷新（${installDir(env)}）：${error.message}；可稍后运行 ${refreshCommand()}\n`);return 1;}
+  catch(error){write(`⚠ 技能提醒运行副本未刷新（${installDir(env)}）：${error.message}；可稍后运行 ${refreshCommand()}。${OLD_COPY_NOTE(env)}\n`);return 1;}
   write(`技能提醒：运行副本已刷新（${installDir(env)}）。\n`);
   return 0;
 }
@@ -519,8 +522,10 @@ export async function enable({env=process.env,hosts=HOSTS,node=process.execPath,
     write(noted.warning);
     if(requireRecord)return 1;
   }
+  // A copy already there (another host's) keeps running when this copy fails.
+  const hadCopy=fs.existsSync(path.join(installDir(env),SCRIPT_NAME));
   try{copyFiles(env);}
-  catch(error){write(`✗ 复制提醒脚本到 ${installDir(env)} 失败：${error.message}\n`);return 1;}
+  catch(error){write(`✗ 复制提醒脚本到 ${installDir(env)} 失败：${error.message}${hadCopy?`。${OLD_COPY_NOTE(env)}`:''}\n`);return 1;}
   let failed=0;
   const done=[];
   for(const host of hosts){
@@ -617,7 +622,10 @@ async function noteRecord(env,add,{lockWaitMs,beforeReplace,lock}={}){
 }
 
 const OFF_NOTE=env=>`关掉提醒：在 ${localPath(env)} 写 {"enabled": false}`;
-const TYPESAFE_NOTE='有 TypeSafe 密钥时，handoff、wayfinder、improve-codebase-architecture 三个作者技能会把消息前 500 字发给 TypeSafe 判断。';
+// Versions before 2026-11-27 send to Jev with just a key and no "judge" field; every
+// version honours "judge": false, so that is the way to stop an old copy at once.
+const OLD_COPY_NOTE=env=>`旧副本仍在运行：旧版本只要有 TypeSafe 密钥就会把消息前 500 字发给 Jev；想立刻停止外发，在 ${localPath(env)} 写 "judge": false`;
+const TYPESAFE_NOTE='handoff、wayfinder、improve-codebase-architecture 三个作者技能默认只用本机关键词判断，不外发；在本地文件写 "judge": true 且有 TypeSafe 密钥时，才把消息前 500 字发给 TypeSafe 判断。';
 
 // Why an install must not add the hook now, or null. `optOut` is the user skipping this
 // run; `off` is "enabled": false; `pause` is a local file CM cannot use, so it does nothing.
@@ -701,11 +709,18 @@ export function statusText({env=process.env,rulesFile=defaultRulesPath()}={}){
     :gate?.pause?`  安装时自动挂：暂停（${gate.pause}）`
     :settled.state==='invalid'?`  安装时自动挂：暂停（${autoPath(env)} 异常：${settled.reason}）`
     :`  安装时自动挂：开；已处理过：${settled.hosts.length?`${settled.hosts.map(host=>LABEL[host]).join('、')}（这些端不会再被自动挂上）`:'无'}`);
+  // Whether the copy the hook runs may be an older version than this one.
+  let unverified=false;
   if(!hintsInstalled(env))lines.push('  运行副本：未建（还没开启）');
-  else if(runningFromCopy(env))lines.push('  ⚠ 这是从运行副本本身查的，无法核验它与已装版本是否一致；请用已装 CM 里的 cm-skill-hints.mjs status');
-  else{
+  else if(runningFromCopy(env)){
+    unverified=true;
+    lines.push('  ⚠ 这是从运行副本本身查的，无法核验它与已装版本是否一致；请用已装 CM 里的 cm-skill-hints.mjs status');
+  }else{
     const kind=copyDirKind(env);
     const stale=kind==='dir'?staleCopies(env):[];
+    // Only the hook script decides whether to send; a differing rules table alone does not.
+    // A missing script cannot run, so it sends nothing either.
+    unverified=kind==='other'||(stale.includes(SCRIPT_NAME)&&fs.existsSync(path.join(installDir(env),SCRIPT_NAME)));
     lines.push(kind==='missing'?`  ⚠ 运行副本缺失（${installDir(env)}），钩子跑不起来；运行 ${refreshCommand()} 补上`
       :kind==='other'?`  ⚠ 运行副本目录不是普通目录（${installDir(env)}），CM 不会写进去；请移走后运行 ${refreshCommand()}`
       :stale.length?`  ⚠ 运行副本与已装版本不一致（${stale.join('、')}）；运行 ${refreshCommand()} 刷新`
@@ -713,8 +728,10 @@ export function statusText({env=process.env,rulesFile=defaultRulesPath()}={}){
   }
   if(loaded.enabled){
     lines.push(`  对照表：CM 自带 ${loaded.defaultsError?`读取失败（${loaded.defaultsError}）`:`${loaded.cmCount} 条`}；用户自加 ${loaded.userCount} 条；关掉自带 ${loaded.disabledCount} 条`);
-    lines.push(loaded.judge?'  自动调用：有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词'
-      :`  自动调用：已关 Jev（${localPath(env)} 里 judge 为 false），只用关键词`);
+    // An unset judge means "off" only for this version; the old copy may still send.
+    lines.push(unverified&&!loaded.judgeSet?`  自动调用：运行副本未刷新，实际按旧副本判断。${OLD_COPY_NOTE(env)}`
+      :loaded.judge?`  自动调用：已开 Jev（${localPath(env)} 里 judge 为 true），有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词`
+      :`  自动调用：只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）`);
   }
   return lines.join('\n')+'\n';
 }

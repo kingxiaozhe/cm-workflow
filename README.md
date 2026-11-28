@@ -17,6 +17,10 @@
 
 ## 最近更新
 
+**未发布**
+
+- **技能自动调用默认不再外发**：handoff、wayfinder、improve-codebase-architecture 三个技能默认只用本机关键词判断；要用 TypeSafe 的 Jev 判断，在 `~/.cm-workflow/skill-hints.local.json` 写 `"judge": true`。升级没换掉的旧钩子仍可能外发，`cm-check` 会提示，写 `"judge": false` 可立即停止；换过 `CM_WORKFLOW_HOME` 的，旧目录的钩子 CM 查不出来，需要自己检查。详见[更新日志](CHANGELOG.md)。
+
 **0.22.0**
 
 - **新运行记下 CM 版本**：`cm-ai`、`cm-fix`、`cm-prd`、`cm-test`、`cm-refactor`、`cm-init`、`cm-idea` 新开的运行和会话会记下是哪个版本开的；旧版本不能继续新版本开的运行，会直接说明要升级到哪个版本。升级前开的运行照常继续。详见[更新日志](CHANGELOG.md)。

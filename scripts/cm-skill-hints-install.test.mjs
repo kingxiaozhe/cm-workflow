@@ -99,7 +99,7 @@ for (const [script, scripts, host] of [
       assert.match(bytesOf(own) ?? '', new RegExp(`skill-hints/cm-skill-hints\\.mjs hook --host ${host}`));
       assert.doesNotMatch(bytesOf(other) ?? '', /cm-skill-hints/);
       assert.ok(fs.existsSync(path.join(box.copy, 'cm-skill-hints.mjs')));
-      assert.match(output(result), /已给 (Claude|Codex) 挂上技能提醒钩子.*--no-skill-hints.*TypeSafe/);
+      assert.match(output(result), /已给 (Claude|Codex) 挂上技能提醒钩子.*--no-skill-hints.*默认只用本机关键词判断，不外发；在本地文件写 "judge": true 且有 TypeSafe 密钥时/);
       if (host === 'codex') assert.match(output(result), /确认信任/);
       assert.ok(!fs.existsSync(box.trust) || !/cm-skill-hints/.test(bytesOf(box.trust)), 'CM never trusts the hook for the user');
     });

@@ -409,7 +409,8 @@ keyword table and, when a skill fits, shows you a one-line hint such as
 (`systemMessage`) and is not added to the model's context. For these hints,
 matching is local keyword and optional regex matching: nothing is sent anywhere
 and no tokens are spent on it. The three auto-started skills below are the
-exception: when a TypeSafe key is available, the first 500 characters of each
+exception, and only when you opt in: by default they are judged by keywords too and
+nothing is sent. With `"judge": true` in your local file and a TypeSafe key available, the first 500 characters of each
 message are sent to TypeSafe's Jev to judge them. Messages over 2000 characters and text inside ``` fences are
 skipped, at most two skills are hinted per message, and each skill at most once
 per session. Sessions that CM itself launches set `CM_SKILL_HINTS=off`.
@@ -425,7 +426,11 @@ version is installed for that host:
   first and to read the skill only after you agree
   (`🤖 技能自动调用：已让模型先问你要不要用 /wayfinder`).
 
-Whether one of them fits is judged by TypeSafe's Jev when a TypeSafe key is
+Whether one of them fits is judged by the keyword table unless you turn Jev on.
+Jev is off by default: write `"judge": true` in
+`~/.cm-workflow/skill-hints.local.json` (or in `skill-hints.local.json` under
+`$CM_WORKFLOW_HOME` when you set it; that directory then replaces `~/.cm-workflow` for
+this switch as for every other setting) to let TypeSafe's Jev judge when a TypeSafe key is
 available (`TYPESAFE_API_KEY`, or on macOS a keychain item named
 `TYPESAFE_API_KEY` for your user). Only the first 500 characters of the message
 are sent. A message is kept local, and the keyword table decides for it, when:
@@ -449,13 +454,24 @@ no recognisable shape and no credential word; look-alike letters from other scri
 swapped or digit-for-letter characters (`passXword`, `t0ken`); escapes and encodings
 (`pass%77ord`); text reordered with bidirectional controls; other wording or languages. Jev gets at most 3
 seconds, with a second request when the first fails or has not answered within 1
-second. Without a key, on a credential-looking message, or when Jev fails, the
+second. With Jev off (the default), without a key, on a credential-looking message, or when Jev fails, the
 same keyword table decides. A message that opens with a command (`/handoff …`) is
-left to the host. `"judge": false` in your local file keeps it to keywords even
-with a key. The log records which skill was started and whether Jev or keywords
+left to the host. A key alone never turns Jev on. The log records which skill was started and whether Jev or keywords
 decided, never the message or the key.
 
-Installers turn it on by default. `install.sh` and `install.ps1` add the hook to
+Installers wire the hook by default (Jev stays off). If a later install cannot
+refresh the copy the hook runs, the old copy keeps running and, from a version before
+Jev went opt-in, still sends with just a key: the install and `status` warn you, and
+`"judge": false` stops it at once.
+
+Known gap: CM cannot see which `CM_WORKFLOW_HOME` your Claude or Codex process starts
+with. If you changed it after hints were wired, a hook from the old directory may still
+be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and `status` does not report
+it; that old hook reads the local file under the directory its host process starts
+with, and from a version before Jev went opt-in it still sends with just a key. Look
+for `skill-hints/cm-skill-hints.mjs hook` entries in those files and remove any you do
+not want, or write `"judge": false` in `skill-hints.local.json` under every CM
+directory you use. `install.sh` and `install.ps1` add the hook to
 `~/.claude/settings.json`, and `install-codex.sh` adds it to `~/.codex/hooks.json`,
 once per host; the output says so in one line, with how to turn hints off and the
 TypeSafe note above. Codex asks you to trust the new hook the first time it runs;

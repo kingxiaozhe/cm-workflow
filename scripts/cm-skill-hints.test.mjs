@@ -331,10 +331,52 @@ test('status reports wiring, switch and table counts',async t=>{
   let text=statusText({env:f.env,rulesFile:f.rulesFile});
   assert.match(text,/Claude 未挂，Codex 未挂；开关 开/);
   assert.match(text,/CM 自带 3 条；用户自加 1 条；关掉自带 1 条/);
-  assert.match(text,/自动调用：有 TypeSafe 密钥/);
+  assert.match(text,/自动调用：只用本机关键词（默认不开 Jev/);
+  fs.writeFileSync(localPath(f.env),JSON.stringify({judge:true}));
+  assert.match(statusText({env:f.env,rulesFile:f.rulesFile}),/自动调用：已开 Jev.*有 TypeSafe 密钥/);
   fs.writeFileSync(localPath(f.env),JSON.stringify({enabled:false}));
   text=statusText({env:f.env,rulesFile:f.rulesFile});
   assert.match(text,/开关 关/);
+});
+
+// Review 2026-11-27: a refresh that fails leaves the old copy running, and versions before
+// Jev went opt-in send with just a key. Status and the warning must not claim keywords only.
+test('a stale or unrefreshable copy is not reported as keywords only, and says how to stop sending',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(installDir(f.env),{recursive:true});
+  fs.writeFileSync(path.join(installDir(f.env),SCRIPT_NAME),'// old version\n');
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  assert.doesNotMatch(text,/只用本机关键词/);
+  assert.match(text,/自动调用：运行副本未刷新.*旧副本.*"judge": false/);
+  fs.mkdirSync(path.join(installDir(f.env),'cm-config-lock.mjs','blocker'),{recursive:true});
+  let out='';
+  assert.equal(refresh({env:f.env,write:text=>{out+=text;}}),1);
+  assert.match(out,/未刷新.*旧副本仍在运行.*"judge": false/);
+});
+
+// Review round 2: only the hook script decides whether to send, so a rules table that
+// differs alone does not mean an old sender is running.
+test('a copy that differs only in its rules table is not reported as an old sender',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(installDir(f.env),{recursive:true});
+  fs.copyFileSync(new URL(`./${SCRIPT_NAME}`,import.meta.url),path.join(installDir(f.env),SCRIPT_NAME));
+  fs.writeFileSync(path.join(installDir(f.env),RULES_NAME),'{}\n');
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  assert.match(text,/运行副本与已装版本不一致/);
+  assert.doesNotMatch(text,/旧副本仍在运行/);
+  assert.match(text,/自动调用：只用本机关键词/);
+});
+
+// Review round 2: a first enable for a second host that cannot copy leaves the first
+// host's old copy running, so it warns like a failed refresh.
+test('enable that cannot copy over an existing old copy says the old copy may still send',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(installDir(f.env),{recursive:true});
+  fs.writeFileSync(path.join(installDir(f.env),SCRIPT_NAME),'// old version\n');
+  let out='';
+  const code=await enable({env:f.env,hosts:['codex'],write:text=>{out+=text;},copyFiles:()=>{throw new Error('blocked');}});
+  assert.equal(code,1);
+  assert.match(out,/复制提醒脚本.*失败.*旧副本仍在运行.*"judge": false/);
 });
 
 test('CM-launched Claude and Codex sessions carry the off switch',async()=>{
@@ -699,8 +741,10 @@ const INVOKE_RULES={version:1,rules:[
     fallback:{skill:'cm-prd',reason:'拆规格'},invoke:{mode:'ask',when:'拆决策票',near:'排个计划'}},
   {id:'fix-bug',skill:'cm-fix',keywords:['修这个 bug'],reason:'先复现'},
 ]};
-function invoking(t,{installed=['handoff','wayfinder'],local,answer={none:1},key='fake-key'}={}){
-  const f=fixture(t,{rules:INVOKE_RULES,local,authorNames:['handoff','wayfinder'],
+// Jev is off unless the local file says "judge": true, so these fixtures turn it on;
+// `jev:false` leaves the field out to check the default.
+function invoking(t,{installed=['handoff','wayfinder'],local,jev=true,answer={none:1},key='fake-key'}={}){
+  const f=fixture(t,{rules:INVOKE_RULES,local:jev?{judge:true,...local}:local,authorNames:['handoff','wayfinder'],
     authorSkills:installed.flatMap(name=>[['.claude/skills',name],['.agents/skills',name]])});
   const calls=[];
   const fetchImpl=async(url,options)=>{
@@ -796,8 +840,8 @@ test('a skill that is not the installed author version is never judged or starte
   assert.equal(none.calls.length,0);
 });
 
-test('judge:false, no key or a missing judge module all fall back to keywords without a call',async t=>{
-  for(const options of [{local:{judge:false}},{key:''}]){
+test('Jev is off by default; judge:false, no key or a missing judge module also fall back to keywords without a call',async t=>{
+  for(const options of [{jev:false},{jev:false,local:{rules:[]}},{local:{judge:false}},{key:''}]){
     const f=invoking(t,{...options,answer:{handoff:1}});
     assert.equal(await f.run('今天先到这'),null);
     assert.match((await f.run('会话太长了',{session:'s2'})).systemMessage,/已让模型用 \/handoff/);
