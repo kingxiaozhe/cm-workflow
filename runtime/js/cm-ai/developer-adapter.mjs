@@ -6,7 +6,7 @@ import {createCmAiTaskLearningApplication,createCmAiTaskLearningRetrospective} f
 import {readSpecificationMaterial} from './specification-material.mjs';
 import {readCarriedReview} from './reviewed-evidence-supersession-record.mjs';
 import {splitRequirementReport} from './requirement-evidence.mjs';
-import {VERDICT_RULES} from './codex-review-adapter.mjs';
+import {VERDICT_RULES} from './review-verdict-rules.mjs';
 
 const LIMIT=10*1024*1024;
 // The independent reviewer rejects on the same rules (VERDICT_RULES). Real runs

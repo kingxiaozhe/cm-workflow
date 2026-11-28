@@ -4,8 +4,10 @@
 // carries the shared VERDICT_RULES and the checklist, not a drifting copy.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// Load the runner first: it reaches the developer adapter through an import cycle.
+import '../runtime/js/cm-ai/task-runner.mjs';
 import {SELF_REVIEW,buildDeveloperPrompt} from '../runtime/js/cm-ai/developer-adapter.mjs';
-import {VERDICT_RULES} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {VERDICT_RULES} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 
 function request(payload){

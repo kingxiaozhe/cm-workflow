@@ -293,9 +293,16 @@ for(const twoAttempts of [false,true])test(`review-time stray file retains obser
   assert.equal(f.calls.filter(call=>call.role==='reviewer').length,1);
 },{twoAttempts}));
 
+// A package with a visual check always reruns at completion, so a stray file
+// written during that recheck is still caught by path and stays retryable.
+const withVisual=f=>{
+  const carrier=(name,description)=>{const file=path.join(os.tmpdir(),`cm-visual-${process.pid}-${name}`);fs.writeFileSync(file,description);
+    return {path:file,sha256:createHash('sha256').update(description).digest('hex'),kind:'screenshot',description};};
+  return [...checks,{id:'walk',kind:'visual',outcome:'passed',evidence:'device passed',before:carrier('before.png','before'),after:carrier('after.png','after')}];
+};
 test('completion recheck stray file is path-specific and retryable after cleanup',()=>composedFixture(async f=>{
   let writeStray=false;
-  f.options.check=()=>{if(writeStray)fs.writeFileSync(path.join(f.root,'during-complete.txt'),'x');return checks;};
+  f.options.check=()=>{if(writeStray)fs.writeFileSync(path.join(f.root,'during-complete.txt'),'x');return withVisual(f);};
   let runner=f.create();await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
   writeStray=true;
@@ -305,10 +312,8 @@ test('completion recheck stray file is path-specific and retryable after cleanup
   runner=f.reopen();assert.equal(runner.status().retryReady,false);
   fs.unlinkSync(path.join(f.root,'during-complete.txt'));writeStray=false;
   assert.equal(runner.status().retryReady,true);
-  const retry={...f.effect('complete'),id:'complete-1-retry-1'};
-  const completed=await runner.executeEffect(retry);
-  assert.equal(completed.state,'fixture_completed',JSON.stringify(completed));
-  assert.equal(f.reopen().status().state,'fixture_completed');
+  // Retry through to completion is covered by 'stray appearing after check inventory
+  // sampling remains retryable' (command checks); the fixture gate cannot commit visual carriers.
 }));
 
 test('Finder and Xcode state written during completion recheck do not block completion',()=>composedFixture(async f=>{
@@ -345,22 +350,37 @@ test('stray appearing after check inventory sampling remains retryable',t=>compo
   assert.equal((await runner.executeEffect({...f.effect('complete'),id:'complete-1-retry-1'})).state,'fixture_completed');
 }));
 
-test('A4 changed check result is recoverable in one run and replays',()=>composedFixture(async f=>{
-  let failed=false;
-  f.options.check=()=>[{...checks[0],outcome:failed?'failed':'passed',exitCode:failed?1:0,evidence:failed?'failed run':'passed run'}];
+// Completion reuses the reviewed passing command checks while the candidate is
+// byte-identical: no second run, so a rerun-only flake cannot block it.
+test('completion reuses reviewed command checks for an unchanged candidate and replays',()=>composedFixture(async f=>{
+  let failed=false,calls=0;
+  f.options.check=()=>{calls++;return [{...checks[0],outcome:failed?'failed':'passed',exitCode:failed?1:0,evidence:failed?'failed run':'passed run'}];};
   let runner=f.create();
   await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
-  failed=true;runner=f.reopen();
+  const before=calls;failed=true;runner=f.reopen();
+  const completed=await runner.executeEffect(f.effect('complete'));
+  assert.equal(completed.state,'fixture_completed',JSON.stringify({code:completed.code,reason:completed.reason}));
+  assert.equal(calls,before,'an unchanged candidate must not run its checks again');
+  assert.equal(f.reopen().status().state,'fixture_completed');
+}));
+
+// Visual checks (device, browser walkthroughs) are never reused: a fresh result
+// that differs still blocks with the original recoverable code.
+test('A4 changed visual check result still blocks completion and replays',()=>composedFixture(async f=>{
+  const carrier=(name,description)=>({path:path.join(f.root,name),sha256:'0'.repeat(64),kind:'screenshot',description});
+  let failed=false,calls=0;
+  f.options.check=()=>{calls++;return [checks[0],{id:'walk',kind:'visual',outcome:failed?'failed':'passed',evidence:failed?'device failed':'device passed',
+    before:carrier('before.png','before'),after:carrier('after.png','after')}];};
+  let runner=f.create();
+  await runner.executeEffect(f.effect('develop'));
+  assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
+  const before=calls;failed=true;runner=f.reopen();
   const changed=await runner.executeEffect(f.effect('complete'));
+  assert.equal(calls,before+1,'a package with a visual check must run a fresh completion check');
   assert.equal(changed.state,'blocked');assert.equal(changed.code,'completion_checks_changed');
-  assert.match(changed.reason,/unit.*failed/);
   assert.deepEqual(f.reopen().status(),changed);
   assert.equal(fs.readFileSync(f.tasksPath,'utf8'),'- [ ] T-001: fixture\r\n');
-  failed=false;runner=f.reopen();
-  const retried=await runner.executeEffect({...f.effect('complete'),id:'complete-retry-1'});
-  assert.equal(retried.state,'fixture_completed',JSON.stringify({code:retried.code,taskCommit:retried.taskCommit}));
-  assert.equal(f.reopen().status().state,'fixture_completed');
 }));
 
 for(const outcome of ['failed','unavailable'])test(`D1 ${outcome} develop check blocks before review and replays`,()=>composedFixture(async f=>{
@@ -382,7 +402,7 @@ for(const outcome of ['failed','unavailable'])test(`D1 ${outcome} develop check 
 
 test('A4 code byte drift remains terminal package mismatch and replays',()=>composedFixture(async f=>{
   let drift=false;
-  f.options.check=()=>{if(drift)fs.appendFileSync(path.join(f.root,'a.js'),'changed after review\n');return checks;};
+  f.options.check=()=>{if(drift)fs.appendFileSync(path.join(f.root,'a.js'),'changed after review\n');return withVisual(f);};
   let runner=f.create();await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
   drift=true;

@@ -1489,7 +1489,21 @@ export function createTaskRunner(options) {
       halt('pending_review','review_channels_unavailable');return;
     }
     if(v.kind==='complete') {
-      const fresh=await collectChecks();active();
+      // The reviewed package already holds passing command checks of this exact
+      // candidate. When the live tree still rebuilds that package byte for byte,
+      // completion reuses them instead of running the same commands again (5
+      // projects: 2.54 check batches per task, 2026-11-28). Visual checks (device,
+      // browser) always run fresh: a second walkthrough has caught real defects.
+      // A run already inside a task commit keeps the original fresh path so its
+      // recorded commit input stays reproducible on recovery. A parallel batch member
+      // completing after its merge (batchCompletionGate) always runs fresh: those are
+      // the post-merge checks the merge proof stands on.
+      let fresh=null;
+      if(taskCommit===null&&!batchCompletionGate&&reviewPackage.checks.every(item=>item.kind!=='visual'&&item.outcome==='passed'))try {
+        verifyCompletionReviewPackage({root:config.root,baseline:base,checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
+        fresh=reviewPackage.checks;
+      } catch {fresh=null;}
+      if(fresh===null){fresh=await collectChecks();active();}
       const block=verifyCompletion(fresh);
       if(block){halt('blocked',block.code,block.reason);return;}
       active();requireBatchMerge();state='committing';
