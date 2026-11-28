@@ -19,11 +19,12 @@ import {validateHostWorkflowConfiguration,featureHasBrowserCases,readBrowserCapa
 import {digest,json,need,shape} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {identifyApprovedBootstrapFeature} from '../runtime/js/cm-ai/bootstrap-feature.mjs';
 import {readControlPolicyFile} from '../runtime/js/cm-ai/control-policy.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 
 const usage='cm-ai-batch-host.mjs serve --config PATH --host-context ID --allow-development --review-config PATH (required for a new batch; later launches pass the same file) [--execution-optimizations] [--external-models [--external-models-config PATH]] [--runtime codex|claude] [--input-limit BYTES] [--allow-qa] [--rerun-unknown-qa | --rerun-blocked-qa [--qa-environment-failure REASON]] [--allow-develop-redo FEATURE/TASK]... [--allow-abandon-effect FEATURE/TASK]... [--allow-abandon-review FEATURE/TASK]... [--allow-bootstrap-review-recovery FEATURE/TASK]... [--verification-precheck] [--browser-qa available|unavailable] [--protected-conversation-config PATH | --protected-config PATH] [--allow-provider-development FEATURE/TASK:1|2]... [--hold-revision FEATURE/TASK]...';
 const safeCode=error=>typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(error.code)?error.code:'batch_host_failed';
 // Operator-facing reasons the batch owner writes itself (R4); others stay redacted.
-const REASONED=new Set(['batch_resources_open','legacy_preflight_cache_invalid']);
+const REASONED=new Set(['batch_resources_open','legacy_preflight_cache_invalid',...EXECUTOR_REASON_CODES]);
 const boundedReason=error=>REASONED.has(error?.code)&&typeof error.reason==='string'&&error.reason.length<=8192&&!/[\r\n\0]/.test(error.reason)?error.reason:null;
 const actionFlags=new Map(Object.entries(BATCH_MEMBER_ACTIONS).map(([name,{flag}])=>[flag,name]));
 // Single-task recovery inputs a batch cannot take: each member's fingerprint binds

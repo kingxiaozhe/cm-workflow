@@ -66,7 +66,7 @@ function started(f,...extra){
   const runDir=path.join(f.specsDir,'.reviews','.execution',identity.runId);
   assert(fs.statSync(path.join(runDir,'writer.sqlite')).isFile());
   const state=JSON.parse(fs.readFileSync(path.join(runDir,'state.json'),'utf8'));
-  assert.equal(state.version,1);assert.deepEqual(state.identity,{repositoryId:identity.repositoryId,runId:identity.runId});
+  assert.equal(state.version,2);assert.equal(state.createdBy.version,1);assert.deepEqual(state.identity,{repositoryId:identity.repositoryId,runId:identity.runId});
   return state;
 }
 

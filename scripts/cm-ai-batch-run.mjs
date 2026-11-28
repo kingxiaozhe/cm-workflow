@@ -23,6 +23,7 @@ import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durab
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readControlPolicy,controlTarget,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
 import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchStarted,batchMemberWorktree,batchMemberBranch} from '../runtime/js/cm-ai/batch-location.mjs';
+import {createdByRecord,assertResumable} from '../runtime/js/executor-version.mjs';
 import {declaredTaskScope,assertDeclaredScope,parseTaskScopes,sessionTaskProblem,sessionTaskReason,taskDependents} from '../runtime/js/task-scope.mjs';
 import {soloWorktreeBlocker,soloQaCounter,soloQaBase,workflowDecidesQa} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {strictPriorAttemptResolved,sameTaskPriorAttemptResolved} from '../runtime/js/cm-ai/external-run-guard.mjs';
@@ -213,7 +214,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       need(row.schema_version===1&&row.repository_id===config.repositoryId
         &&row.plan_digest===planDigest,'batch_plan_mismatch');
       need(!stopped&&row.from_key===current,'batch_history_invalid');
-      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');continue;}
+      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');if(Object.hasOwn(row,'created_by'))assertResumable(row.created_by);continue;}
       need(index>0&&rows[0].phase==='batch_start','batch_history_invalid');
       if(row.phase==='batch_task_committed'){
         need(typeof row.task_commit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.task_commit),'batch_history_invalid');continue;
@@ -224,6 +225,10 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     }
     return {rows,current,stopped};
   }
+  // The first row names the executor that started the batch. A batch whose first
+  // row predates this field is resumed as before; one started by a newer
+  // executor is never advanced by this one (each member store checks the same).
+  const batchStart=()=>({from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),created_by:createdByRecord()});
   function record(phase,data){
     const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','decision','--phase',phase,
       '--runtime',runtime,'--project-root',config.codeProject,'--specs-dir',config.specsDir,'--run-id',config.batchId,
@@ -256,7 +261,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     for(const [index,row] of rows.entries()){
       need(row.schema_version===1&&row.repository_id===config.repositoryId&&row.plan_digest===planDigest,'batch_plan_mismatch');
       need(!stopped&&plans.has(row.from_key),'batch_history_invalid');
-      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');continue;}
+      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');if(Object.hasOwn(row,'created_by'))assertResumable(row.created_by);continue;}
       need(index>0&&rows[0].phase==='batch_start','batch_history_invalid');
       if(row.phase==='batch_task_committed'){
         need(typeof row.task_commit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.task_commit),'batch_history_invalid');continue;
@@ -529,7 +534,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const initial=progress();
     if(request.operation==='status')return {outcome:'reported',state:'parallel',batchId:config.batchId,
       ready:group.filter(key=>initial.ready.has(key)),merged:group.filter(key=>initial.done.has(key))};
-    if(!initial.rows.length)record('batch_start',{from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId)});
+    if(!initial.rows.length)record('batch_start',batchStart());
     if(request.operation==='cancel'){record('batch_cancel',{from_key:liveKey});return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};}
     const prepared=prepareGroup(group);if(prepared)return prepared;
     // Resolve every member's actual worktree preflight before any start dispatch.
@@ -853,7 +858,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         await Promise.all([...members].map(([key,run])=>run.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(key).identity})));
         return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};}
       if(active){
-        if(progress().rows.length===0)record('batch_start',{from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId)});
+        if(progress().rows.length===0)record('batch_start',batchStart());
         record('batch_cancel',{from_key:liveKey});
         return active.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(liveKey).identity});
       }
@@ -939,7 +944,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         if(active.blocked)return {outcome:'blocked',code:active.blocked.reason,batchId:config.batchId};
         // batch.lock serializes selection across processes; child locks remain run-local.
         need(progress().current===liveKey&&!progress().stopped,'batch_history_changed');
-        if(progress().rows.length===0&&request.operation!=='status')record('batch_start',{from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId)});
+        if(progress().rows.length===0&&request.operation!=='status')record('batch_start',batchStart());
         if(cancelled||request.operation==='cancel'){
           record('batch_cancel',{from_key:liveKey});cancelled=true;
           return active.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(liveKey).identity});

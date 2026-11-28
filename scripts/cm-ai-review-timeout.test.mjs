@@ -60,7 +60,7 @@ async function fixture(fn,{reviewRun,times,timeoutMs=1000,provider='codex'}={}) 
     const current=store.snapshot(),at=last?current.records.findLastIndex(record=>record.payload.type===type)
       :current.records.findIndex(record=>record.payload.type===type);assert(at>=0);store.close();
     const statePath=path.join(specsRoot,'.reviews','.execution',identity.runId,'state.json');
-    const body={version:current.version,identity:current.identity,fingerprints:current.fingerprints,records:current.records.slice(0,at+1)};
+    const body={version:current.version,identity:current.identity,fingerprints:current.fingerprints,...(Object.hasOwn(current,"createdBy")?{createdBy:current.createdBy}:{}),records:current.records.slice(0,at+1)};
     fs.writeFileSync(statePath,JSON.stringify({...body,revision:digest(body)})+'\n',{mode:0o600});
     store=openTaskExecutionStore({...owner,create:false});return make('resume');
   };

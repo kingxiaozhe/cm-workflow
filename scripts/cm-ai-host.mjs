@@ -25,6 +25,7 @@ import {digest,json,need,shape,id} from '../runtime/js/cm-ai/effect-contract.mjs
 import {readControlPolicyFile,withControlPolicyHost,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {parseModelJson} from '../runtime/js/cm-ai/model-configuration-file.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 export {executionFor as createConversationExecution,reviewConfiguration as readConversationReviewConfiguration,reviewConfigurationValue as readConversationReviewConfigurationValue};
 export function readScopeRevisionFile(file){
   const before=fs.lstatSync(file);
@@ -75,7 +76,7 @@ export function readBootstrapConfiguration(file){
 const refuse=(ok,code,reason)=>{if(!ok)throw Object.assign(new Error(code),{code,reason});};
 const REASONED_CODES=['supersede_unavailable','supersede_code_drift','handoff_exists','browser_capability_required',
   'browser_capability_unavailable','invalid_arguments','fingerprint_mismatch','task_selection_mismatch','review_configuration_required',
-  'spec_rebind_refused','spec_rebind_unavailable','protected_scope','invalid_input','snapshot_changed','runner_invocation'];
+  'spec_rebind_refused','spec_rebind_unavailable','protected_scope','invalid_input','snapshot_changed','runner_invocation',...EXECUTOR_REASON_CODES];
 const fixLocalPermissions=new Map(['red-test','baseline','regression','learning-writeback','walkthrough','finish','abandon',
   'abandon-review','test-author','repair','cause-review','final-review','rediagnosis','rerun-blocked-step','final-review-recovery']
   .map(name=>[`--allow-qa-fix-${name}`,`--allow-${name}`]));

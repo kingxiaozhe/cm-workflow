@@ -9,6 +9,7 @@ import { need,shape,id,hex,json,digest,freeze,JOURNAL_PAYLOAD_LIMIT } from './ef
 import { isSupportedExecutionPlatform } from './execution-platform.mjs';
 import { MiB,STATE_LIMIT,PHYSICAL_LIMIT } from './execution-store-limits.mjs';
 import {fixJournalWorkflow,journalPhysicalLimit,packFixJournalPayload,packFixJournalState,unpackFixJournalState} from './review-presentation.mjs';
+import {createdByRecord,assertResumable} from '../executor-version.mjs';
 
 const APP_ID=0x434d5831;
 const PROTOCOL_SQL='CREATE TABLE protocol(version INTEGER NOT NULL CHECK(version=1))';
@@ -49,8 +50,12 @@ function readState(p,{withBytes=false}={}) {
   }finally{fs.closeSync(fd);}
 }
 function validateState(raw,options) {
-  const v=json(raw,STATE_LIMIT);shape(v,['version','identity','fingerprints','records','revision']);
-  need(v.version===1,'store_version');
+  const v=json(raw,STATE_LIMIT);
+  // v1: created before runs recorded their executor (shown as unknown, resumed as before).
+  // v2: createdBy is fixed at creation; an older executor never advances it.
+  shape(v,v.version===2?['version','identity','fingerprints','createdBy','records','revision']:['version','identity','fingerprints','records','revision']);
+  need(v.version===1||v.version===2,'store_version');
+  if(v.version===2)assertResumable(v.createdBy);
   need(digest(v.identity)===digest(options.identity),'identity_mismatch');
   need(digest(v.fingerprints)===digest(options.fingerprints),'fingerprint_mismatch');
   need(Array.isArray(v.records) && v.records.length<=1024,'limit_exceeded');
@@ -204,6 +209,8 @@ export function openExecutionStore(input) {
     && path.isAbsolute(options.specsRoot) && path.resolve(options.specsRoot)===options.specsRoot,'unsupported_path');
   need(isSupportedExecutionPlatform(),'unsupported_platform');
   need(!fs.lstatSync(options.specsRoot).isSymbolicLink(),'unsupported_path');
+  // Read before anything exists on disk: no half-created run without a release.
+  const createdBy=options.create?createdByRecord():null;
   const root=fs.realpathSync(options.specsRoot);directory(root,false,false);
   const reviews=path.join(root,'.reviews'),execution=path.join(reviews,'.execution');
   directory(reviews,options.create,false);directory(execution,options.create);
@@ -230,7 +237,7 @@ export function openExecutionStore(input) {
       need(sameInode(certificate,readiness(lockPath,inspectionFd)),'store_ownership');noJournal(lockPath);
     };
     const statePath=path.join(dir,'state.json');
-    if(options.create)atomicState(dir,seal({version:1,identity:options.identity,fingerprints:options.fingerprints,records:[]}));
+    if(options.create)atomicState(dir,seal({version:2,identity:options.identity,fingerprints:options.fingerprints,createdBy,records:[]}));
     let physicalState=null,validatedBytes=null,validatedLogical=null;
     const snapshot=()=>{
       need(!closed,'store_closed');need(!poisoned,'store_poisoned');

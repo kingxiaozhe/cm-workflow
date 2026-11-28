@@ -197,7 +197,8 @@ export function unpackFixJournalState(raw){
     physical.records.forEach(record=>json(record.payload,limit));
     return physical;
   }
-  shape(physical,['version','identity','fingerprints','records','revision','storageEncoding']);
+  shape(physical,physical.version===2?['version','identity','fingerprints','createdBy','records','revision','storageEncoding']
+    :['version','identity','fingerprints','records','revision','storageEncoding']);
   const workflow=fixJournalWorkflow(physical);need(workflow===FIX_WORKFLOW,storageCode);
   const marker=physical.storageEncoding;shape(marker,['version','kind','records']);
   need(marker.version===1&&marker.kind===STORAGE_KIND&&Array.isArray(physical.records)

@@ -28,6 +28,7 @@ import {RUN_ID_RULE,validRunId} from './cm-log-event.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,boundedReason,shape,hex} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {protectedScopePaths} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {closeoutPolicyCandidates} from '../runtime/js/cm-ai/knowledge-closeout.mjs';
+import {EXECUTOR_REASON_CODES,assertResumable} from '../runtime/js/executor-version.mjs';
 
 const usage='cm-ai-run.mjs inspect-history --config RUN_DEFINITION.json (validated read-only history; no owner lock or provider dispatch)\ncm-ai-run.mjs serve --config RUN_DEFINITION.json --mode create|resume (no provider dispatch)\nNew runs bind approved specification material from specsDir; requirements may be [] or supplemental code-project files. Manifest drift blocks as spec_drift; legacy journals retain their original format.';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
@@ -251,7 +252,9 @@ export function inspectRunHistory(definition){
   // histories this runtime cannot project report null rather than a guess.
   let supersedeTarget=null;
   try{supersedeTarget=controlLaunchTarget(snapshot);}catch{supersedeTarget=null;}
+  // createdBy null: the run predates recorded executor releases (created before 0.22.0).
   return {identity:snapshot.identity,revision:snapshot.revision,fingerprints:snapshot.fingerprints,supersedeTarget,
+    createdBy:snapshot.createdBy??null,
     records:snapshot.records.map(record=>({seq:record.seq,id:record.id,kind:record.kind,type:record.payload.type??null,
       legacyReviewGrant:record.payload.type==='review-invocation-registered'
         &&(Object.hasOwn(record.payload,'grant')||Object.hasOwn(record.payload,'authorizationAt'))}))};
@@ -261,6 +264,8 @@ export function assertSupportedResumeHistory(definition){
   try{snapshot=readExecutionSnapshot({specsRoot:definition.specsDir,
     identity:{repositoryId:definition.identity.repositoryId,runId:definition.identity.runId}});}
   catch(error){if(error.code==='ENOENT')return null;throw error;}
+  // Refuse a run a newer executor created before anything else is opened or written.
+  if(snapshot.version===2)assertResumable(snapshot.createdBy);
   if(snapshot.records.some(record=>record.payload.type==='review-invocation-registered'
     &&(Object.hasOwn(record.payload,'grant')||Object.hasOwn(record.payload,'authorizationAt'))))
     throw Object.assign(new Error('runner_invocation'),{code:'runner_invocation',
@@ -678,7 +683,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     // Config diagnostics contain field names/reasons, never field values or provider text.
     const code=typeof cause.code==='string'&&(/^[a-z_]+$/.test(cause.code)
       ||cause.code.startsWith('invalid_config: '))?cause.code:'control_failed';
-    const reason=code==='runner_invocation'&&typeof cause.reason==='string'?cause.reason:null;
+    const reason=(code==='runner_invocation'||EXECUTOR_REASON_CODES.has(code))&&typeof cause.reason==='string'?cause.reason:null;
     error.write(JSON.stringify({error:{code,...(reason?{reason}:{})}})+'\n');return 1;
   }finally{run?.close();}
 }

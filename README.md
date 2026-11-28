@@ -17,6 +17,10 @@
 
 ## 最近更新
 
+**0.22.0**
+
+- **新运行记下 CM 版本**：`cm-ai` 和 `cm-fix` 新开的运行会记下是哪个版本开的；旧版本不能继续新版本开的运行，会直接说明要升级到哪个版本。升级前开的运行照常继续。详见[更新日志](CHANGELOG.md)。
+
 **0.21.7**
 
 - **运行时向导默认选 Claude**：安装向导和 `cm-runtime` 直接回车就是只用 Claude、Claude 写 Claude 审；保存配置要输入每次随机的 8 位确认码，粘贴的旧输入不会误保存。
@@ -304,7 +308,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.21.7 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.22.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 

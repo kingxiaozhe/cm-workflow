@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { openExecutionStore } from './execution-store.mjs';
 import { digest,JOURNAL_PAYLOAD_LIMIT } from './effect-contract.mjs';
+import { executorRelease } from '../../runtime/js/executor-version.mjs';
 
 const identity={repositoryId:'synthetic',runId:'store-run'};
 const fingerprints={workflow:digest('workflow'),config:digest('config'),inputs:digest('inputs')};
@@ -102,7 +103,7 @@ test('S3b2 initialized store publishes immutable readiness before run records',(
 test('S3a create, close, reopen preserves a frozen versioned empty snapshot',()=>fixture(({options})=>{
   const store=openExecutionStore(options);
   try {
-    const s=store.snapshot();assert.equal(s.version,1);assert.deepEqual(s.identity,identity);
+    const s=store.snapshot();assert.equal(s.version,2);assert.deepEqual(s.createdBy,{version:1,release:executorRelease()});assert.deepEqual(s.identity,identity);
     assert.deepEqual(s.fingerprints,fingerprints);assert.deepEqual(s.records,[]);
     assert(Object.isFrozen(s));assert.throws(()=>{s.identity.runId='changed';},TypeError);
     store.close();store.close();assert.throws(()=>store.snapshot(),{code:'store_closed'});
@@ -242,7 +243,7 @@ for(const mutation of ['malformed','unknown-version','digest','sequence','finger
 test(`S3a ${mutation} persisted state blocks without reset`,()=>fixture(({options,stateFile})=>{
   const store=openExecutionStore(options);store.append(entry(store));store.close();
   let value=JSON.parse(fs.readFileSync(stateFile));
-  if(mutation==='unknown-version')value.version=2;
+  if(mutation==='unknown-version')value.version=3;
   if(mutation==='digest')value.revision='0'.repeat(64);
   if(mutation==='sequence')value.records[0].seq=2;
   if(mutation==='fingerprint')value.fingerprints.inputs='0'.repeat(64);
