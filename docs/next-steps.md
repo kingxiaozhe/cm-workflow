@@ -81,6 +81,12 @@ cm-ai 的 V3 会话父运行用 `--original-host-context` 恢复后，QA 修复�
 
 **下一步**：做绑定到已打开句柄的所有者与 ACL 核对（不能只按路径），区分 NULL 与空 DACL，再在 Windows 实机上测试通过后，才解除 `runtime/js/notify-send.mjs` 的 `WINDOWS_UNSUPPORTED` 拒绝。
 
+### 5. 执行器版本记录的遗留项（0.22.0 审查放行，不阻断）
+
+- **0.21.7 拒绝前会写临时批次锁**：用 0.21.7 推进 0.22.0 开的批次，会先建 `batch.lock`，再因计划摘要不符拒绝并删锁。旧版代码改不了，记录与成员存档不变。
+- **`cc6a129` 格式批次不能续跑**：该提交从未发版或推送，只影响本机按它启动过的批次，报 `batch_plan_mismatch`。
+- **第二期**：给 cm-prd、cm-test、cm-refactor、cm-init、cm-idea 记创建版本，共用 `runtime/js/executor-version.mjs`。
+
 ## 第四档：内部协议分支（清单里的 B 类）
 
 **已完成**：B 类六项都已在 CI 执行的 `scripts/*.test.mjs` 补测试并完成变异验证。`gzip` / `zstd` / 未声明编码的回环测试由审查方在沙箱外运行通过，并做了 gzip 解码故意改坏的变异验证（注意 `cm-claude-probe` 整份测试只在 macOS 运行，Linux CI 上跳过）。明细见 `docs/untested-branches.md` 的已覆盖表。
