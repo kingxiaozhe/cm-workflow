@@ -232,8 +232,9 @@ export async function batchFixture(mode,options={}){
     const batchTaskRunIdFor=taskId=>`task-${digest({batchId:config.batchId,task:`${feature}/${taskId}`}).slice(0,48)}`;
     const reviewIntents=runId=>JSON.parse(fs.readFileSync(path.join(specsDir,'.reviews','.execution',runId,'state.json'),'utf8')).records
       .filter(row=>row.payload.type==='effect-intent'&&row.payload.effect.kind==='review').map(row=>row.payload.effect.id);
-    const logText=()=>{const file=path.join(specsDir,'运行日志.jsonl');return fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';};
-    const tasksText=()=>fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8');
+    // Raw bytes: decoded text maps invalid UTF-8 and U+FFFD to the same character.
+    const logBytes=()=>{const file=path.join(specsDir,'运行日志.jsonl');return fs.existsSync(file)?fs.readFileSync(file):Buffer.alloc(0);};
+    const tasksBytes=()=>fs.readFileSync(path.join(specsDir,feature,'tasks.md'));
     async function boundReviewRetry(stop){
       // Both group members hit the rate limit; the batch names the first one it stopped on.
       const both=(options.rateLimitedTasks??[]).includes('T-002');
@@ -242,11 +243,11 @@ export async function batchFixture(mode,options={}){
         taskKey:stop.reviewRetryTarget.taskKey,identity:stop.identity,packageDigest:stop.packageDigest,
         expectedReviewStop:{invocationId:stop.reviewInvocationId},batchDigest:stop.reviewRetryTarget.batchDigest,...over});
       const unchanged=async(over,why)=>{
-        const before={log:logText(),tasks:tasksText(),effects:reviewCount(),reviews:reviewFailed};
+        const before={log:logBytes(),tasks:tasksBytes(),effects:reviewCount(),reviews:reviewFailed};
         const refused=await bound(over);
         assert.equal(refused.staleRetry,true,`${why}: ${JSON.stringify(refused)}`);assert.equal(refused.outcome,'rejected',why);
         assert.match(refused.reason,/^状态已变，未自动重试/,why);
-        assert.deepEqual({log:logText(),tasks:tasksText(),effects:reviewCount(),reviews:reviewFailed},before,`${why}: nothing dispatched or written`);
+        assert.deepEqual({log:logBytes(),tasks:tasksBytes(),effects:reviewCount(),reviews:reviewFailed},before,`${why}: nothing dispatched or written`);
       };
       await unchanged({expectedReviewStop:{invocationId:'another-invocation'}},'another member invocation');
       await unchanged({batchDigest:'0'.repeat(64)},'another batch log');
@@ -278,16 +279,16 @@ export async function batchFixture(mode,options={}){
         if(options.cancelAt==='open')assert.equal(reviewCount(),effects,'no review dispatched after the cancel');
         else assert.equal(reviewCount(),effects+1,'the running review was the one cancelled');
         assert.equal(reviewFailed,options.cancelAt==='open'?1:1);
-        const rows=logText().split('\n').filter(Boolean).map(JSON.parse);
+        const rows=logBytes().toString('utf8').split('\n').filter(Boolean).map(JSON.parse);
         assert.equal(rows.filter(row=>row.phase==='batch_cancel').length,1,'batch_cancel logged once');
         assert.equal((await open().handle({operation:'advance',requestId:'after-cancel'})).code,'cancelled');
         return null;
       }
-      const effects=reviewCount(),log=logText(),tasks=tasksText();
+      const effects=reviewCount(),log=logBytes(),tasks=tasksBytes();
       const retried=await bound();
       assert.equal(retried.taskKey,`${feature}/T-001`);assert.equal(reviewCount(),effects+1,'exactly one review effect');
       // Only that review: no completion, merge or handoff, no tasks.md change.
-      assert.equal(logText(),log);assert.equal(tasksText(),tasks);
+      assert.deepEqual(logBytes(),log);assert.deepEqual(tasksBytes(),tasks);
       if((options.reviewFailures??1)>1){
         // The round's second rate limit: the runner's blocked stop, never retried again.
         assert.equal(retried.state,'blocked',JSON.stringify(retried));assert.equal(retried.code,'review_provider_failed');
