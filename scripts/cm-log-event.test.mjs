@@ -219,3 +219,32 @@ test('QA environment-failure supersession needs the matching completed FAIL, bot
       blocked_cases:['TC-001'],expected_environment:null}).status,0);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+// Diagnostic rows (approval wait, check reuse, restart causes) are appended to a
+// named run and never change which run later writes join (review 2026-11-28).
+test('diagnostic rows keep the pointer and default run routing unchanged',()=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-log-diagnostic-')));
+  try{
+    const project=path.join(root,'project'),specs=path.join(root,'specs');fs.mkdirSync(project);fs.mkdirSync(specs);
+    const env={...process.env,CM_WORKFLOW_LOG_HOME:path.join(root,'logs')};
+    const write=(workflow,event,{runId=null,data=null}={})=>spawnSync(process.env.CM_PYTHON_BIN||'python3',[pythonWriter,'--workflow',workflow,'--event',event,
+      '--runtime','codex','--project-root',project,'--specs-dir',specs,...(runId?['--run-id',runId]:[]),'--detail',event,
+      ...(data?['--data-json',JSON.stringify(data)]:[])],{encoding:'utf8',env});
+    for(const [event,runId] of [['run_start','prd-old-run'],['run_done','prd-old-run'],['run_start','ai-live-run']])assert.equal(write(event==='run_start'&&runId==='ai-live-run'?'cm-ai':'cm-prd',event,{runId}).status,0);
+    const pointer=fs.readFileSync(path.join(specs,'.cm-run.json'));
+    const diag=write('cm-prd','spec_approval',{runId:'prd-old-run',data:{diagnostic:true,wait_ms:5}});assert.equal(diag.status,0,diag.stderr);
+    assert.deepEqual(fs.readFileSync(path.join(specs,'.cm-run.json')),pointer,'the pointer still names the live run');
+    fs.rmSync(path.join(specs,'.cm-run.json'));
+    assert.equal(JSON.parse(write('cm-ai','progress').stdout).run_id,'ai-live-run','log fallback skips the diagnostic row');
+    // A failing global mirror reports on stderr only; no degrade row picks the old run.
+    const broken=path.join(root,'broken-logs');fs.mkdirSync(path.join(broken,'.cm-write.lock'),{recursive:true});
+    const degraded=spawnSync(process.env.CM_PYTHON_BIN||'python3',[pythonWriter,'--workflow','cm-prd','--event','spec_approval','--runtime','codex',
+      '--project-root',project,'--specs-dir',specs,'--run-id','prd-old-run','--detail','x','--data-json',JSON.stringify({diagnostic:true,wait_ms:6})],
+      {encoding:'utf8',env:{...env,CM_WORKFLOW_LOG_HOME:broken}});
+    assert.equal(degraded.status,0,degraded.stderr);assert.match(degraded.stderr,/global mirror unavailable/);
+    fs.rmSync(path.join(specs,'.cm-run.json'),{force:true});
+    assert.equal(JSON.parse(write('cm-ai','run_done').stdout).run_id,'ai-live-run','a later terminal write still ends the live run');
+    for(const refused of [write('cm-prd','spec_approval',{data:{diagnostic:true}}),write('cm-prd','run_done',{runId:'prd-old-run',data:{diagnostic:true}}),
+      write('cm-prd','spec_approval',{runId:'prd-old-run',data:{diagnostic:false}})])assert.equal(refused.status,2);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

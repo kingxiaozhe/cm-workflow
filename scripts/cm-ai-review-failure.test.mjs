@@ -24,6 +24,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 import {guardFixtureSource,killFixtureProcesses} from './fixtures/process-cleanup.mjs';
+import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 // An exported CM_NOTIFY_OFF silences every notice; these fixtures expect notices on
 // (review 2026-11-17). Tests of the switch itself set it explicitly.
 delete process.env.CM_NOTIFY_OFF;
@@ -591,7 +592,9 @@ async function runnerFixture(t,fn,{timeoutMs=1000,reviewTimeoutMs,reviewerProvid
     taskCompletion:{reviewsDir,handoffs:[path.join(reviewsDir,'a1.json'),path.join(reviewsDir,'a2.json')]},
     reviewInvocation:{developerThreadId:'actual-developer',excludedThreadIds:['actual-main'],
       ...(reviewTimeoutMs===undefined?{}:{timeoutMs:reviewTimeoutMs})}};
-  const make=(mode,extra={})=>createTaskRunner({...options,reviewInvocation:{...options.reviewInvocation,...extra},persistence:{store,mode,version:3}});
+  // Mirrors the run entry's creation escape hatch (withFreshCompletionChecks).
+  const make=(mode,extra={})=>createTaskRunner({...options,reviewInvocation:{...options.reviewInvocation,...extra},persistence:{store,mode,version:3},
+    ...(process.env.CM_AI_COMPLETION_CHECK_REUSE==='off'?{completionCheckReuse:false}:{})});
   const reopen=(extra={})=>{store.close();store=openTaskExecutionStore({...owner,create:false});return make('resume',extra);};
   // Simulate a host that died right after the last record of this type.
   const resumePrefix=type=>{
@@ -1087,7 +1090,7 @@ function completionFixture(t){
     ...(packageDigest?{packageDigest}:{})}),operation);
   return {...f,pass,run};
 }
-test('repeated completion re-check blocks stop at completion_retry_limit instead of an uncompletable approval (real host)',t=>{
+test('repeated completion re-check blocks stop at completion_retry_limit instead of an uncompletable approval (real host)',t=>withFreshCompletionChecks(()=>(t=>{
   const f=completionFixture(t);f.pass(true);
   const delivered=f.run('start',{mode:'create'});
   assert.equal(delivered.status,0,delivered.stderr);assert.equal(delivered.result.state,'awaiting_review');
@@ -1116,9 +1119,9 @@ test('repeated completion re-check blocks stop at completion_retry_limit instead
   assert.deepEqual(f.intents(),intents);
   assert.match(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8'),/\[ \] T-001/);
   assert.equal(f.replay().state.code,'completion_retry_limit');
-});
+})(t)));
 
-test('completion re-checks no longer eat the six effects: develop blocks plus re-checks still complete (real host)',t=>{
+test('completion re-checks no longer eat the six effects: develop blocks plus re-checks still complete (real host)',t=>withFreshCompletionChecks(()=>(t=>{
   const f=completionFixture(t);f.pass(false);
   for(const mode of ['create','resume'])assert.equal(f.run('advance',{mode}).result.code,'develop_checks_not_passed');
   f.pass(true);
@@ -1132,9 +1135,9 @@ test('completion re-checks no longer eat the six effects: develop blocks plus re
   const completed=f.run('complete',{packageDigest});
   assert.equal(completed.status,0,completed.stderr);assert.equal(completed.result.state,'fixture_completed',JSON.stringify(completed.result));
   assert.match(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8'),/\[x\] T-001/);
-});
+})(t)));
 
-test('#retry-limit replay accepts the completion limit only once the re-check bound is spent',t=>{
+test('#retry-limit replay accepts the completion limit only once the re-check bound is spent',t=>withFreshCompletionChecks(()=>(t=>{
   const f=completionFixture(t);f.pass(true);
   const packageDigest=f.run('start',{mode:'create'}).result.packageDigest;
   f.run('decision',{review:true,packageDigest});f.pass(false);
@@ -1158,9 +1161,9 @@ test('#retry-limit replay accepts the completion limit only once the re-check bo
   const extended=[...structuredClone(records),intent].map((row,index)=>({...row,seq:index+1,
     id:`runner.${String(index+1).padStart(6,'0')}`}));
   assert.throws(()=>readRunnerHistory(rechain(extended),configuration,3),{code:'runner_stage'});
-});
+})(t)));
 
-test('#retry-limit an older journal past the completion re-check bound converts on the next complete request',t=>runnerFixture(t,async f=>{
+test('#retry-limit an older journal past the completion re-check bound converts on the next complete request',t=>withFreshCompletionChecks(()=>(t=>runnerFixture(t,async f=>{
   let failing=false;f.setChecks(()=>failing?[{...checksPassed[0],outcome:'failed',exitCode:1}]:checksPassed);
   let runner=f.make();
   await runner.executeEffect(f.effect('develop'));
@@ -1177,7 +1180,7 @@ test('#retry-limit an older journal past the completion re-check bound converts 
   assert.equal(f.records().at(-1).payload.type,'completion-retry-limit');
   assert.equal(f.records().filter(row=>row.payload.type==='effect-intent').length,intents,'no intent');
   assert.deepEqual(f.reopen().status(),converted);
-}));
+}))(t)));
 
 // Claude boundary exits (the T-009 incident shape): a user-role text the CLI did
 // not mark synthetic stops the reviewer with a summary and stays unknown; the

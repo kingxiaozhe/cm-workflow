@@ -47,6 +47,23 @@ export function startHostProgress({definition,identity,runtime='codex',stage,sig
     },
   });
 }
+// Completion reused the reviewed command checks instead of running them again.
+// One row per reuse, so analysis can count executed vs reused check batches.
+export function recordCheckReuse({definition,identity,runtime='codex',checkCount}){
+  try{
+    const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','check_reuse','--phase','reused',
+      '--runtime',runtime,'--project-root',definition.codeProject,'--specs-dir',definition.specsDir,
+      '--run-id',identity.runId,'--detail','完成前复用已审检查结果','--data-json',JSON.stringify({node:'N5',diagnostic:true,
+        feature:definition.feature,task:identity.taskId,attempt:identity.attempt,check_count:checkCount})],
+    {timeout:10000,maxBuffer:64*1024,env:{...process.env,
+      CM_WORKFLOW_LOG_HOME:path.join(definition.specsDir,'.reviews','host-log-mirror')}});
+    need(!result.error&&result.status===0&&result.signal===null,'progress_log_failed');
+  }catch{diagnostic();}
+  // Same display step a completion check would have claimed (N3 checking): QA
+  // and finalization projections only replace N3/N5/N6, never the review's N4.
+  try{writeStatusProjection({specsDir:definition.specsDir,feature:definition.feature,identity,node:'N5',state:'approved',
+    detail:'审查已通过，复用已审检查完成',claim:true});}catch{diagnostic();}
+}
 export async function withHostProgress(options,run){
   const progress=startHostProgress(options);
   try{const result=await run(progress);progress.complete('returned');return result;}

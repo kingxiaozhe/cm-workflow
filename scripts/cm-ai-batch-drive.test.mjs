@@ -411,8 +411,8 @@ test('optimized real batch driver shares only a declared same-plan check and rej
   const denied=f.drive(f.plan({checks}), 'advance');assert.equal(denied.status,2);noStore(f);assert(!fs.existsSync(counter));
   const out=f.drive(f.plan({permissions:['--allow-qa','--execution-optimizations'],checks}), 'advance');
   assert.equal(out.status,0,out.stderr);assert.equal(JSON.parse(out.stdout).result.state,'run_done',out.stdout+out.stderr);
-  // One physical command per phase: development and the required completion recheck.
-  assert.equal(fs.readFileSync(counter,'utf8'),'xx');
+  // One physical command for development; a new run completes on the reviewed checks.
+  assert.equal(fs.readFileSync(counter,'utf8'),'x');
 });
 
 // Q24 driver: develop_redo goes through the batch host to the stopped member; the

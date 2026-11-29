@@ -6,6 +6,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inspectCmAiAdmission,approveCmAiSpecs,matchesCmAiTaskSelection,explainCmAiTaskSelection} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {validateRunDefinition} from './cm-ai-run.mjs';
+import {spawnSync} from 'node:child_process';
+import {scanRows} from '../runtime/js/cm-ai/log-rows.mjs';
 
 const usage='usage: cm-ai-admission.mjs --specs-dir PATH --code-project PATH [--code-project PATH ...] [--approval-response TEXT | --yes] [--approve (--approval-response TEXT | --standing-authorization) (no --yes) [--expect-revision-digest HEX] [--no-spec-amend]] [--feature N.slug] [--print-run-definition --scope a,b [--task T-xxx] [--requirements c,d] [--run-id X] [--repository-id Y]]';
 
@@ -89,11 +91,35 @@ function buildRunDefinition(admission,input){
   return validateRunDefinition(definition);
 }
 
+// Diagnostic only: record how long the published specs waited for this approval.
+// It is appended to the cm-prd run whose awaiting_review row matches this very
+// publication time (same second), as a diagnostic row that never re-points or
+// opens a run. Without that match, or on any failure, nothing is recorded.
+export function logApprovalTiming(specsDir,codeProject,timing){
+  try{
+    const published=Date.parse(timing.publishedAt??''),approved=Date.parse(timing.approvedAt);
+    if(!Number.isFinite(published)||!Number.isFinite(approved)||approved<published)return true;
+    const second=Math.floor(published/1000);let runId=null;
+    scanRows(path.join(specsDir,'运行日志.jsonl'),row=>{
+      if(row?.workflow==='cm-prd'&&row.event==='spec_lifecycle'&&row.phase==='awaiting_review'&&typeof row.run_id==='string'
+        &&Math.floor(Date.parse(row.at)/1000)===second)runId=row.run_id;});
+    if(runId===null)return true; // no matching publication row: nothing to record
+    const data={diagnostic:true,feature_count:timing.featureCount,approval_kind:timing.kind,wait_ms:approved-published};
+    const result=spawnSync('python3',[fileURLToPath(new URL('./cm-log-event.py',import.meta.url)),'--workflow','cm-prd',
+      '--event','spec_approval','--phase','written','--runtime','unknown','--project-root',codeProject,'--specs-dir',specsDir,
+      '--run-id',runId,'--at',timing.approvedAt,'--detail','规格审批已写入','--data-json',JSON.stringify(data)],
+    {timeout:10000,maxBuffer:64*1024});
+    return !result.error&&result.status===0;
+  }catch{return false;}
+}
+
 export function main(argv=process.argv.slice(2)){
   let input;
   try{input=parse(argv);}catch(error){process.stderr.write(`${usage}\nERROR: ${error.message}\n`);return 2;}
   if(input.help){process.stdout.write(`${usage}\n`);return 0;}
   const approval=input.approve?approveCmAiSpecs(input):null;
+  if(approval?.approvalTiming&&!logApprovalTiming(approval.projectResults?.[0]?.specsDir??input.specsDir,input.codeProjects[0],approval.approvalTiming))
+    try{process.stderr.write('{"diagnostic":"approval_timing_log_skipped"}\n');}catch{}
   const projectResults=approval?.projectResults??input.codeProjects.map(codeProject=>inspectCmAiAdmission({...input,codeProject}));
   const firstBlocked=projectResults.find(item=>item.state==='blocked');
   const reference=firstBlocked??projectResults[0];

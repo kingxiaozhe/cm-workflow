@@ -24,6 +24,7 @@ import {abandonEffectPlanError,buildCmAiDriveRequest,buildCmAiDriveHostArgs} fro
 import {spawn as spawnChild,spawnSync} from 'node:child_process';
 import {createDeveloperRun} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {readProcessStartTime} from '../runtime/js/cm-ai/worker-process-identity.mjs';
+import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
 // Never write the real ~/.cm-workflow home or its global log from this suite.
 const isolatedHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-supersede-home-'));
@@ -662,7 +663,7 @@ test('out-of-scope delivery names the paths and re-checks after they are removed
 // A42: a completion re-check answering with another check list than the reviewed
 // package is a retryable completion_checks_changed naming both lists; older
 // journals with the terminal package_mismatch shape replay the same way.
-test('completion check-list mismatch is retryable and legacy package_mismatch replays as completion_checks_changed',async()=>{
+test('completion check-list mismatch is retryable and legacy package_mismatch replays as completion_checks_changed',t=>withFreshCompletionChecks(()=>(async()=>{
   const f=runFixture();
   try{
     const runId='completion-check-list',identity=identityFor(runId),content='written\n';
@@ -707,7 +708,7 @@ test('completion check-list mismatch is retryable and legacy package_mismatch re
       assert.equal(completed.state,'fixture_completed',JSON.stringify(completed));
     }finally{run.close();}
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
-});
+})(t)));
 
 test('effect-interrupted replay binds intent and last record; forged and duplicate records are refused',async()=>{
   const f=runFixture();
@@ -1083,6 +1084,13 @@ test('explicit restart archives reviewed bytes and records a new-run authorizati
     const events=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
       .filter(row=>row.event==='supersede'&&row.run_id==='run-three-0003');
     assert.equal(events.length,1);
+    // How the replaced run ended is logged as a separate diagnostic row, so the
+    // restart event keeps its historical content and id.
+    assert.equal(Object.hasOwn(events[0],'predecessor_outcomes'),false);
+    const causes=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
+      .filter(row=>row.event==='supersede_cause'&&row.run_id==='run-three-0003');
+    assert.equal(causes.length,1);assert.equal(causes[0].diagnostic,true);assert.equal(causes[0].record_digest,events[0].record_digest);
+    assert.deepEqual(causes[0].causes,{[[first.state,first.code].filter(Boolean).join('/')]:1});
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
 

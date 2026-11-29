@@ -800,6 +800,14 @@ function packageSnapshot(root,b,policy){
     ...b.files.filter(f=>Object.hasOwn(f,'contentBase64')).map(f=>f.path)]);
   return snapshot(root,b.specsPath??null,b.codeProjectPaths??null,b.ignorePolicy?.version===2?[]:b.files.map(f=>f.path),selected,policy,false,b.version===SYMLINK_BASELINE_VERSION);
 }
+// Read-only: the identity (path, type, mode, content or link target) of every
+// file a package built from the current tree would hold, from the very same
+// selection, so callers can tell whether that package's files changed.
+export function reviewPackageFileIdentities(options){
+  const v=plain(options);keys(v,['root','baseline']);const b=v.baseline;validBaseline(b);
+  const root=rootPath(v.root);need(sha(root)===b.rootDigest,'invalid_baseline');
+  return freeze(packageSnapshot(root,b,packagePolicy(root,b)).map(({contentBase64,size,...identity})=>identity));
+}
 // Read-only: path and size of every material body a package built from the
 // current tree would carry. Callers use it to refuse a delivery before writing it.
 export function reviewMaterialSizes(options){

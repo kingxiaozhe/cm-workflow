@@ -18,7 +18,7 @@ import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
   readSpecificationRebind} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
+import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
   JOURNAL_PAYLOAD_LIMIT,JOURNAL_REASON_LIMIT,developCheckpointReserve,taskReviewScope,boundedReason } from './effect-contract.mjs';
 import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review-runner.mjs';
@@ -149,6 +149,10 @@ const safeReason=error=>{
     &&descriptor.value.length<=8192&&!/[\r\n\0]/.test(descriptor.value)?descriptor.value:null;
 };
 
+// Checks that ran against the very candidate the reviewer approved are reused
+// at completion while the live tree still rebuilds that package byte for byte.
+export const COMPLETION_CHECK_REUSE='reviewed-unchanged-v1';
+const CHECKS_REWROTE_FILES='[cm] checks rewrote existing files, completion reruns them:';
 export function createTaskRunner(options) {
   const taskMode=options && Object.hasOwn(options,'taskCompletion');
   const requestedVersion=taskMode&&options?.persistence?.version;
@@ -169,6 +173,8 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'controlPolicy'))optionKeys.push('controlPolicy');
   if(options && Object.hasOwn(options,'parallelSelection'))optionKeys.push('parallelSelection');
   if(options && Object.hasOwn(options,'batchCompletionGate'))optionKeys.push('batchCompletionGate');
+  if(options && Object.hasOwn(options,'onChecksReused'))optionKeys.push('onChecksReused');
+  if(options && Object.hasOwn(options,'completionCheckReuse'))optionKeys.push('completionCheckReuse');
   if(invocationMode)optionKeys.push('reviewInvocation');
   shape(options,optionKeys);
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
@@ -176,6 +182,12 @@ export function createTaskRunner(options) {
   // development applies proposals in a sandbox, so a stuck develop there may be a
   // partial write and gets no develop_redo exit (durable-runner-state.mjs).
   need(options.protectedDevelopment===undefined||typeof options.protectedDevelopment==='boolean','invalid_input');
+  // Transient diagnostic hook, never journaled: told when completion reuses the
+  // reviewed checks. It cannot change the verdict and its failure is ignored.
+  need(options.onChecksReused===undefined||typeof options.onChecksReused==='function','invalid_input');
+  // Transient creation choice, never journaled itself: false creates a run whose
+  // completion always runs fresh checks (the frozen setting is then absent).
+  need(options.completionCheckReuse===undefined||typeof options.completionCheckReuse==='boolean','invalid_input');
   const {check,commit}=options;need(typeof check==='function' && (taskMode||typeof commit==='function'));
   // Opt-in gate between the task's own checks and the independent review. It may
   // only block: passing it grants nothing and never substitutes for that review.
@@ -242,7 +254,12 @@ export function createTaskRunner(options) {
     ...(Object.hasOwn(options,'controlPolicy')?{controlPolicy:readControlPolicy(options.controlPolicy)}:{}),
     ...(Object.hasOwn(options,'parallelSelection')&&
       (options.persistence?.mode==='create'||options.persistence?.store?.snapshot().records[0]?.payload.config.parallelSelection)
-      ?{parallelSelection:json(options.parallelSelection)}:{})});
+      ?{parallelSelection:json(options.parallelSelection)}:{}),
+    // Frozen at creation, never added on resume: only NEW native task runs may
+    // complete on their reviewed checks (see the complete branch below).
+    ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.completionCheckReuse!==false
+      ||options.persistence?.mode==='resume'&&options.persistence?.store?.snapshot().records[0]?.payload.config.completionCheckReuse)
+      ?{completionCheckReuse:COMPLETION_CHECK_REUSE}:{})});
   const taskLearning=metadata.taskLearning??null;
   if(taskLearning!==null){need(taskMode,'runner_learning');
     shape(taskLearning,['feature',...(Object.hasOwn(taskLearning,'hostHandoff')?['hostHandoff']:[])]);
@@ -1148,13 +1165,49 @@ export function createTaskRunner(options) {
       if(cancelReject)controller.signal.removeEventListener('abort',cancelReject);}
   }
   async function collectChecks(){
-    const before=new Map(captureReviewInventory(config.root,base).map(file=>[file.path,file.sha256]));
+    const reuse=metadata.completionCheckReuse===COMPLETION_CHECK_REUSE;
+    // Reuse runs compare the files the review package itself selects (scope paths
+    // matched by ignore rules included), by full identity: type, mode, content or
+    // link target. Deletions and permission-only changes therefore count too.
+    // A package that cannot be built yet (an oversized delivery) is reported by the
+    // package step after the checks as before; here it only means "not provable",
+    // so the checks still run and completion reruns them.
+    const identities=()=>{try{return new Map(reviewPackageFileIdentities({root:config.root,baseline:base})
+      .map(file=>[file.path,JSON.stringify(file)]));}catch{return null;}};
+    const before=new Set(captureReviewInventory(config.root,base).map(file=>file.path));
+    const reviewedBefore=reuse?identities():null;
     const results=json(await bounded(check,json({identity:{...config.identity,attempt},
       ...(parsedHistory?.scopeRevisions?{scope:effectiveScope}: {})})));
     validChecks(results);
-    const after=captureReviewInventory(config.root,base);
-    checkNewPaths=new Set(after.filter(file=>!before.has(file.path)).map(file=>file.path));
-    return results;
+    checkNewPaths=new Set(captureReviewInventory(config.root,base).filter(file=>!before.has(file.path)).map(file=>file.path));
+    if(!reuse)return results;
+    // Files the checks themselves rewrote, removed or re-permissioned (generators,
+    // --fix, cleanup): the results then describe other files than the package will
+    // hold. The note travels in the reviewed evidence, so completion never reuses
+    // such results. Runs without reuse keep their evidence byte for byte.
+    const reviewedAfter=identities();
+    const rewritten=reviewedBefore===null||reviewedAfter===null?['(package files unavailable)']
+      :[...reviewedBefore.keys()].filter(file=>reviewedAfter.get(file)!==reviewedBefore.get(file));
+    if(!rewritten.length)return results;
+    const shown=rewritten.slice(0,5).map(file=>file.length>100?`${file.slice(0,100)}…`:file);
+    const notes=[`\n${CHECKS_REWROTE_FILES} ${rewritten.length}: ${shown.join(', ')}${rewritten.length>5?' ...':''}`,
+      `\n${CHECKS_REWROTE_FILES} ${rewritten.length}`];
+    // Stay inside the 64 KiB check-result bound: trim the longest evidence tail,
+    // always keeping one non-blank character, and fall back to the short note.
+    const limit=64*1024;let marked=null;
+    for(const note of notes){
+      marked=json(results).map((item,index)=>index===0?{...item,evidence:item.evidence+note}:{...item});
+      const body=index=>index===0?marked[0].evidence.slice(0,-note.length):marked[index].evidence;
+      for(let over=Buffer.byteLength(JSON.stringify(marked))-limit;over>0;over=Buffer.byteLength(JSON.stringify(marked))-limit){
+        const index=marked.map((_,i)=>i).reduce((a,b)=>body(b).length>body(a).length?b:a,0);
+        const text=body(index);if(text.length<=1)break;
+        let kept=text.slice(0,Math.max(1,text.length-over));
+        if(!kept.trim())kept=text.trimStart().slice(0,1);
+        marked[index].evidence=index===0?kept+note:kept;
+      }
+      if(Buffer.byteLength(JSON.stringify(marked))<=limit)break;
+    }
+    return json(marked);
   }
   const failedChecks=checks=>checks.filter(item=>item.outcome!=='passed'||item.kind!=='visual'&&item.exitCode!==0);
   const checkFailureReason=(checks,code='checks_not_passed')=>{
@@ -1495,15 +1548,24 @@ export function createTaskRunner(options) {
       // projects: 2.54 check batches per task, 2026-11-28). Visual checks (device,
       // browser) always run fresh: a second walkthrough has caught real defects.
       // A run already inside a task commit keeps the original fresh path so its
-      // recorded commit input stays reproducible on recovery. A parallel batch member
-      // completing after its merge (batchCompletionGate) always runs fresh: those are
-      // the post-merge checks the merge proof stands on.
+      // recorded commit input stays reproducible on recovery. Only runs created
+      // with completionCheckReuse reuse (older runs and the legacy commit contract
+      // keep their guaranteed final check), and only on the first completion
+      // attempt: after any earlier complete result the checks run fresh. A parallel
+      // batch member completing after its merge (batchCompletionGate) always runs
+      // fresh: those are the post-merge checks the merge proof stands on.
       let fresh=null;
-      if(taskCommit===null&&!batchCompletionGate&&reviewPackage.checks.every(item=>item.kind!=='visual'&&item.outcome==='passed'))try {
+      if(metadata.completionCheckReuse===COMPLETION_CHECK_REUSE&&taskCommit===null&&!batchCompletionGate
+        &&![...cache.values()].some(entry=>entry.effect.kind==='complete')
+        &&!reviewPackage.checks.some(item=>item.evidence.includes(CHECKS_REWROTE_FILES))&&reviewPackage.checks.every(item=>item.kind!=='visual'&&item.outcome==='passed'))try {
         verifyCompletionReviewPackage({root:config.root,baseline:base,checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
         fresh=reviewPackage.checks;
       } catch {fresh=null;}
-      if(fresh===null){fresh=await collectChecks();active();}
+      if(fresh!==null){
+        if(options.onChecksReused)try{options.onChecksReused({identity:{...config.identity,attempt},checkCount:fresh.length});}
+        catch{/* diagnostics never change completion */}
+      // Cancellation after the checks propagates as before, never as a blocked check.
+      } else {fresh=await collectChecks();active();}
       const block=verifyCompletion(fresh);
       if(block){halt('blocked',block.code,block.reason);return;}
       active();requireBatchMerge();state='committing';

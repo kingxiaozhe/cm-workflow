@@ -792,7 +792,8 @@ export async function batchFixture(mode,options={}){
       assert.equal(result.code,'run_done',JSON.stringify(result));
       rows=fs.readFileSync(logfile,'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(rows.filter(row=>row.phase==='batch_member_blocked').length,0);
-      assert.equal(checkCalls.get('T-002'),3);
+      // Two develop-phase checks; the new run completes on the reviewed checks.
+      assert.equal(checkCalls.get('T-002'),2);
       assert.equal(calls.filter(task=>task==='T-002').length,2);
       return;
     }

@@ -293,6 +293,24 @@ export function archiveReviewedEvidence(reviewsDir,raw){
   return record;
 }
 
+// Diagnostic only: how the superseded runs ended, counted by cause (review limit,
+// blocked checks, QA BLOCKED) instead of read from the free-text reason.
+// Read-only snapshots; an unreadable run counts as such. At most 16 causes.
+function predecessorCauses(specsDir,identity,taskId,runIds){
+  const causes={};
+  for(const runId of runIds){
+    let cause='unreadable';
+    try{
+      const snapshot=readExecutionSnapshot({specsRoot:specsDir,identity:{repositoryId:identity.repositoryId,runId}});
+      const first=snapshot.records[0]?.payload,{state}=readRunnerHistory(snapshot.records,first.config,first.version);
+      cause=state.state==='fixture_completed'?`qa/${qaTerminal(specsDir,runId,taskId)}`:[state.state,state.code].filter(Boolean).join('/');
+    }catch{}
+    cause=String(cause).replace(/[^A-Za-z0-9_./-]/g,'_').slice(0,64);
+    if(Object.hasOwn(causes,cause)||Object.keys(causes).length<16)causes[cause]=(causes[cause]??0)+1;
+    else causes.other=(causes.other??0)+1;
+  }
+  return causes;
+}
 export function recordEvidenceSupersession({specsDir,codeProject,identity,record,logHome}){
   const data={node:'N3',feature:record.feature,task:record.taskId,
     previous_run_count:record.previousRunIds.length,file_count:record.files.length,
@@ -303,4 +321,13 @@ export function recordEvidenceSupersession({specsDir,codeProject,identity,record
   const result=spawnSync('python3',args,{timeout:10000,maxBuffer:1024*1024,
     ...(logHome?{env:{...process.env,CM_WORKFLOW_LOG_HOME:logHome}}:{})});
   need(!result.error&&result.status===0,'supersede_log_failed');
+  // Separate, best-effort diagnostic row: the restart event above keeps its exact
+  // historical content (and event id), and a failure here never fails the restart.
+  try{
+    spawnSync('python3',[writer,'--workflow','cm-ai','--event','supersede_cause','--runtime','codex',
+      '--project-root',codeProject,'--specs-dir',specsDir,'--run-id',identity.runId,'--at',record.authorizedAt,
+      '--detail','重开前旧运行的结束原因','--data-json',JSON.stringify({diagnostic:true,feature:record.feature,task:record.taskId,
+        record_digest:data.record_digest,causes:predecessorCauses(specsDir,identity,record.taskId,record.previousRunIds)})],
+    {timeout:10000,maxBuffer:1024*1024,...(logHome?{env:{...process.env,CM_WORKFLOW_LOG_HOME:logHome}}:{})});
+  }catch{/* diagnostics never change the restart */}
 }

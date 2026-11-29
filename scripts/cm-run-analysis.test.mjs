@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {withHostProgress,startHostProgress} from '../runtime/js/cm-ai/host-progress.mjs';
+import {withHostProgress,startHostProgress,recordCheckReuse} from '../runtime/js/cm-ai/host-progress.mjs';
 import {recordCmAiQaDecision,recordCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {analyzeRunRows,inspectRunAnalysis,runAnalysisLines} from '../runtime/js/run-analysis.mjs';
 const cli=fileURLToPath(new URL('./cm-run-analysis.mjs',import.meta.url));
@@ -117,4 +117,43 @@ test('global event identity collisions across runs are rejected before usage ded
   const a=usage('a',{event_id:'same-event'}),b=usage('b',{run_id:'run-2',event_id:'same-event'});
   assert.throws(()=>analyzeRunRows([a,b]),/log_invalid/);
   assert.throws(()=>analyzeRunRows([a,b],{runId:'run-1'}),/log_invalid/);
+});
+// Process facts behind the 2026-11-28 speedup plan: spec time, approval wait,
+// executed vs reused checks, and why runs were restarted.
+test('reports spec time, approval waits, executed vs reused checks and restart causes',()=>{
+  const ai={workflow:'cm-ai',run_id:'run-ai',feature:'1.f',task:'T-001',attempt:1};
+  const check=(id,phase,time)=>({...ai,event:'progress',phase,operation_id:id,phase_name:'checking',at:`2026-01-01T01:${time}Z`,...(phase==='complete'?{outcome:'returned'}:{})});
+  const report=analyzeRunRows([
+    progress('start','00:00'),progress('complete','10:00'),
+    {run_id:'run-1',workflow:'cm-prd',event:'spec_approval',phase:'written',approval_kind:'response',wait_ms:3000},
+    {run_id:'run-1',workflow:'cm-prd',event:'spec_approval',phase:'written',approval_kind:'standing',wait_ms:1000},
+    check('c1','start','00:00'),check('c1','complete','01:00'),check('c2','start','02:00'),check('c2','complete','03:00'),
+    {...ai,event:'check_reuse',phase:'reused',check_count:2},
+    check('c3','start','04:00'),{...check('c3','complete','05:00'),outcome:'failed'},
+    {...ai,event:'supersede',reason:'free text',record_digest:'d1'},
+    {...ai,event:'supersede_cause',diagnostic:true,record_digest:'d1',causes:{'blocked/review_limit_reached':1}},
+    {...ai,event:'supersede_cause',diagnostic:true,record_digest:'d1',causes:{unreadable:1}},
+    {...ai,event:'supersede',reason:'restart'},
+  ]);
+  assert.equal(report.timing.specActiveMs,600000);assert.equal(report.timing.specRuns,1);
+  assert.deepEqual(report.process.approvals,{status:'observed',count:2,kinds:{response:1,standing:1},observedWaits:2,
+    totalWaitMs:4000,medianWaitMs:1000,maxWaitMs:3000});
+  assert.deepEqual(report.process.checks,{status:'observed',returnedCheckCalls:2,reusedBatches:1});
+  assert.deepEqual(report.process.reopens,{status:'observed',count:2,recordedCauses:1,causes:{'blocked/review_limit_reached':1}});
+  const lines=runAnalysisLines(report).join('\n');
+  assert.match(lines,/检查：调用正常返回 2 次.*完成前复用 1 批/);assert.match(lines,/blocked\/review_limit_reached=1/);
+  assert.match(lines,/规格审批：2 次/);
+  // A log without these facts reads as not recorded, never as zero.
+  const empty=runAnalysisLines(analyzeRunRows([{run_id:'run-old',workflow:'cm-ai',event:'run_start'}])).join('\n');
+  assert.match(empty,/检查：未记录/);assert.match(empty,/规格审批：未记录/);assert.match(empty,/重开：未记录/);
+});
+
+test('actual check reuse producer writes the row the analysis counts',async t=>{
+  const dir=fixture(t,[]),codeProject=path.join(dir,'code');fs.mkdirSync(codeProject);
+  const definition={specsDir:dir,codeProject,feature:'1.example'},identity={repositoryId:'analysis-fixture',runId:'run-ai-reuse',taskId:'T-001',attempt:2};
+  await withHostProgress({definition,identity,stage:'checking',signal:new AbortController().signal},async()=>({}));
+  recordCheckReuse({definition,identity,checkCount:3});
+  const row=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse).find(x=>x.event==='check_reuse');
+  assert.equal(row.task,'T-001');assert.equal(row.attempt,2);assert.equal(row.check_count,3);assert.equal(row.feature,'1.example');
+  assert.deepEqual(inspectRunAnalysis({specs:dir}).process.checks,{status:'observed',returnedCheckCalls:1,reusedBatches:1});
 });

@@ -578,10 +578,12 @@ test('new policy real driver reuses only declared checks and frozen resume keeps
   const checks=[{id:'tests',command},{id:'ui',command,sameExecutionAs:'tests'}];
   const plan=f.plan({permissions:['--execution-optimizations'],checks});
   const first=f.drive(plan,'advance');assert.equal(first.status,0,first.stderr);assert.equal(JSON.parse(first.stdout).result.state,'fixture_completed',first.stdout+first.stderr);
-  assert.equal(fs.readFileSync(path.join(f.root,'execution-count'),'utf8'),'xx');
+  // One shared physical run during development; the new run completes on the reviewed checks.
+  assert.equal(fs.readFileSync(path.join(f.root,'execution-count'),'utf8'),'x');
   const before=fs.readFileSync(f.store),snapshot=JSON.parse(before);assert.equal(snapshot.records[0].payload.config.executionPolicy.checkReuse,'declared-adjacent-v1');
+  assert.equal(snapshot.records[0].payload.config.completionCheckReuse,'reviewed-unchanged-v1');
   const resume=f.plan({mode:'resume',checks});const status=f.drive(resume,'status');assert.equal(status.status,0,status.stderr);
-  assert.equal(fs.readFileSync(path.join(f.root,'execution-count'),'utf8'),'xx');assert.deepEqual(fs.readFileSync(f.store),before);
+  assert.equal(fs.readFileSync(path.join(f.root,'execution-count'),'utf8'),'x');assert.deepEqual(fs.readFileSync(f.store),before);
 });
 test('legacy real driver rejects optimization aliases before any host or command starts',t=>{
   const f=fixture(t);prepared(f);const command=[process.execPath,'-e',"require('node:fs').writeFileSync('marker','bad')"];

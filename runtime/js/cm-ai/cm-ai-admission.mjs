@@ -446,7 +446,7 @@ export function approveCmAiSpecs(options){
         throw Object.assign(new Error('revision_changed_during_approval'),{code:'revision_changed_during_approval'});
     }};
   }
-  let specAmend;
+  let specAmend,approvalTiming=null;
   // Runs under the approval lock shared with spec amendment re-binding. The decision
   // rests on the status bytes validated above; it is void if another approval or
   // publication replaced them since (inspect is re-run below for the rest).
@@ -495,6 +495,9 @@ export function approveCmAiSpecs(options){
       approval:{response:approvalResponse,at},taskGrammar:grammar,
       ...(status.value&&Object.hasOwn(status.value,'revisionDigest')?{revisionDigest:status.value.revisionDigest}:{})},
       bound?{beforeRename:()=>bound.check()}:{});
+    // Diagnostic timing only: how long the published specs waited for this approval.
+    approvalTiming={publishedAt:status.value?.status==='awaiting_review'?status.value.at??null:null,approvedAt:at,
+      kind:standing?'standing':'response',featureCount:discovered.names.length};
     // The snapshot only enables later reviewed corrections; failing to write it
     // never undoes the human approval, it just leaves every change at tier 2.
     try{specAmend={...writeApprovalSnapshot(specsDir,{features:discovered.names,specFiles,
@@ -507,7 +510,7 @@ export function approveCmAiSpecs(options){
     const refused=withApprovalLock(specsDir,write);
     if(refused)return refused;
   }catch(error){return refuse(error.code??error.message);}
-  return {projectResults:inspect(),specAmend};
+  return {projectResults:inspect(),specAmend,approvalTiming};
 }
 
 function admissionFor(options,inProgressBootstrap=null){

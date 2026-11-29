@@ -18,6 +18,7 @@ import { readRunnerHistory } from './durable-runner-state.mjs';
 import { createCmAiTaskLearningApplication,createCmAiTaskLearningRetrospective } from './cm-ai-context-refresh.mjs';
 import childProcess from 'node:child_process';
 import {captureReviewBaseline} from './review-package.mjs';
+import {reviewPaths} from './review-runner.mjs';
 import {createHostCheck} from '../../runtime/js/cm-ai/host-check.mjs';
 
 // Intercept only the native writer's gate imports, after the real functions run.
@@ -56,7 +57,7 @@ function rewriteRunnerState(f,mutate) {
   fs.writeFileSync(target,`${JSON.stringify({...body,revision:digest(body)})}\n`);
 }
 
-async function composedFixture(fn,{twoAttempts=false}={}) {
+async function composedFixture(fn,{twoAttempts=false,version=2}={}) {
   const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-composed-')));
   const root=path.join(temp,'code'),specsRoot=path.join(temp,'specs'),dir=path.join(specsRoot,'login');
   fs.mkdirSync(root);fs.mkdirSync(dir,{recursive:true});
@@ -87,7 +88,18 @@ async function composedFixture(fn,{twoAttempts=false}={}) {
       calls.push(r);return terminal(r,twoAttempts&&r.identity.attempt===1?changeRequest(r):approved(r));}}],
     check:()=>checks,taskCompletion:{reviewsDir,handoffs}};
   const effect=(kind,attempt=1)=>({version:1,id:`${kind}-${attempt}`,identity:{...identity,attempt},kind});
-  const create=(mode='create')=>createTaskRunner({...options,persistence:{store,mode,version:2}});
+  if(version===3){
+    // The real host's V3 shape: a direct review receipt and recorded invocation threads.
+    options.reviewers=[{id:'review',adapterId:'codex-review-adapter',provider:'codex',requestedModel:'fixture',
+      allowed:true,available:true,contexts:['r1','r2'],run:(request,{onEvent})=>{
+        writeFixtureReview(reviewsDir,handoffs[request.identity.attempt-1],{attempt:request.identity.attempt});
+        calls.push(request);onEvent({event:'thread.started',provider_thread:`actual-review-${request.identity.attempt}`});
+        onEvent({event:'turn.started',item_type:null});onEvent({event:'item.completed',item_type:'agent_message'});
+        onEvent({event:'turn.completed',item_type:null});onEvent({event:'process_closed',exit_code:0,signal:null,timed_out:false});
+        return {status:'succeeded',value:approved(request)};}}];
+    options.reviewInvocation={developerThreadId:'actual-developer',excludedThreadIds:['actual-main'],hostContextId:'actual-main'};
+  }
+  const create=(mode='create')=>createTaskRunner({...options,persistence:{store,mode,version}});
   const reopen=()=>{store.close();store=openTaskExecutionStore({...ownerOptions,create:false});return create('resume');};
   try{return await fn({temp,root,dir,specsRoot,tasksPath,reviewsDir,ownerOptions,options,calls,effect,create,reopen,getStore:()=>store});}
   finally{store.close();fs.rmSync(temp,{recursive:true,force:true});}
@@ -293,16 +305,9 @@ for(const twoAttempts of [false,true])test(`review-time stray file retains obser
   assert.equal(f.calls.filter(call=>call.role==='reviewer').length,1);
 },{twoAttempts}));
 
-// A package with a visual check always reruns at completion, so a stray file
-// written during that recheck is still caught by path and stays retryable.
-const withVisual=f=>{
-  const carrier=(name,description)=>{const file=path.join(os.tmpdir(),`cm-visual-${process.pid}-${name}`);fs.writeFileSync(file,description);
-    return {path:file,sha256:createHash('sha256').update(description).digest('hex'),kind:'screenshot',description};};
-  return [...checks,{id:'walk',kind:'visual',outcome:'passed',evidence:'device passed',before:carrier('before.png','before'),after:carrier('after.png','after')}];
-};
 test('completion recheck stray file is path-specific and retryable after cleanup',()=>composedFixture(async f=>{
   let writeStray=false;
-  f.options.check=()=>{if(writeStray)fs.writeFileSync(path.join(f.root,'during-complete.txt'),'x');return withVisual(f);};
+  f.options.check=()=>{if(writeStray)fs.writeFileSync(path.join(f.root,'during-complete.txt'),'x');return checks;};
   let runner=f.create();await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
   writeStray=true;
@@ -312,8 +317,10 @@ test('completion recheck stray file is path-specific and retryable after cleanup
   runner=f.reopen();assert.equal(runner.status().retryReady,false);
   fs.unlinkSync(path.join(f.root,'during-complete.txt'));writeStray=false;
   assert.equal(runner.status().retryReady,true);
-  // Retry through to completion is covered by 'stray appearing after check inventory
-  // sampling remains retryable' (command checks); the fixture gate cannot commit visual carriers.
+  const retry={...f.effect('complete'),id:'complete-1-retry-1'};
+  const completed=await runner.executeEffect(retry);
+  assert.equal(completed.state,'fixture_completed',JSON.stringify(completed));
+  assert.equal(f.reopen().status().state,'fixture_completed');
 }));
 
 test('Finder and Xcode state written during completion recheck do not block completion',()=>composedFixture(async f=>{
@@ -358,16 +365,141 @@ test('completion reuses reviewed command checks for an unchanged candidate and r
   let runner=f.create();
   await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
-  const before=calls;failed=true;runner=f.reopen();
+  const before=calls;failed=true;
+  // The diagnostic hook hears about the reuse once; its own failure changes nothing.
+  const reused=[];f.options.onChecksReused=event=>{reused.push(event);throw new Error('log down');};
+  runner=f.reopen();
   const completed=await runner.executeEffect(f.effect('complete'));
   assert.equal(completed.state,'fixture_completed',JSON.stringify({code:completed.code,reason:completed.reason}));
   assert.equal(calls,before,'an unchanged candidate must not run its checks again');
+  assert.deepEqual(reused.map(event=>[event.identity.taskId,event.checkCount]),[[f.options.identity.taskId,1]]);
+  delete f.options.onChecksReused;
   assert.equal(f.reopen().status().state,'fixture_completed');
+},{version:3}));
+
+// Runs created before completionCheckReuse (and every V2 journal) keep the
+// guaranteed fresh completion check: the setting is frozen at creation only.
+test('runs without the frozen reuse setting run fresh completion checks',()=>composedFixture(async f=>{
+  let calls=0;f.options.check=()=>{calls++;return checks;};
+  let runner=f.create();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));
+  const before=calls;runner=f.reopen();
+  assert.equal((await runner.executeEffect(f.effect('complete'))).state,'fixture_completed');
+  assert.equal(calls,before+1);
+  assert.equal(Object.hasOwn(f.getStore().snapshot().records[0].payload.config,'completionCheckReuse'),false);
 }));
 
-// Visual checks (device, browser walkthroughs) are never reused: a fresh result
-// that differs still blocks with the original recoverable code.
-test('A4 changed visual check result still blocks completion and replays',()=>composedFixture(async f=>{
+// A V3 run created without the frozen setting (an older run, or one created with
+// the escape hatch) never gains it on resume: completion still checks fresh.
+test('a V3 run created without reuse never gains it on resume',()=>composedFixture(async f=>{
+  let calls=0;f.options.check=()=>{calls++;return checks;};f.options.completionCheckReuse=false;
+  let runner=f.create();delete f.options.completionCheckReuse;
+  await runner.executeEffect(f.effect('develop'));
+  assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
+  const before=calls;runner=f.reopen();
+  assert.equal((await runner.executeEffect(f.effect('complete'))).state,'fixture_completed');
+  assert.equal(calls,before+1,'completion ran the checks fresh');
+  assert.equal(Object.hasOwn(f.getStore().snapshot().records[0].payload.config,'completionCheckReuse'),false);
+},{version:3}));
+
+// A check that rewrites a reviewed file (generator, --fix) ran against other
+// bytes than the package holds: the note stays in the evidence and completion
+// runs the checks fresh (review round 2, 2026-11-28).
+test('checks that rewrite reviewed files are never reused at completion',()=>composedFixture(async f=>{
+  let calls=0;
+  f.options.check=()=>{
+    if(++calls===1){fs.writeFileSync(path.join(f.root,'a.js'),'generated by the check\n');
+      writeHandoff(f.options.taskCompletion.handoffs[0],f.root,['a.js'],1);}
+    return checks;};
+  let runner=f.create();const developed=await runner.executeEffect(f.effect('develop'));
+  assert.equal(developed.state,'awaiting_review',JSON.stringify(developed));
+  const reviewed=await runner.executeEffect(f.effect('review'));assert.equal(reviewed.state,'approved',JSON.stringify(reviewed));
+  const before=calls;runner=f.reopen();
+  const done=await runner.executeEffect(f.effect('complete'));
+  assert.equal(calls,before+1,'completion reran the checks');
+  assert.equal(done.state,'fixture_completed',JSON.stringify({code:done.code,reason:done.reason}));
+},{version:3}));
+
+// The same holds for a check that removes a reviewed file or only changes its
+// permissions (review round 3, 2026-11-28): the comparison covers the full record.
+test('checks that delete or re-permission reviewed files are never reused at completion',async()=>{
+  // b.js is an ordinary scope file; .swiftpm/hooks/compat.js is a scope file the
+  // ignore rules match, which only the package's own selection still sees (round 4).
+  for(const [change,file] of [['delete','b.js'],['chmod','a.js'],['delete','.swiftpm/hooks/compat.js'],['chmod','.swiftpm/hooks/compat.js']])await composedFixture(async f=>{
+    fs.writeFileSync(path.join(f.root,'b.js'),'kept\n');
+    fs.mkdirSync(path.join(f.root,'.swiftpm/hooks'),{recursive:true});fs.writeFileSync(path.join(f.root,'.swiftpm/hooks/compat.js'),'kept\n');
+    f.options.scope=['a.js','b.js','.swiftpm/hooks/compat.js'];
+    // The reviewer copies every material path, the untouched scope file included.
+    const reviewer=f.options.reviewers[0],run=reviewer.run;
+    reviewer.run=async(request,context)=>{const out=await run(request,context);
+      return {...out,value:{...out.value,examinedPaths:reviewPaths(request.payload.reviewPackage)}};};
+    let calls=0;
+    f.options.check=()=>{
+      if(++calls===1){
+        if(change==='delete')fs.rmSync(path.join(f.root,file));else fs.chmodSync(path.join(f.root,file),0o755);
+        writeHandoff(f.options.taskCompletion.handoffs[0],f.root,['a.js'],1);}
+      return checks;};
+    let runner=f.create();const developed=await runner.executeEffect(f.effect('develop'));
+    assert.equal(developed.state,'awaiting_review',JSON.stringify({change,file,developed}));
+    const reviewed=await runner.executeEffect(f.effect('review'));assert.equal(reviewed.state,'approved',JSON.stringify(reviewed));
+    const before=calls;runner=f.reopen();
+    const done=await runner.executeEffect(f.effect('complete'));
+    assert.equal(calls,before+1,`completion reran the checks after ${change} ${file}`);
+    assert.equal(done.state,'fixture_completed',JSON.stringify({change,file,code:done.code,reason:done.reason}));
+  },{version:3});
+});
+
+// A check result close to the 64 KiB bound keeps fitting once the note is added.
+test('the rewrite note never pushes a valid check result past the size bound',async()=>{
+  // The long evidence first, then behind a short first evidence (review round 4).
+  for(const big of [[{...checks[0],evidence:'x'.repeat(65400)}],
+    [{...checks[0],evidence:'ok'},{...checks[0],id:'lint',evidence:'y'.repeat(65330)}],
+    [{...checks[0],evidence:'ok'},{...checks[0],id:'lint',evidence:' '.repeat(65330)+'z'}]])await composedFixture(async f=>{
+  let calls=0;
+  assert.ok(Buffer.byteLength(JSON.stringify(big))<=64*1024);
+  f.options.check=()=>{
+    if(++calls===1){fs.writeFileSync(path.join(f.root,'a.js'),'generated by the check\n');
+      writeHandoff(f.options.taskCompletion.handoffs[0],f.root,['a.js'],1);}
+    return calls===1?big:checks;};
+  let runner=f.create();const developed=await runner.executeEffect(f.effect('develop'));
+  assert.equal(developed.state,'awaiting_review',JSON.stringify({code:developed.code,reason:developed.reason}));
+  const reviewed=await runner.executeEffect(f.effect('review'));assert.equal(reviewed.state,'approved');
+  const before=calls;runner=f.reopen();
+  const done=await runner.executeEffect(f.effect('complete'));
+  assert.equal(calls,before+1,'completion reran the checks');
+},{version:3});
+});
+
+// An oversized delivery is still the package step's retryable block, with the
+// checks run, whether or not the run froze check reuse (review round 5, 2026-11-28).
+test('an oversized delivery blocks the same way with and without check reuse',async()=>{
+  const outcomes=[];
+  for(const version of [2,3])await composedFixture(async f=>{
+    let calls=0;f.options.check=()=>{calls++;return checks;};
+    const run=f.options.developer.run;
+    f.options.developer.run=r=>{const out=run(r);fs.writeFileSync(path.join(f.root,'a.js'),'x'.repeat(1024*1024+1));
+      writeHandoff(f.options.taskCompletion.handoffs[0],f.root,['a.js'],1);return out;};
+    const developed=await f.create().executeEffect(f.effect('develop'));
+    outcomes.push({state:developed.state,code:developed.code,calls});
+  },{version});
+  assert.deepEqual(outcomes[1],outcomes[0]);
+  assert.equal(outcomes[0].state,'blocked',JSON.stringify(outcomes));
+});
+
+// A cancellation arriving on the reuse path (here from the hook itself) still
+// stops completion before any task write.
+test('cancellation on the check reuse path stops completion before writing',()=>composedFixture(async f=>{
+  let runner=f.create();
+  await runner.executeEffect(f.effect('develop'));
+  assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
+  f.options.onChecksReused=()=>{runner.cancel();};runner=f.reopen();
+  const end=await runner.executeEffect(f.effect('complete'));delete f.options.onChecksReused;
+  assert.equal(end.state,'cancelled');assert.equal(end.taskCommit,null);
+  assert.match(fs.readFileSync(f.tasksPath,'utf8'),/\[ \]/);
+},{version:3}));
+
+// Visual checks (device, browser walkthroughs) are never reused, even in a run
+// that has the reuse setting frozen: a fresh result that differs still blocks.
+test('A4 changed visual check result still blocks completion in a reuse-enabled run',()=>composedFixture(async f=>{
   const carrier=(name,description)=>({path:path.join(f.root,name),sha256:'0'.repeat(64),kind:'screenshot',description});
   let failed=false,calls=0;
   f.options.check=()=>{calls++;return [checks[0],{id:'walk',kind:'visual',outcome:failed?'failed':'passed',evidence:failed?'device failed':'device passed',
@@ -375,12 +507,32 @@ test('A4 changed visual check result still blocks completion and replays',()=>co
   let runner=f.create();
   await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
-  const before=calls;failed=true;runner=f.reopen();
-  const changed=await runner.executeEffect(f.effect('complete'));
+  assert.equal(f.getStore().snapshot().records[0].payload.config.completionCheckReuse,'reviewed-unchanged-v1');
+  const before=calls;failed=true;
+  let reused=0;f.options.onChecksReused=()=>{reused++;};runner=f.reopen();
+  const changed=await runner.executeEffect(f.effect('complete'));delete f.options.onChecksReused;
   assert.equal(calls,before+1,'a package with a visual check must run a fresh completion check');
-  assert.equal(changed.state,'blocked');assert.equal(changed.code,'completion_checks_changed');
+  assert.equal(reused,0);assert.equal(changed.state,'blocked');assert.equal(changed.code,'completion_checks_changed');
   assert.deepEqual(f.reopen().status(),changed);
   assert.equal(fs.readFileSync(f.tasksPath,'utf8'),'- [ ] T-001: fixture\r\n');
+},{version:3}));
+
+test('A4 changed check result is recoverable in one run and replays',()=>composedFixture(async f=>{
+  let failed=false;
+  f.options.check=()=>[{...checks[0],outcome:failed?'failed':'passed',exitCode:failed?1:0,evidence:failed?'failed run':'passed run'}];
+  let runner=f.create();
+  await runner.executeEffect(f.effect('develop'));
+  assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
+  failed=true;runner=f.reopen();
+  const changed=await runner.executeEffect(f.effect('complete'));
+  assert.equal(changed.state,'blocked');assert.equal(changed.code,'completion_checks_changed');
+  assert.match(changed.reason,/unit.*failed/);
+  assert.deepEqual(f.reopen().status(),changed);
+  assert.equal(fs.readFileSync(f.tasksPath,'utf8'),'- [ ] T-001: fixture\r\n');
+  failed=false;runner=f.reopen();
+  const retried=await runner.executeEffect({...f.effect('complete'),id:'complete-retry-1'});
+  assert.equal(retried.state,'fixture_completed',JSON.stringify({code:retried.code,taskCommit:retried.taskCommit}));
+  assert.equal(f.reopen().status().state,'fixture_completed');
 }));
 
 for(const outcome of ['failed','unavailable'])test(`D1 ${outcome} develop check blocks before review and replays`,()=>composedFixture(async f=>{
@@ -402,7 +554,7 @@ for(const outcome of ['failed','unavailable'])test(`D1 ${outcome} develop check 
 
 test('A4 code byte drift remains terminal package mismatch and replays',()=>composedFixture(async f=>{
   let drift=false;
-  f.options.check=()=>{if(drift)fs.appendFileSync(path.join(f.root,'a.js'),'changed after review\n');return withVisual(f);};
+  f.options.check=()=>{if(drift)fs.appendFileSync(path.join(f.root,'a.js'),'changed after review\n');return checks;};
   let runner=f.create();await runner.executeEffect(f.effect('develop'));
   assert.equal((await runner.executeEffect(f.effect('review'))).state,'approved');
   drift=true;

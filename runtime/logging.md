@@ -83,6 +83,12 @@ and may not replace envelope fields.
 | each workflow run | `run_start` / `run_done` | start once; terminal result in detail/data |
 | PRD and approval | `spec_lifecycle` | `generated`, `awaiting_review`, `approved`, `changed` |
 | PRD phase timing | `progress` | paired `start`/`complete`; operation_id, phase_name, segment |
+| spec approval written (JS admission) | `spec_approval` | `written`; diagnostic row on the cm-prd run whose awaiting_review matches the publication second; wait_ms, approval_kind |
+| completion reused reviewed checks | `check_reuse` | `reused`; diagnostic row; feature, task, attempt, check_count |
+| restart causes | `supersede_cause` | diagnostic row beside `supersede`; record_digest, causes (state/code or qa/RESULT → count, at most 16) |
+
+A row with data `diagnostic: true` must name its run with `--run-id`; it never
+opens, ends or re-points a run, and default run selection ignores it.
 | N1–N8 | existing node/task/review/degrade/pause/resume/decision/error/qa/done events | preserve existing semantics |
 | long external, desktop, or browser step | `progress` | `start`, `checkpoint`, `complete`; operation id and observable milestone |
 | any QA invocation | `test_run` | `start`, `case_start`, `case_complete`, `case_blocked`, `complete`; case counts, result, report |
