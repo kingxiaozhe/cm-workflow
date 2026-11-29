@@ -4,6 +4,7 @@ import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {need,digest,json} from '../cm-ai/effect-contract.mjs';
 import {canonicalFuture} from '../cm-test/source-snapshot.mjs';
+import {assertResumable,checkCreatedBy,createdByRecord,executorRelease} from '../executor-version.mjs';
 export const sha=value=>createHash('sha256').update(value).digest('hex');
 export function readText(target){
   need(canonicalFuture(target)===target,'refactor_path_changed');
@@ -63,16 +64,39 @@ function checkDiscard(row,entry,lastIntent,discards,policy){
     &&(allowed.release?row.released?.source==='operator_confirmed'&&/^[a-f0-9]{64}$/.test(row.released.evidence??''):row.released===null),
   'refactor_journal_invalid');
 }
+// Journal format 2 (cm-test, cm-refactor): the first line is a format row that
+// records the creating release (createdBy). Its `previous` is FORMAT_SEED, not
+// null, so an executor that predates it (0.21.7 and earlier) fails its own hash
+// chain check (`previous===null` on the first row) while reading, before it takes
+// the writer lock or writes anything. Adding only a row type or a context field
+// would not stop it: old replay ignores unknown rows and extra context keys.
+// A journal whose first row has previous null is format 1 and resumes unchanged.
+export const JOURNAL_FORMAT_SEED='cm-records-format-2';
+const FORMAT_KEYS=['type','version','createdBy','previous','hash'];
+function readFormatRow(row){
+  // Hash already checked by the caller: a damaged but re-hashed row is a bad createdBy, not a legacy journal.
+  if(row.type!=='format'||row.version!==2||Object.keys(row).length!==FORMAT_KEYS.length
+    ||!FORMAT_KEYS.every(name=>Object.hasOwn(row,name)))checkCreatedBy(null);// throws run_created_by_invalid with its reason
+  return checkCreatedBy(row.createdBy);
+}
+// For readers that parse the journal rows themselves (driver preflight): the
+// creating release of a format-2 journal, null for format 1. Never compares releases.
+export function journalCreatedBy(rows){
+  const first=rows[0];if(!first||first.previous!==JOURNAL_FORMAT_SEED)return null;
+  const {hash,...body}=first;need(hash===digest(body),'refactor_journal_invalid');return readFormatRow(first);
+}
 export function openRefactorRecords(directory,{discardable=null}={}){
   need(canonicalFuture(directory)===directory,'refactor_archive_changed');
   const target=path.join(directory,'execution.jsonl'),lock=path.join(directory,'.writer.json');
-  let events=[],last=null,locked=false,lastIntent=null;const effects=new Map(),discards=[];
+  let events=[],last=null,locked=false,lastIntent=null,createdBy=null,newCreatedBy=null;const effects=new Map(),discards=[];
   const nextAttempt=key=>discards.filter(item=>item.key===key).length+1;
   if(fs.existsSync(target)){
     const stat=fs.lstatSync(target);need(stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1&&stat.size<=32*1024*1024,'refactor_journal_invalid');
     const source=fs.readFileSync(target,'utf8');need(source.endsWith('\n'),'refactor_journal_incomplete');
     events=source.trimEnd().split('\n').map(line=>JSON.parse(line));
-    for(const row of events){const {hash,...body}=row;need(hash===digest(body)&&body.previous===last,'refactor_journal_invalid');last=hash;
+    for(const [index,row] of events.entries()){const {hash,...body}=row;
+      if(index===0&&body.previous===JOURNAL_FORMAT_SEED){need(hash===digest(body),'refactor_journal_invalid');createdBy=readFormatRow(row);last=hash;continue;}
+      need(hash===digest(body)&&body.previous===last&&row.type!=='format','refactor_journal_invalid');last=hash;
       if(row.type==='intent'){need(!effects.has(row.key),'refactor_journal_invalid');
         // A key asked again after a discard must carry exactly the next attempt.
         const attempt=nextAttempt(row.key);
@@ -84,13 +108,19 @@ export function openRefactorRecords(directory,{discardable=null}={}){
     }
   }
   function append(body){
-    need(locked,'refactor_lock_required');const row={...json(body,4*1024*1024),previous:last},hash=digest(row);
+    need(locked,'refactor_lock_required');const rows=[];let previous=last;
+    // The first row of every new journal, whatever writes it, is the format row (one write with it).
+    if(!events.length){need(newCreatedBy!==null,'refactor_lock_required');
+      const head={type:'format',version:2,createdBy:newCreatedBy,previous:JOURNAL_FORMAT_SEED};rows.push({...head,hash:digest(head)});previous=rows[0].hash;}
+    const row={...json(body,4*1024*1024),previous};rows.push({...row,hash:digest(row)});
     const fd=fs.openSync(target,fs.constants.O_WRONLY|fs.constants.O_APPEND|fs.constants.O_CREAT|fs.constants.O_NOFOLLOW,0o600);
-    try{need(fs.fstatSync(fd).nlink===1,'refactor_journal_invalid');fs.writeFileSync(fd,JSON.stringify({...row,hash})+'\n');fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-    events.push({...row,hash});last=hash;
+    try{need(fs.fstatSync(fd).nlink===1,'refactor_journal_invalid');fs.writeFileSync(fd,rows.map(item=>JSON.stringify(item)+'\n').join(''));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    events.push(...rows);last=rows.at(-1).hash;if(rows.length>1)createdBy=rows[0].createdBy;
   }
   return {
     get context(){return events.find(row=>row.type==='context')?.value??null;},
+    // Release that created this journal; null for a format-1 (older) journal.
+    get createdBy(){return createdBy?{...createdBy}:null;},
     get discards(){return discards.map(row=>({...row}));},
     get recovery(){return discardSummary(effects,discards,lastIntent);},
     // True when key/requestDigest name an attempt that was discarded: its late
@@ -131,16 +161,23 @@ export function openRefactorRecords(directory,{discardable=null}={}){
     get progress(){return events.findLast(row=>row.type==='progress')?.value??null;},
     effects,
     acquire(){
-      need(!locked,'refactor_busy');fs.mkdirSync(directory,{recursive:true,mode:0o700});
+      need(!locked,'refactor_busy');
+      // Version gate before any write (directory, lock, first row): an older executor
+      // never advances a newer journal, and a new journal needs a readable release.
+      if(createdBy)assertResumable(createdBy);else if(!events.length)newCreatedBy=createdByRecord(executorRelease());
+      fs.mkdirSync(directory,{recursive:true,mode:0o700});
       if(fs.existsSync(lock)){
         const old=JSON.parse(readText(lock));need(Number.isSafeInteger(old.pid)&&old.pid>0,'refactor_lock_invalid');
         try{process.kill(old.pid,0);need(false,'refactor_busy');}catch(error){if(error.code!=='ESRCH')throw error;}
         need(readText(lock)===JSON.stringify(old),'refactor_lock_changed');fs.unlinkSync(lock);
       }
       const fd=fs.openSync(lock,'wx',0o600);try{fs.writeFileSync(fd,JSON.stringify({pid:process.pid}));}finally{fs.closeSync(fd);}locked=true;
-      // Another process may have advanced the journal between construction and lock.
-      if(fs.existsSync(target)){const lines=fs.readFileSync(target,'utf8').trimEnd().split('\n');
-        need(lines.length===events.length&&JSON.parse(lines.at(-1)).hash===last,'refactor_reopen_required');}
+      // Another process may have advanced the journal between construction and lock;
+      // the hash chain makes equal length and last hash mean the same format row too.
+      // A refused recheck gives the lock back, so a stopped caller leaves no writer file.
+      try{if(fs.existsSync(target)){const lines=fs.readFileSync(target,'utf8').trimEnd().split('\n');
+        need(lines.length===events.length&&JSON.parse(lines.at(-1)).hash===last,'refactor_reopen_required');}}
+      catch(error){fs.unlinkSync(lock);locked=false;throw error;}
     },
     release(){if(locked){fs.unlinkSync(lock);locked=false;}},
     initialize(value){need(!this.context,'refactor_already_started');append({type:'context',value});},

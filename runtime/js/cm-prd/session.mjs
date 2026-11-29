@@ -9,6 +9,7 @@ import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {readSpecsStatus} from '../specs-status.mjs';
 import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,ruleReadsGrammar3} from './self-check.mjs';
+import {executorRelease,createdByRecord,checkCreatedBy,assertResumable} from '../executor-version.mjs';
 
 export function readPrdSessionFile(root,relative){
   if(!['state.json','inputs-replaced.json'].includes(relative))return readCmInitSource(root,relative)?.toString('utf8')??null;
@@ -31,6 +32,31 @@ export function replaceSessionFile(root,relative,before,after){
   }finally{if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp);}catch(e){if(e.code!=='ENOENT')throw e;}}
 }
 export const MAX_ANSWER_DISCARDS=2;
+// Session formats: 1 and 2 predate createdBy (2 = with an execution policy).
+// 3 records the creating CM release; whether it carries a policy is the presence
+// of executionPolicy. 0.21.7 and earlier accept only 1 and 2, so they refuse a 3.
+export const PRD_SESSION_VERSION=3;
+export const prdSessionHasPolicy=state=>state?.version===2||state?.version===3&&Object.hasOwn(state,'executionPolicy');
+// A stored createdBy is checked, and an older executor never continues a session a
+// newer one created. A 1/2 state carrying createdBy is damage, never a legacy run.
+export function checkPrdSessionCreator(state){
+  if(state?.version===PRD_SESSION_VERSION){
+    assertResumable(Object.hasOwn(state,'createdBy')?state.createdBy:null);
+  }else if(state!==null&&typeof state==='object'&&Object.hasOwn(state,'createdBy'))checkCreatedBy(null);
+}
+const prdSessionDirectory=(specs,sessionId)=>path.join(specs,'.reviews','prd-sessions',sessionId);
+// Read-only preflight before anything is written (directories, writer lock,
+// predecessor link): a new session needs a known release, a recorded one must
+// not be newer than this executor. The locked open checks again.
+export function assertPrdSessionExecutor({specs,sessionId}){
+  need(/^prd-[a-zA-Z0-9-]{1,80}$/.test(sessionId),'prd_session_id_invalid');
+  // An unreadable state is left to the locked open, which reports it; until then
+  // treat it as new, so a missing release still stops before any write.
+  let bytes=null;try{bytes=readPrdSessionFile(prdSessionDirectory(specs,sessionId),'state.json');}catch{}
+  if(bytes===null){executorRelease();return;}
+  let state;try{state=JSON.parse(bytes);}catch{return;}
+  checkPrdSessionCreator(state);
+}
 // The task grammar and self-check rule a session binds when it is created; they
 // govern only operations it starts later (an active operation keeps its own rule).
 // A session created before they were recorded keeps what was published then, as
@@ -51,7 +77,7 @@ export function prdSessionVersions(state,specs=null){
   return Object.hasOwn(state,'selfCheckRules')?{taskGrammar:state.taskGrammar,selfCheckRules:state.selfCheckRules}:{...PRD_SESSION_LEGACY_VERSIONS};
 }
 export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
-  need(/^prd-[a-zA-Z0-9-]{1,80}$/.test(sessionId),'prd_session_id_invalid');
+  assertPrdSessionExecutor({specs,sessionId});
   for(const relative of ['.reviews','.reviews/prd-sessions',`.reviews/prd-sessions/${sessionId}`]){
     const dir=path.join(specs,relative);try{fs.mkdirSync(dir,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}
     need(fs.realpathSync(dir)===dir&&fs.lstatSync(dir).isDirectory(),'prd_session_path_invalid');
@@ -66,24 +92,26 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
   }
   const lockBytes=JSON.stringify({pid:process.pid,nonce:randomUUID()});
   const fd=fs.openSync(lock,'wx',0o600);try{fs.writeFileSync(fd,lockBytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-  let bytes=read(),state=bytes===null?{version:executionPolicy===null?1:2,identity,checkpoint:null,active:null,segments:{},
+  let bytes,state;
+  try{bytes=read();state=bytes===null?{version:PRD_SESSION_VERSION,identity,createdBy:createdByRecord(),checkpoint:null,active:null,segments:{},
     ...prdSessionVersions(null,specs),
     ...(executionPolicy===null?{}:{executionPolicy:readExecutionPolicy(executionPolicy),responseRepairs:[]})}:JSON.parse(bytes);
-  try{need([1,2].includes(state.version)&&digest(state.identity)===digest(identity),'prd_session_identity_changed');
+    checkPrdSessionCreator(state);
+    need([1,2,PRD_SESSION_VERSION].includes(state.version)&&digest(state.identity)===digest(identity),'prd_session_identity_changed');
     need(Object.hasOwn(state,'taskGrammar')===Object.hasOwn(state,'selfCheckRules')&&(!Object.hasOwn(state,'taskGrammar')
       ||Number.isSafeInteger(state.taskGrammar)&&state.taskGrammar>=2&&state.taskGrammar<=TASK_GRAMMAR
       &&PRD_SELF_CHECK_RULE_VERSIONS.includes(state.selfCheckRules)
       // A grammar-3 rule only with grammar 3, and rule 6 (grammar-2 exemption) only with grammar 2.
       &&(!ruleReadsGrammar3(state.selfCheckRules)||state.taskGrammar===TASK_GRAMMAR)
       &&(state.selfCheckRules!==PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES||state.taskGrammar===2)),'prd_session_versions_invalid');
-    if(state.version===2){readExecutionPolicy(state.executionPolicy);need(Array.isArray(state.responseRepairs),'prd_recovery_binding');}
+    if(prdSessionHasPolicy(state)){readExecutionPolicy(state.executionPolicy);need(Array.isArray(state.responseRepairs),'prd_recovery_binding');}
     else need(executionPolicy===null,'execution_policy_legacy_run');}
   catch(e){fs.unlinkSync(lock);throw e;}
   let cursor=0;
   const save=()=>{const next=JSON.stringify(state);replaceSessionFile(directory,'state.json',bytes,next);bytes=next;};
   const projected=call=>{
     if(!call.responseRepair)return call.result;
-    need(state.version===2&&call.kind==='prd_review'&&digest({kind:call.kind,payload:call.payload})===call.requestDigest,'prd_recovery_binding');
+    need(prdSessionHasPolicy(state)&&call.kind==='prd_review'&&digest({kind:call.kind,payload:call.payload})===call.requestDigest,'prd_recovery_binding');
     const record=call.responseRepair;
     shape(record,['version','callId','requestDigest','originalDigest','originalBase64','response','changes','reason']);
     need(record.version===1&&record.callId===call.callId&&record.requestDigest===call.requestDigest
@@ -97,7 +125,7 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
     get state(){return json(state,12*1024*1024);},
     reviewResponse(call){return projected(call);},
     repairReviewResponse(binding){
-      need(state.version===2&&state.executionPolicy.responseRecovery==='mechanical-v1','execution_policy_required');
+      need(prdSessionHasPolicy(state)&&state.executionPolicy.responseRecovery==='mechanical-v1','execution_policy_required');
       binding=readPrdRepairBinding(binding);
       const saved=state.responseRepairs.find(item=>item.originalCall.callId===binding.callId);
       if(saved){

@@ -23,7 +23,9 @@ import {readSourceFiles,snapshotSource,selectReportDirectory,checkSourceEvidence
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {inspectDeclaredTestCommand} from '../runtime/js/cm-test/declared-command.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {effectDigest} from '../runtime/js/cm-refactor/records.mjs';
+import {effectDigest,journalCreatedBy} from '../runtime/js/cm-refactor/records.mjs';
+import {assertResumable,executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost} from '../runtime/js/cm-ai/drive-core.mjs';
 
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
@@ -67,6 +69,9 @@ function main(){
     const session=path.resolve(base,plan.sessionDir);
     if(!safeFile(path.join(session,'execution.jsonl')))stop(2,`恢复记录不存在: ${path.join(session,'execution.jsonl')}`);
     const rows=fs.readFileSync(path.join(session,'execution.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+    // Same gate the host applies before writing: a newer journal is refused with its reason.
+    try{const createdBy=journalCreatedBy(rows);if(createdBy)assertResumable(createdBy);}
+    catch(error){stop(2,`${error.code??error.message}: ${diagnosticReason(error)??''}`);}
     const context=rows.find(row=>row.type==='context')?.value;
     valid(context?.workflow==='cm-test'&&context.configDigest===digest(config),'resume 配置绑定不匹配');
     const pending=new Map(),inputs=new Map();let last=null;
@@ -84,6 +89,7 @@ function main(){
   }else if(operation==='start'&&plan.sessionDir){
     const session=path.resolve(base,plan.sessionDir);
     valid(!fs.existsSync(path.join(session,'execution.jsonl')),'start 的 sessionDir 已有记录，请用 resume');
+    try{executorRelease();}catch(error){stop(2,`${error.code??error.message}: ${diagnosticReason(error)??''}`);}
   }
   const existingSession=plan.sessionDir&&safeFile(path.join(path.resolve(base,plan.sessionDir),'execution.jsonl'));
   const answerRoot=plan.answers?path.resolve(base,plan.answers):null;

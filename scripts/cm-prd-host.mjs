@@ -20,7 +20,8 @@ import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.
 import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {need,shape,json,id,digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {openPrdSession} from '../runtime/js/cm-prd/session.mjs';
+import {openPrdSession,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {createPrdChange,assertPrdReviewsSettled} from '../runtime/js/cm-prd/change.mjs';
 import {publishPrdReview,inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
 import {abandonPrdReviewAttempt} from './cm-prd-review-gate.mjs';
@@ -77,6 +78,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     let ended=readPrdInputsReplacement(admission.specs,runId);
     need(ended||admission.status==='ready'||options['--session']&&admission.mode==='change'&&admission.reason==='feature_missing','prd_admission_blocked');
     need(fileURLToPath(import.meta.url)===path.join(admission.workflowRoot,'scripts/cm-prd-host.mjs'),'entry_path_invalid');
+    // Before the predecessor link or any session directory is written.
+    assertPrdSessionExecutor({specs:admission.specs,sessionId:runId});
     const predecessor=bindPrdPredecessor({entry,runtime,sessionId:runId,predecessor:options['--predecessor']});
     session=openPrdSession({specs:admission.specs,sessionId:runId,identity:{entry,runtime,...(predecessor?{predecessor}:{})},executionPolicy:argv.includes('--execution-optimizations')?EXECUTION_POLICY_V1:null});
     if(!ended&&admission.status!=='ready')need(session.state.checkpoint?.change?.stage==='awaiting_review'
@@ -402,7 +405,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     return 0;
   }catch(cause){
     if(started&&!closed&&record)try{closed=true;record({event:'run_done',data:{outcome:'incomplete'}});}catch{}
-    error.write(JSON.stringify({error:{code:cause?.code??'prd_host_failed'}})+'\n');return 1;
+    const code=cause?.code??'prd_host_failed';
+    error.write(JSON.stringify({error:{code,...(EXECUTOR_REASON_CODES.has(code)&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;
   }finally{bridge?.close();session?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();

@@ -73,7 +73,10 @@ Its three analysis passes are not three independent review attempts.
   created them (`runtime/js/executor-version.mjs`, from `VERSION` or
   `templates/cm-VERSION`). It is fixed at creation and is not part of any
   fingerprint. An older executor refuses to resume a run a newer release created;
-  runs created before 0.22.0 have no `createdBy` and resume as before.
+  runs created before 0.22.0 have no `createdBy` and resume as before. The same
+  record is kept by cm-prd sessions (state format 3), cm-idea/cm-init draft
+  sessions (format 2) and the cm-test/cm-refactor journal (a first `format` row
+  whose `previous` seed makes older executors refuse it before any write).
 - N3 implementation handoffs and N4 verdicts also stay in `.reviews/` as
   content-bound evidence. `runtime/task-gates.md` validates their transition; they
   never replace the checkbox state in `tasks.md`.

@@ -36,7 +36,8 @@ import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatur
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
 import {inspectPrdChangeSnapshot,inspectPrdChangeProposal} from '../runtime/js/cm-prd/change.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
-import {prdSessionVersions} from '../runtime/js/cm-prd/session.mjs';
+import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
+import {EXECUTOR_REASON_CODES,executorRelease} from '../runtime/js/executor-version.mjs';
 import {prdTaskScopeOptions} from '../runtime/js/cm-prd/task-scope-record.mjs';
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {inspectPrdDispositionPlan} from '../runtime/js/cm-prd/disposition-plan.mjs';
@@ -99,6 +100,9 @@ function load(){
   if(store&&!fs.existsSync(store))stop(2,`恢复存档不存在: ${store}`);
   if(operation==='start'&&store)stop(2,'start 必须创建新 session；继续请用 advance');
   const state=store?readJson(store,'恢复存档'):null;
+  // Same read-only release check as the host, so the upgrade exit reaches the user before any write.
+  try{if(plan.session)assertPrdSessionExecutor({specs,sessionId:plan.session});else executorRelease();}
+  catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))stop(2,`${error.code}: ${error.reason}`);}
   if(state){
     const identity=state.identity;
     if(identity?.entry?.project!==project||identity.entry.specs!==specs||identity.entry.skillDir!==SKILL
@@ -125,7 +129,7 @@ function load(){
       const binding=readPrdRepairBinding(request.binding);
       const call=state?.active?.calls?.find(item=>item.callId===binding.callId)
         ??state?.responseRepairs?.find(item=>item.originalCall.callId===binding.callId)?.originalCall;
-      check(state?.version===2&&call?.kind==='prd_review'&&Object.hasOwn(call,'result')
+      check(prdSessionHasPolicy(state)&&call?.kind==='prd_review'&&Object.hasOwn(call,'result')
         &&call.requestDigest===binding.requestDigest&&digest(call.result)===binding.resultDigest
         &&call.payload.package.packageDigest===binding.packageDigest,'prd_recovery_binding');
       const {packageDigest,...reviewPackage}=call.payload.package;

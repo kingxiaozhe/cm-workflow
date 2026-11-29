@@ -14,6 +14,7 @@ import {inspectCmInitDraft,readCmInitSource} from '../runtime/js/cm-init/draft-i
 import {inspectCmInitProjectAnalysis} from '../runtime/js/cm-init/project-analysis.mjs';
 import {validateCmInitSelection} from '../runtime/js/cm-init/draft-generation.mjs';
 import {openDraftSession,MAX_CALL_ABANDONS} from '../runtime/js/cm-idea/session.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {legacyInitBindings} from '../runtime/js/policy-binding-compat.mjs';
 
 const STEP_KINDS={ready:'init_generate',analysis_ready:'init_generate',draft_generated:'init_verify',
@@ -327,7 +328,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     finally{if(rawMode)input.setRawMode(false);}
     return 0;
   }catch(cause){
-    error.write(JSON.stringify({error:{code:typeof cause?.code==='string'?cause.code:'init_host_failed'}})+'\n');return 1;
+    const code=typeof cause?.code==='string'?cause.code:'init_host_failed';
+    error.write(JSON.stringify({error:{code,...(EXECUTOR_REASON_CODES.has(code)&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;
   }finally{bridge?.close();session?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();

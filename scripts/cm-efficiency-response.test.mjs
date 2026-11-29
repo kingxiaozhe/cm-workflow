@@ -83,7 +83,8 @@ test('unknown original call stays unknown and cannot be repaired or redispatched
 test('legacy session is byte-preserved and cannot acquire optimization policy',t=>{
   const f=fixture(t,{legacy:true});let s=f.open();s.checkpoint({original:true});s.close();const before=fs.readFileSync(f.stateFile);
   assert.throws(()=>f.open(true),/execution_policy_legacy_run/);assert.deepEqual(fs.readFileSync(f.stateFile),before);
-  s=f.open(false);assert.equal(s.state.version,1);assert(!Object.hasOwn(s.state,'executionPolicy'));s.close();
+  // Created without a policy: format 3 since 0.22.0 (format 1 before), never gaining one.
+  s=f.open(false);assert.equal(s.state.version,3);assert(!Object.hasOwn(s.state,'executionPolicy'));s.close();
 });
 test('real host transport routes repair without invoking a review channel',async t=>{
   const f=fixture(t),s=f.open();s.begin({operation:'final_review',mode:'independent',stage:'split',feature:'1.guide'},null);

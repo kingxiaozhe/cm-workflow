@@ -9,6 +9,7 @@ import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {need,shape,json,digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {writeReviewEvidence} from '../runtime/js/cm-ai/review-evidence-file.mjs';
 import {openIdeaSession,MAX_CALL_ABANDONS} from '../runtime/js/cm-idea/session.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {createHash} from 'node:crypto';
 
 // Chinese next steps for a blocked conversation (R4). Presentation only.
@@ -228,7 +229,8 @@ output.write('cm-idea-host.mjs serve --skill-dir PATH [--session-file ABSOLUTE_P
     const rawMode=input.isTTY&&typeof input.setRawMode==='function';if(rawMode)input.setRawMode(true);
     try{await serveCmAiHost({host,input,output,toolBridge:bridge});}finally{if(rawMode)input.setRawMode(false);}
     return 0;
-  }catch(cause){error.write(JSON.stringify({error:{code:cause?.code??'idea_host_failed'}})+'\n');return 1;}
+  }catch(cause){const code=cause?.code??'idea_host_failed';
+    error.write(JSON.stringify({error:{code,...(EXECUTOR_REASON_CODES.has(code)&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;}
   finally{bridge?.close();session?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();

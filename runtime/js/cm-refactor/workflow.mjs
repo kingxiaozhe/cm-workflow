@@ -15,6 +15,7 @@ import {need,shape,json,digest} from '../cm-ai/effect-contract.mjs';
 import {METRICS_HEADER,hasMetricsHeader} from '../cm-ai/metrics-table.mjs';
 import {inside,canonicalFuture,snapshotSource} from '../cm-test/source-snapshot.mjs';
 import {openRefactorRecords,readText,replaceText,sha} from './records.mjs';
+import {diagnosticReason} from '../cm-ai/diagnostic-reason.mjs';
 const nonempty=value=>typeof value==='string'&&value.trim().length>0;
 const normalizedRulebook=value=>value.replace(/\r\n?/g,'\n').split('\n').map(line=>line.trimEnd()).join('\n').replace(/^\n+|\n+$/g,'');
 const markdown=value=>'```json\n'+JSON.stringify(value,null,2)+'\n```\n';
@@ -623,7 +624,8 @@ export function createCmRefactorHost(raw,{call}){
       projectStatus();
       return status();
     }catch(error){const {reasonDetail:_,...rest}=view;view={...rest,stage:controller.signal.aborted?'cancelled':'blocked',reason:error.code??error.message,
-      ...(typeof error.detail==='string'?{reasonDetail:error.detail.slice(0,500)}:{})};
+      ...(typeof error.detail==='string'?{reasonDetail:error.detail.slice(0,500)}
+        :diagnosticReason(error)?{reasonDetail:diagnosticReason(error).slice(0,500)}:{})};
       try{records.progressWrite(view);projectStatus();}catch{}return status();
     }finally{records.release();active=false;}
   }});

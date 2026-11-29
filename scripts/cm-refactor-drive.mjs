@@ -29,6 +29,8 @@ import {refactorDiscardable,REFACTOR_REASKABLE_KINDS} from '../runtime/js/cm-ref
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-context-refresh.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {assertResumable,executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered} from '../runtime/js/cm-ai/drive-core.mjs';
 import {statesZeroBlockingFindings} from '../runtime/js/review-findings.mjs';
 
@@ -193,6 +195,11 @@ function main(){
   if(['resume','finish','prepare_judge_revision'].includes(operation)&&!records.context)
     stop(2,`恢复记录不存在: ${path.join(directory,'execution.jsonl')}`);
   if(records.context&&records.context.configDigest!==digest(config))stop(2,'resume 配置绑定不匹配');
+  // Same gate the host applies before writing: status/cancel stay readable.
+  if(['start','resume','finish','prepare_judge_revision'].includes(operation)){
+    try{if(records.createdBy)assertResumable(records.createdBy);else if(!records.context)executorRelease();}
+    catch(error){stop(2,`${error.code??error.message}: ${diagnosticReason(error)??''}`);}
+  }
   if(Object.hasOwn(plan,'discard')){
     if(operation!=='resume')stop(2,'PLAN.discard 只能配合 resume');
     const value=plan.discard,entry=records.effects.get(value?.key),last=records.recovery.lastAnswer,unknown=records.recovery.unknown;

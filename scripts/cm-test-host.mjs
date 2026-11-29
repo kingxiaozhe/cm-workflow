@@ -10,6 +10,7 @@ import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {need} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {openTestSession} from '../runtime/js/cm-test/session.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 
 export async function main(argv=process.argv.slice(2),{input=process.stdin,output=process.stdout,error=process.stderr}={}){
   let bridge,session;
@@ -34,7 +35,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const rawMode=input.isTTY&&typeof input.setRawMode==='function';if(rawMode)input.setRawMode(true);
     try{await serveCmAiHost({host,input,output,toolBridge:bridge});}finally{if(rawMode)input.setRawMode(false);}
     return 0;
-  }catch(cause){error.write(JSON.stringify({error:{code:cause?.code??'cm_test_host_failed'}})+'\n');return 1;}
+  }catch(cause){const reason=cause instanceof Error?diagnosticReason(cause):null;
+    error.write(JSON.stringify({error:{code:cause?.code??'cm_test_host_failed',...(reason?{reason}:{})}})+'\n');return 1;}
   finally{bridge?.close();session?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();

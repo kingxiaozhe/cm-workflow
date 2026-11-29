@@ -90,8 +90,9 @@ test('real cm-test host: a journal bound by 0b3040e opens and replays; another p
     if(message.type==='host_request')child.kill('SIGKILL');});
   await closed;
   const journal=path.join(session,'execution.jsonl');
-  const rebind=policy=>{let previous=null;const rows=fs.readFileSync(journal,'utf8').trimEnd().split('\n').map(line=>JSON.parse(line)).map(({hash,...row})=>{
-    const body={...row,...(row.type==='context'?{value:{...row.value,binding:{...row.value.binding,policy}}}:{}),previous};
+  // The first row keeps its own previous (a format-2 journal starts from its format seed).
+  const rebind=policy=>{let previous=null;const rows=fs.readFileSync(journal,'utf8').trimEnd().split('\n').map(line=>JSON.parse(line)).map(({hash,...row},index)=>{
+    const body={...row,...(row.type==='context'?{value:{...row.value,binding:{...row.value.binding,policy}}}:{}),previous:index===0?row.previous:previous};
     previous=digest(body);return {...body,hash:previous};});
     fs.writeFileSync(journal,rows.map(row=>JSON.stringify(row)).join('\n')+'\n',{mode:0o600});};
   rebind(legacyTest.policy);

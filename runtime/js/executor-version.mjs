@@ -20,7 +20,7 @@ export const EXECUTOR_REASON_CODES=new Set([EXECUTOR_VERSION_UNAVAILABLE,CREATED
 const REASONS={
   [EXECUTOR_VERSION_UNAVAILABLE]:()=>'CM 安装缺少或损坏版本文件（VERSION 或 templates/cm-VERSION），无法确定执行器版本，不能新建或继续运行。请重新安装 CM：npx @aibyzero/cm-workflow@latest install（Claude 安装重新运行 install.sh）。',
   [CREATED_BY_NEWER]:({created,current})=>`此运行由 CM ${created} 创建，当前是 ${current}。旧版本不能继续新版本开的运行，原记录未改动。请把 CM 升级到 ${created} 或更新版本（npx @aibyzero/cm-workflow@${created} install），再用原运行定义恢复。`,
-  [CREATED_BY_INVALID]:()=>'运行记录里的创建版本（createdBy）格式不对，不能当作旧运行继续，原记录未改动。只读查看：node scripts/cm-ai-run.mjs inspect-history --config 原运行定义.json。'};
+  [CREATED_BY_INVALID]:()=>'运行记录里的创建版本（createdBy）格式不对，不能当作旧运行继续，原记录未改动。请检查运行记录是否被手动改过；要重做就新建一个运行。'};
 // Tagged so a host that folds a request failure into host_request_failed still prints the reason.
 const fail=(code,detail={})=>{const error=new Error(code);error.code=code;throw tagDiagnosticReason(error,REASONS[code](detail));};
 export const validRelease=value=>typeof value==='string'&&RELEASE.test(value);

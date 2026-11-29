@@ -1,0 +1,178 @@
+// Executor release recorded by cm-test and cm-refactor journals (format 2). Older
+// and newer executors are real copies of this tree that differ only in VERSION;
+// the 0.21.7 case runs the real released code taken from git history.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {openRefactorRecords,JOURNAL_FORMAT_SEED} from '../runtime/js/cm-refactor/records.mjs';
+import {createCmRefactorHost} from '../runtime/js/cm-refactor/host.mjs';
+import {fixture} from './fixtures/cm-refactor.mjs';
+
+const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const temp=(t,prefix)=>{const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),prefix)));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
+// A workflow root holding this tree's runtime/ with the given VERSION (null: none).
+function executor(t,version){
+  const root=temp(t,'cm-executor-records-');
+  fs.cpSync(path.join(repo,'runtime'),path.join(root,'runtime'),{recursive:true,filter:source=>!source.endsWith('.test.mjs')});
+  if(version!==null)fs.writeFileSync(path.join(root,'VERSION'),version+'\n');
+  return {root,records:()=>import(pathToFileURL(path.join(root,'runtime/js/cm-refactor/records.mjs')).href)};
+}
+const lines=dir=>fs.readFileSync(path.join(dir,'execution.jsonl'),'utf8').trimEnd().split('\n').map(line=>JSON.parse(line));
+const snapshot=dir=>Object.fromEntries(fs.readdirSync(dir).map(name=>[name,fs.readFileSync(path.join(dir,name))]));
+// Start a journal with the given records module, as that executor's host would.
+function start(open,dir,context={workflow:'fixture'}){
+  const records=open(dir);records.acquire();try{records.initialize(context);records.progressWrite({stage:'started'});}finally{records.release();}
+}
+// Rewrite the format row and re-chain the rows after it, so only the field under test differs.
+function rewriteFormat(dir,change){
+  const rows=lines(dir),{hash:_,...body}=rows[0],next=change({...body});
+  rows[0]={...next,hash:digest(next)};
+  for(let i=1;i<rows.length;i++){const {hash:__,...rest}=rows[i],row={...rest,previous:rows[i-1].hash};rows[i]={...row,hash:digest(row)};}
+  fs.writeFileSync(path.join(dir,'execution.jsonl'),rows.map(row=>JSON.stringify(row)+'\n').join(''));
+}
+const newer=error=>error.code==='run_created_by_newer_executor'&&/99\.0\.0/.test(error.reason)&&/升级/.test(error.reason);
+
+test('a new journal opens with a format row naming its creator; a format-1 journal resumes unchanged',t=>{
+  const dir=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,dir);
+  const rows=lines(dir);
+  assert.deepEqual(Object.keys(rows[0]),['type','version','createdBy','previous','hash']);
+  assert.equal(rows[0].previous,JOURNAL_FORMAT_SEED,'not null: older executors fail their own chain check');
+  assert.deepEqual(rows[0].createdBy,{version:1,release:executorRelease()});
+  assert.equal(rows[1].type,'context');assert.equal(rows[1].previous,rows[0].hash);
+  const reopened=openRefactorRecords(dir);assert.deepEqual(reopened.createdBy,rows[0].createdBy);
+  assert.deepEqual(reopened.context,{workflow:'fixture'});
+  reopened.acquire();reopened.progressWrite({stage:'resumed'});reopened.release();
+  assert.equal(lines(dir).filter(row=>row.type==='format').length,1,'a resume never adds a second format row');
+  // Format 1: written by 0.21.7 and earlier, first row previous null.
+  const legacy=path.join(temp(t,'cm-records-'),'run');fs.mkdirSync(legacy,{mode:0o700});
+  const body={type:'context',value:{workflow:'fixture'},previous:null};
+  fs.writeFileSync(path.join(legacy,'execution.jsonl'),JSON.stringify({...body,hash:digest(body)})+'\n',{mode:0o600});
+  const old=openRefactorRecords(legacy);assert.equal(old.createdBy,null);
+  old.acquire();old.progressWrite({stage:'resumed'});old.release();
+  assert.deepEqual(lines(legacy).map(row=>row.type),['context','progress']);
+});
+
+test('an older executor reads a newer journal but refuses to write before touching the disk',async t=>{
+  const future=await executor(t,'99.0.0').records(),dir=path.join(temp(t,'cm-records-'),'run');start(future.openRefactorRecords,dir);
+  const before=snapshot(dir),records=openRefactorRecords(dir);
+  assert.deepEqual(records.createdBy,{version:1,release:'99.0.0'},'read-only views still see the run');
+  assert.throws(()=>records.acquire(),newer);
+  assert.deepEqual(snapshot(dir),before,'no writer lock, no row');
+  // The same or an older creator resumes.
+  for(const release of [executorRelease(),'0.21.9']){
+    const own=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,own);
+    rewriteFormat(own,body=>({...body,createdBy:{version:1,release}}));
+    const opened=openRefactorRecords(own);opened.acquire();opened.progressWrite({stage:'resumed'});opened.release();
+  }
+});
+
+test('a damaged format row is an invalid creator, never a legacy journal',t=>{
+  const damage=[body=>{delete body.createdBy;return body;},body=>({...body,createdBy:{version:1,release:'next'}}),
+    body=>({...body,createdBy:{version:2,release:'0.22.0'}}),body=>({...body,extra:true}),body=>({...body,type:'context'}),
+    body=>({...body,version:3})];
+  for(const change of damage){
+    const dir=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,dir);rewriteFormat(dir,change);
+    assert.throws(()=>openRefactorRecords(dir),error=>error.code==='run_created_by_invalid'&&/创建版本/.test(error.reason));
+  }
+  // Not re-hashed, or a second format row later: the chain itself is broken.
+  const dir=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,dir);
+  const rows=lines(dir),file=path.join(dir,'execution.jsonl');
+  fs.writeFileSync(file,[{...rows[0],createdBy:{version:1,release:'0.1.0'}},...rows.slice(1)].map(row=>JSON.stringify(row)+'\n').join(''));
+  assert.throws(()=>openRefactorRecords(dir),{code:'refactor_journal_invalid'});
+  const late={type:'format',version:2,createdBy:rows[0].createdBy,previous:rows.at(-1).hash};
+  fs.writeFileSync(file,[...rows,{...late,hash:digest(late)}].map(row=>JSON.stringify(row)+'\n').join(''));
+  assert.throws(()=>openRefactorRecords(dir),{code:'refactor_journal_invalid'});
+});
+
+test('a new journal needs a readable release before creating its directory or lock',async t=>{
+  const broken=await executor(t,null).records(),dir=path.join(temp(t,'cm-records-'),'run');
+  const records=broken.openRefactorRecords(dir);
+  assert.throws(()=>records.acquire(),error=>error.code==='executor_version_unavailable'&&/重新安装 CM/.test(error.reason));
+  assert.equal(fs.existsSync(dir),false);
+  // A format-1 journal does not need the release: it never had one.
+  const legacy=path.join(temp(t,'cm-records-'),'run');fs.mkdirSync(legacy,{mode:0o700});
+  const body={type:'context',value:{workflow:'fixture'},previous:null};
+  fs.writeFileSync(path.join(legacy,'execution.jsonl'),JSON.stringify({...body,hash:digest(body)})+'\n',{mode:0o600});
+  const old=broken.openRefactorRecords(legacy);old.acquire();old.progressWrite({stage:'resumed'});old.release();
+});
+
+test('a journal another executor created after construction is re-read under the lock, never written',async t=>{
+  const future=await executor(t,'99.0.0').records(),dir=path.join(temp(t,'cm-records-'),'run');
+  const records=openRefactorRecords(dir);
+  start(future.openRefactorRecords,dir);const before=snapshot(dir);
+  assert.throws(()=>records.acquire(),{code:'refactor_reopen_required'});
+  assert.deepEqual(snapshot(dir),before,'the lock is given back and nothing is appended');
+  assert.throws(()=>openRefactorRecords(dir).acquire(),newer,'reopening applies the creator check');
+});
+
+const RELEASE_0_21_7='034d460';
+const release0217Available=spawnSync('git',['-C',repo,'cat-file','-e',`${RELEASE_0_21_7}^{commit}`]).status===0;
+test('the real 0.21.7 cm-test and cm-refactor code refuses a format-2 journal while reading',
+  {skip:release0217Available?false:`${RELEASE_0_21_7} 不在本地历史（浅克隆），跳过真实旧代码运行`},async t=>{
+  const old=temp(t,'cm-release-0217-');
+  const archive=spawnSync('sh',['-c',`git -C "$1" archive ${RELEASE_0_21_7} runtime | tar -x -C "$2"`,'archive',repo,old],{encoding:'utf8'});
+  assert.equal(archive.status,0,archive.stderr);
+  const load=file=>import(pathToFileURL(path.join(old,file)).href);
+  const {openRefactorRecords:openOld}=await load('runtime/js/cm-refactor/records.mjs');
+  const {openTestSession}=await load('runtime/js/cm-test/session.mjs');
+  const base=temp(t,'cm-records-'),dir=path.join(base,'session'),project=path.join(base,'project');fs.mkdirSync(project);
+  start(openRefactorRecords,dir,{workflow:'cm-test'});const before=snapshot(dir);
+  assert.throws(()=>openOld(dir),{code:'refactor_journal_invalid'},'cm-refactor host and driver read it this way');
+  assert.throws(()=>openTestSession(dir,{project,arguments:{}}),{code:'refactor_journal_invalid'});
+  assert.deepEqual(snapshot(dir),before,'0.21.7 wrote nothing, not even its writer lock');
+});
+
+// Entry points: the one-line reason reaches the user unchanged.
+async function futureJournal(t,dir,context){const future=await executor(t,'99.0.0').records();start(future.openRefactorRecords,dir,context);}
+
+test('cm-test host and driver show the upgrade reason for a newer session',async t=>{
+  const base=temp(t,'cm-test-entry-'),project=path.join(base,'project'),session=path.join(base,'session');fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project,'input.mjs'),'export const valid = value => value !== null;\n');
+  const cases=path.join(base,'cases.json');
+  fs.writeFileSync(cases,JSON.stringify({schemaVersion:'1.0',feature:'guide',cases:[{id:'TC-001',origin:'user',kind:'logic',blocking:true,
+    acIds:[],taskIds:[],title:'Invalid input',preconditions:[],steps:['Call invalid input'],expected:['Returns error'],cleanup:[]}]}));
+  const config={skillDir:path.join(repo,'skills/cm-test'),project,runtime:'codex',arguments:{cases,logic:true},sources:['input.mjs'],
+    commands:[],environment:{scope:'local',kind:'web',carrier:'browser',target:'fixture-local-ui'},logHome:path.join(base,'logs')};
+  const configPath=path.join(base,'config.json');fs.writeFileSync(configPath,JSON.stringify(config));
+  await futureJournal(t,session,{workflow:'cm-test',configDigest:digest(config)});const before=snapshot(session);
+  const host=spawnSync(process.execPath,[path.join(repo,'scripts/cm-test-host.mjs'),'serve','--config',configPath,'--session-dir',session],
+    {encoding:'utf8',input:'',timeout:60000});
+  assert.equal(host.status,1,host.stderr);
+  const {error}=JSON.parse(host.stderr.trim().split('\n').at(-1));
+  assert.equal(error.code,'run_created_by_newer_executor');assert.match(error.reason,/99\.0\.0/);
+  fs.writeFileSync(path.join(base,'plan.json'),JSON.stringify({config:'config.json',answers:'answers',sessionDir:'session',resolution:null}));
+  const drive=spawnSync(process.execPath,[path.join(repo,'scripts/cm-test-drive.mjs'),'--plan',path.join(base,'plan.json'),'resume'],
+    {encoding:'utf8',timeout:60000});
+  assert.equal(drive.status,2,drive.stderr);
+  assert.match(drive.stderr,/run_created_by_newer_executor: 此运行由 CM 99\.0\.0 创建/);
+  assert.deepEqual(snapshot(session),before);
+});
+
+test('cm-refactor host and driver show the reason for a newer or damaged run',async t=>{
+  const f=fixture(t),dir=path.join(f.project,'docs/refactors/extract');
+  await futureJournal(t,dir,{configDigest:digest(f.config)});const before=snapshot(dir);
+  const host=createCmRefactorHost(f.config,{call:()=>{throw new Error('no host call expected');}});
+  const status=await host.handle({operation:'resume'});
+  assert.equal(status.stage,'blocked');assert.equal(status.reason,'run_created_by_newer_executor');
+  assert.match(status.reasonDetail,/此运行由 CM 99\.0\.0 创建/);
+  const configPath=path.join(f.temp,'config.json');fs.writeFileSync(configPath,JSON.stringify(f.config));
+  fs.writeFileSync(path.join(f.temp,'plan.json'),JSON.stringify({config:'config.json',answers:'answers'}));
+  const drive=spawnSync(process.execPath,[path.join(repo,'scripts/cm-refactor-drive.mjs'),'--plan',path.join(f.temp,'plan.json'),'resume'],
+    {encoding:'utf8',timeout:60000});
+  assert.equal(drive.status,2,drive.stderr);assert.match(drive.stderr,/run_created_by_newer_executor: 此运行由 CM 99\.0\.0 创建/);
+  assert.deepEqual(snapshot(dir),before);
+  // A damaged creator stops the host at construction; the entry prints its reason.
+  rewriteFormat(dir,body=>({...body,createdBy:{version:1,release:'next'}}));
+  const entry=spawnSync(process.execPath,[path.join(repo,'scripts/cm-refactor-host.mjs'),'serve','--config',configPath],
+    {encoding:'utf8',input:'',timeout:60000});
+  assert.equal(entry.status,1,entry.stderr);
+  const {error}=JSON.parse(entry.stderr.trim().split('\n').at(-1));
+  assert.equal(error.code,'run_created_by_invalid');assert.match(error.reason,/创建版本/);
+});
