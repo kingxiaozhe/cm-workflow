@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 
 const FEATURE_SELECTOR=/^([1-9]\d*)(?:\.([^/\\]+))?$/;
 
@@ -241,7 +242,7 @@ if(isMainModule(process.argv[1])){
     else { process.stderr.write(output);process.exitCode=2; }
   } catch(error) {
     process.stderr.write(`${JSON.stringify({schemaVersion:1,workflow:'cm-prd',status:'error',
-      reason:error?.code??'admission_failed',executionAuthorized:false,writeAuthorized:false})}\n`);
+      reason:error?.code??'admission_failed',...(diagnosticReason(error)?{detail:diagnosticReason(error)}:{}),executionAuthorized:false,writeAuthorized:false})}\n`);
     process.exitCode=2;
   }
 }

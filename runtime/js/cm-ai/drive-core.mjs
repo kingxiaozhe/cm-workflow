@@ -12,7 +12,8 @@ export const stderr=line=>process.stderr.write(`[drive] ${line}\n`);
 const waitWords=ms=>ms<60000?`${Math.max(1,Math.ceil(ms/1000))} 秒`:`${Math.round(ms/60000)} 分钟`;
 export const stop=(code,line)=>{stderr(line);process.exit(code);};
 // An error's code, plus the operator reason it was tagged with (for example an upgrade or reinstall hint).
-export const errorLine=error=>{const code=error?.code??error?.message,reason=diagnosticReason(error);return reason?`${code}: ${reason}`:code;};
+// Only text reasons are appended; structured ones (PRD review diagnostics) stay with their own printers.
+export const errorLine=error=>{const code=error?.code??error?.message,reason=diagnosticReason(error);return typeof reason==='string'&&reason?`${code}: ${reason}`:code;};
 export function planCheckTimeout(plan,item=null){
   const valid=value=>Number.isInteger(value)&&value>=1&&value<=3600000;
   if(Object.hasOwn(plan,'checkTimeoutMs')&&!valid(plan.checkTimeoutMs))throw Error('PLAN.checkTimeoutMs 需要 1..3600000 的整数');

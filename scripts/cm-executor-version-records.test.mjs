@@ -127,6 +127,30 @@ test('a journal another executor wrote after construction is judged before the l
   }
 });
 
+test('a newer journal created in the gap before the lock still gets the upgrade reason, and the lock is given back',async t=>{
+  const future=await executor(t,'99.0.0').records(),dir=path.join(temp(t,'cm-records-'),'run');
+  const records=openRefactorRecords(dir),original=fs.mkdirSync;let raced=false;
+  // The journal lands right after the pre-check, while acquire creates the directory.
+  fs.mkdirSync=(...args)=>{const result=original.apply(fs,args);
+    if(!raced&&args[0]===dir){raced=true;fs.mkdirSync=original;start(future.openRefactorRecords,dir);}return result;};
+  try{assert.throws(()=>records.acquire(),newer);}finally{fs.mkdirSync=original;}
+  assert.ok(raced,'the race was staged');
+  assert.ok(!fs.existsSync(path.join(dir,'.writer.json')),'the lock written in the gap is removed');
+});
+
+test('a journal path that is not a plain file is refused without reading it',{skip:process.platform==='win32'},t=>{
+  for(const kind of ['fifo','symlink']){
+    const dir=path.join(temp(t,'cm-records-'),'run'),records=openRefactorRecords(dir);fs.mkdirSync(dir,{mode:0o700});
+    const target=path.join(dir,'execution.jsonl');
+    if(kind==='fifo')assert.equal(spawnSync('mkfifo',[target]).status,0,'mkfifo');
+    else{const real=path.join(dir,'real.jsonl');fs.writeFileSync(real,'');fs.symlinkSync(real,target);}
+    // A FIFO with no writer would block a plain read forever; the refusal must come back at once.
+    assert.throws(()=>records.acquire(),{code:'refactor_journal_invalid'},`${kind} after construction`);
+    assert.ok(!fs.existsSync(path.join(dir,'.writer.json')),`${kind}: no lock written`);
+    assert.throws(()=>openRefactorRecords(dir),{code:'refactor_journal_invalid'},`${kind} at construction`);
+  }
+});
+
 const RELEASE_0_21_7='034d460';
 const release0217Available=spawnSync('git',['-C',repo,'cat-file','-e',`${RELEASE_0_21_7}^{commit}`]).status===0;
 test('the real 0.21.7 cm-test and cm-refactor code refuses a format-2 journal while reading',

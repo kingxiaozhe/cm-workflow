@@ -8,6 +8,7 @@ import {inspectCmInitDraft} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {generateCmInitDraft} from '../runtime/js/cm-init/draft-generation.mjs';
 import {inspectCmInitRecovery} from '../runtime/js/cm-init/review-evidence.mjs';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 
 const IGNORED_ROOT_ENTRIES=new Set(['.git','.DS_Store']);
 
@@ -166,7 +167,7 @@ if(isMainModule(process.argv[1])){
     else { process.stderr.write(output);process.exitCode=2; }
   } catch(error) {
     process.stderr.write(`${JSON.stringify({schemaVersion:1,workflow:'cm-init',status:'error',
-      reason:error?.code??'admission_failed',executionAuthorized:false,writeAuthorized:false})}\n`);
+      reason:error?.code??'admission_failed',...(diagnosticReason(error)?{detail:diagnosticReason(error)}:{}),executionAuthorized:false,writeAuthorized:false})}\n`);
     process.exitCode=2;
   }
 }

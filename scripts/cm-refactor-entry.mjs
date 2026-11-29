@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 
 const INTENTS=new Set(['defect','behavior-change','gradual-adoption','structure-only']);
 
@@ -141,7 +142,7 @@ if(isMainModule(process.argv[1])){
     else { process.stderr.write(output);process.exitCode=2; }
   } catch(error) {
     process.stderr.write(`${JSON.stringify({schemaVersion:1,workflow:'cm-refactor',status:'error',
-      reason:error?.code??'admission_failed',executionAuthorized:false,writeAuthorized:false})}\n`);
+      reason:error?.code??'admission_failed',...(diagnosticReason(error)?{detail:diagnosticReason(error)}:{}),executionAuthorized:false,writeAuthorized:false})}\n`);
     process.exitCode=2;
   }
 }

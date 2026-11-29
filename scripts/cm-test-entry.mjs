@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inspectBranchComparison} from '../runtime/js/cm-test/branch-impact.mjs';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 
 const FEATURE=/^(\d+)\.(.+)$/;
 const OPTIONAL=new Set(['description','specs','feature','cases','reportDir','generateCases',
@@ -232,7 +233,7 @@ if(isMainModule(process.argv[1])){
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch(error) {
     process.stderr.write(`${JSON.stringify({schemaVersion:1,workflow:'cm-test',status:'blocked',
-      reason:error?.code??'admission_failed'})}\n`);
+      reason:error?.code??'admission_failed',...(diagnosticReason(error)?{detail:diagnosticReason(error)}:{})})}\n`);
     process.exitCode=2;
   }
 }

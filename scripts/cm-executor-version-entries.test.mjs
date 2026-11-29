@@ -66,3 +66,28 @@ test('a host and a driver show the reinstall hint, not a bare skill path error',
   assert.equal(drive.status,2,drive.stderr);
   assert.match(drive.stderr,/宿主配置准入失败: executor_version_unavailable: CM 安装缺少或损坏版本文件/);
 });
+
+const CLI_ARGS={fix:['--defect-present'],refactor:['--target-present','--intent','structure-only'],init:[],prd:['__specs__'],idea:null,test:[]};
+test('each entry run from the command line shows the reinstall hint next to its reason code',{timeout:120000},t=>{
+  const broken=workflowRoot(t,null),project=temp(t,'cm-entries-project-');
+  fs.writeFileSync(path.join(project,'README.md'),'Synthetic project\n');
+  for(const [name,extra] of Object.entries(CLI_ARGS)){
+    const args=['--skill-dir',path.join(broken,'skills',`cm-${name}`)];
+    if(extra!==null)args.push('--project',project,...extra.flatMap(arg=>arg==='__specs__'?['--specs',project]:[arg]));
+    const run=spawnSync(process.execPath,[path.join(broken,'scripts',`cm-${name}-entry.mjs`),...args],{encoding:'utf8',timeout:60000});
+    assert.equal(run.status,2,`cm-${name}: ${run.stderr}`);
+    const line=JSON.parse(run.stderr.trim().split('\n').at(-1));
+    assert.equal(line.reason,'executor_version_unavailable',`cm-${name}`);
+    assert.match(line.detail??'',/重新安装 CM/,`cm-${name}`);
+  }
+});
+
+test('driver error lines append text reasons only, never a structured one',async()=>{
+  const {errorLine}=await import('../runtime/js/cm-ai/drive-core.mjs');
+  const {tagDiagnosticReason}=await import('../runtime/js/cm-ai/diagnostic-reason.mjs');
+  const text=tagDiagnosticReason(Object.assign(Error('x'),{code:'run_created_by_newer_executor'}),'请升级 CM');
+  assert.equal(errorLine(text),'run_created_by_newer_executor: 请升级 CM');
+  const structured=tagDiagnosticReason(Object.assign(Error('x'),{code:'prd_review_timestamp_invalid'}),{field:'at',expected:'ISO'});
+  assert.equal(errorLine(structured),'prd_review_timestamp_invalid');
+  assert.equal(errorLine(Object.assign(Error('x'),{code:'plain',reason:'not tagged'})),'plain');
+});

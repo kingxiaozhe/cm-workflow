@@ -85,14 +85,27 @@ export function journalCreatedBy(rows){
   const first=rows[0];if(!first||first.previous!==JOURNAL_FORMAT_SEED)return null;
   const {hash,...body}=first;need(hash===digest(body),'refactor_journal_invalid');return readFormatRow(first);
 }
+// Opens an existing journal only as a plain single-link file within the size limit.
+// fstat after open closes the gap to a swap, and O_NONBLOCK keeps a FIFO from stalling the host.
+function readJournalText(target){
+  const link=fs.lstatSync(target);need(link.isFile()&&!link.isSymbolicLink(),'refactor_journal_invalid');
+  let fd;try{fd=fs.openSync(target,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+  catch(error){if(error.code==='ELOOP')need(false,'refactor_journal_invalid');throw error;}
+  try{const stat=fs.fstatSync(fd);need(stat.isFile()&&stat.nlink===1&&stat.size<=32*1024*1024,'refactor_journal_invalid');
+    return fs.readFileSync(fd,'utf8');}finally{fs.closeSync(fd);}
+}
+// A journal another process created after construction: refuse with the upgrade reason when its creator is newer.
+function assertForeignJournal(source){
+  let first=null;try{first=JSON.parse(source.split('\n',1)[0]);}catch{}
+  const found=first?journalCreatedBy([first]):null;if(found)assertResumable(found);
+}
 export function openRefactorRecords(directory,{discardable=null}={}){
   need(canonicalFuture(directory)===directory,'refactor_archive_changed');
   const target=path.join(directory,'execution.jsonl'),lock=path.join(directory,'.writer.json');
   let events=[],last=null,locked=false,lastIntent=null,createdBy=null,newCreatedBy=null;const effects=new Map(),discards=[];
   const nextAttempt=key=>discards.filter(item=>item.key===key).length+1;
   if(fs.existsSync(target)){
-    const stat=fs.lstatSync(target);need(stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1&&stat.size<=32*1024*1024,'refactor_journal_invalid');
-    const source=fs.readFileSync(target,'utf8');need(source.endsWith('\n'),'refactor_journal_incomplete');
+    const source=readJournalText(target);need(source.endsWith('\n'),'refactor_journal_incomplete');
     events=source.trimEnd().split('\n').map(line=>JSON.parse(line));
     for(const [index,row] of events.entries()){const {hash,...body}=row;
       if(index===0&&body.previous===JOURNAL_FORMAT_SEED){need(hash===digest(body),'refactor_journal_invalid');createdBy=readFormatRow(row);last=hash;continue;}
@@ -168,11 +181,7 @@ export function openRefactorRecords(directory,{discardable=null}={}){
       else if(!events.length){
         // A journal written after construction (a long-lived host): judge its creator
         // and ask for a reopen here, before the lock is written, never after it.
-        if(fs.existsSync(target)){
-          let first=null;try{first=JSON.parse(fs.readFileSync(target,'utf8').split('\n',1)[0]);}catch{}
-          const found=first?journalCreatedBy([first]):null;if(found)assertResumable(found);
-          need(false,'refactor_reopen_required');
-        }
+        if(fs.existsSync(target)){assertForeignJournal(readJournalText(target));need(false,'refactor_reopen_required');}
         newCreatedBy=createdByRecord(executorRelease());
       }
       fs.mkdirSync(directory,{recursive:true,mode:0o700});
@@ -185,7 +194,9 @@ export function openRefactorRecords(directory,{discardable=null}={}){
       // Another process may have advanced the journal between construction and lock;
       // the hash chain makes equal length and last hash mean the same format row too.
       // A refused recheck gives the lock back, so a stopped caller leaves no writer file.
-      try{if(fs.existsSync(target)){const lines=fs.readFileSync(target,'utf8').trimEnd().split('\n');
+      // A journal that appeared in the gap before the lock still gets its upgrade reason.
+      try{if(fs.existsSync(target)){const source=readJournalText(target);if(!events.length)assertForeignJournal(source);
+        const lines=source.trimEnd().split('\n');
         need(lines.length===events.length&&JSON.parse(lines.at(-1)).hash===last,'refactor_reopen_required');}}
       catch(error){fs.unlinkSync(lock);locked=false;throw error;}
     },
