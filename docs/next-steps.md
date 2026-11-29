@@ -83,7 +83,8 @@ cm-ai 的 V3 会话父运行用 `--original-host-context` 恢复后，QA 修复�
 
 ### 5. 执行器版本记录的遗留项（0.22.0 审查放行，不阻断）
 
-- **0.21.7 拒绝前会写临时批次锁**：用 0.21.7 推进 0.22.0 开的批次，会先建 `batch.lock`，再因计划摘要不符拒绝并删锁。旧版代码改不了，记录与成员存档不变。
+- **0.21.7 拒绝前会写临时批次锁**：0.22.0 开的批次只有 `batch_start`、还没有成员存档时，用 0.21.7 推进会先建 `batch.lock`，再因计划摘要不符拒绝并删锁。已有成员存档时，0.21.7 在只读预检就报 `invalid_input`。旧版代码改不了，记录与成员存档不变。
+- **批次版本格式损坏的提示指错命令**：`batch_start.created_by` 损坏时，提示让人跑单任务的 `cm-ai-run.mjs inspect-history`，它看不了批次行。
 - **`cc6a129` 格式批次不能续跑**：该提交从未发版或推送，只影响本机按它启动过的批次，报 `batch_plan_mismatch`。
 - **第二期**：给 cm-prd、cm-test、cm-refactor、cm-init、cm-idea 记创建版本，共用 `runtime/js/executor-version.mjs`。
 
