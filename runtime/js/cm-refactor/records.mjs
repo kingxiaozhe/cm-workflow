@@ -103,6 +103,8 @@ function readJournalText(target){
     for(let count;(count=fs.readSync(fd,chunk,0,chunk.length,total))>0;){
       total+=count;need(total<=JOURNAL_LIMIT,'refactor_journal_invalid');chunks.push(Buffer.from(chunk.subarray(0,count)));}
     const after=fs.lstatSync(target,{bigint:true});need(after.isFile()&&!after.isSymbolicLink()&&same(after),'refactor_journal_invalid');
+    // Grown since the read ended: another writer is active, so the caller reopens.
+    need(after.size===BigInt(total),'refactor_reopen_required');
     return Buffer.concat(chunks).toString('utf8');}finally{fs.closeSync(fd);}
 }
 // A journal another process created after construction: refuse with the upgrade reason when its creator is newer.

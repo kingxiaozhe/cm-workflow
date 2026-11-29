@@ -163,7 +163,17 @@ test('a journal is read only as the file that was checked, and to its end',t=>{
   assert.ok(appended,'the growth was staged');
   assert.ok(!fs.existsSync(path.join(grown,'.writer.json')),'the lock is given back');
   // A different, valid journal swapped in before the open, or after the read, is refused.
-  for(const moment of ['before open','after read']){
+  // A row appended after the read reached the end, before the last path check, is caught too.
+  const late=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,late);
+  const lateJournal=path.join(late,'execution.jsonl'),lateRecords=openRefactorRecords(late),lstatLate=fs.lstatSync;let lateCalls=0,lateAppended=false;
+  fs.lstatSync=(file,...rest)=>{if(file===lateJournal&&++lateCalls===2&&!lateAppended){lateAppended=true;
+    const last=lines(late).at(-1).hash,body={type:'progress',value:{stage:'late'},previous:last};
+    fs.appendFileSync(lateJournal,JSON.stringify({...body,hash:digest(body)})+'\n');}return lstatLate.call(fs,file,...rest);};
+  try{assert.throws(()=>lateRecords.acquire(),{code:'refactor_reopen_required'});}finally{fs.lstatSync=lstatLate;}
+  assert.ok(lateAppended,'the late growth was staged');
+  assert.ok(!fs.existsSync(path.join(late,'.writer.json')),'the lock is given back after a late growth');
+  // Windows refuses to rename over a file that is open for reading, so the after-read swap is POSIX only.
+  for(const moment of process.platform==='win32'?['before open']:['before open','after read']){
     const swapped=path.join(temp(t,'cm-records-'),'run'),other=path.join(temp(t,'cm-records-'),'run');
     start(openRefactorRecords,swapped);start(openRefactorRecords,other,{workflow:'other'});
     const journal=path.join(swapped,'execution.jsonl'),swap=()=>fs.renameSync(path.join(other,'execution.jsonl'),journal);
