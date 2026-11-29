@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {need,json,shape,digest} from '../cm-ai/effect-contract.mjs';
 import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {replaceSessionFile} from '../cm-prd/session.mjs';
-import {executorRelease,createdByRecord,assertResumable} from '../executor-version.mjs';
+import {executorRelease,createdByRecord,assertResumable,checkCreatedBy} from '../executor-version.mjs';
 
 // V1 (O09/O10/O13/O14) and V7: a call whose answer was recorded and then refused
 // on every replay (discard), or whose outcome is unknown (abandon), may be asked
@@ -33,6 +33,16 @@ function checkAbandoned(list,workflow){
   }
   return ids;
 }
+// Executor gate for a draft session state (parsed, or null when there is none yet):
+// a new session needs a known release, a v2 one refuses an older executor, and a
+// createdBy on any other version is damage (run_created_by_invalid), never legacy.
+// Shared by the locked open and the drivers' read-only preflight.
+export function assertDraftSessionExecutor(state){
+  if(state==null){executorRelease();return;}
+  if(typeof state!=='object')return;
+  if(state.version===2)assertResumable(Object.hasOwn(state,'createdBy')?state.createdBy:null);
+  else if(Object.hasOwn(state,'createdBy'))checkCreatedBy(null);
+}
 export function openIdeaSession(file,binding){
   return openDraftSession(file,binding,'cm-idea');
 }
@@ -56,8 +66,8 @@ export function openDraftSession(file,binding,workflow,{legacyBindings=[]}={}){
   // a new session needs a known release; a v2 session refuses an older executor.
   // The check repeats under the lock, where the state is read again.
   const peek=read(name);
-  if(peek===null)executorRelease();
-  else{let prior=null;try{prior=JSON.parse(peek);}catch{}if(prior?.version===2)assertResumable(prior.createdBy);}
+  if(peek===null)assertDraftSessionExecutor(null);
+  else{let prior;try{prior=JSON.parse(peek);}catch{prior=undefined;}if(prior!==undefined)assertDraftSessionExecutor(prior);}
   const priorLock=read(lockName);
   if(priorLock!==null){
     const old=JSON.parse(priorLock);need(Number.isSafeInteger(old.pid)&&old.pid>0,'idea_session_lock_invalid');
@@ -71,7 +81,7 @@ export function openDraftSession(file,binding,workflow,{legacyBindings=[]}={}){
   try{
     // v2 records the release that created the session (createdBy); v1 predates it.
     bytes=read(name);state=bytes===null?{version:2,workflow,binding,createdBy:createdByRecord(),checkpoint:null,pending:null,cancelled:false}:JSON.parse(bytes);
-    if(state?.version===2)assertResumable(state.createdBy);
+    if(bytes!==null)assertDraftSessionExecutor(state);
     shape(state,['version','workflow','binding',...(state.version===2?['createdBy']:[]),'checkpoint','pending','cancelled',...(Object.hasOwn(state,'abandonedCalls')?['abandonedCalls']:[])]);
     need([1,2].includes(state.version)&&state.workflow===workflow&&(digest(state.binding)===digest(binding)
       ||bytes!==null&&legacyBindings.some(item=>digest(item)===digest(state.binding))),'idea_session_binding_changed');

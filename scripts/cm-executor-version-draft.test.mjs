@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
+import {createInterface} from 'node:readline';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
 
@@ -74,11 +75,10 @@ test('a damaged creator record is refused, never read as a v1 session',async t=>
   const {createdBy,...missing}=v2('0.30.0');
   for(const [state,code] of [[missing,'run_created_by_invalid'],[{...v2('0.30.0'),createdBy:{version:1,release:'next'}},'run_created_by_invalid'],
     [{...v2('0.30.0'),createdBy:{version:1,release:'0.30.0',extra:true}},'run_created_by_invalid'],
-    [{...v1(),createdBy:{version:1,release:'0.30.0'}},'invalid_input']]){
-    const file=sessionIn(t);saveState(file,state);const refuse=()=>assert.throws(()=>openDraftSession(file,binding,'cm-idea'),error=>error.code===code,code);
-    // A version refusal comes before any write; other damage is found by the shape check under the lock, as before.
-    if(code==='invalid_input'){const before=fs.readFileSync(file);refuse();assert.deepEqual(fs.readFileSync(file),before);assert.equal(fs.existsSync(file+'.lock'),false);}
-    else unchanged(file,refuse);
+    // A creator on a v1 session is damage too, refused before the lock (a dead writer's stale lock stays as found).
+    [{...v1(),createdBy:{version:1,release:'0.30.0'}},'run_created_by_invalid'],[{...v1(),createdBy:{version:1,release:'next'}},'run_created_by_invalid']]){
+    const file=sessionIn(t);saveState(file,state);
+    unchanged(file,()=>assert.throws(()=>openDraftSession(file,binding,'cm-idea'),error=>error.code===code&&/格式不对/.test(error.reason),code));
   }
 });
 
@@ -109,15 +109,31 @@ test('the idea and init hosts show the upgrade exit of a release refusal',t=>{
   assert.match(refusal(initRun.stderr,'run_created_by_newer_executor').reason,/npx @aibyzero\/cm-workflow@99\.0\.0 install/);
 });
 
-test('the idea driver passes the host refusal and its reason through',t=>{
+// The drivers judge the session themselves first, so the upgrade exit is shown
+// instead of the pending-call or archived-draft guidance it would otherwise get.
+const driverRefusal=/\[drive\] run_created_by_newer_executor: 此运行由 CM 99\.0\.0 创建.*升级到 99\.0\.0/;
+test('the idea driver shows the upgrade exit even for a session with a pending call',t=>{
   const project=temp(t,'cm-draft-project-');
-  const file=newerSession(t,'cm-idea',{binding:{...binding,cwd:project},checkpoint:{stage:'question'}});
+  for(const pending of [null,{request:{operation:'advance'},call:{kind:'idea_interview',callId:'call-1',requestDigest:'d'.repeat(64)},writing:false}]){
+    const file=newerSession(t,'cm-idea',{binding:{...binding,cwd:project},checkpoint:{stage:'question'},pending});
+    const plan=path.join(path.dirname(file),'plan.json');
+    fs.writeFileSync(plan,JSON.stringify({project,sessionFile:file,mode:'resume'}));
+    const before=fs.readFileSync(file);
+    const ran=spawnSync(process.execPath,[path.join(repo,'scripts/cm-idea-drive.mjs'),'--plan',plan,'status'],{encoding:'utf8'});
+    assert.equal(ran.status,2,ran.stderr);assert.match(ran.stderr,driverRefusal);assert.doesNotMatch(ran.stderr,/pending/);
+    assert.deepEqual(fs.readFileSync(file),before);assert.equal(fs.existsSync(file+'.lock'),false);
+  }
+});
+
+test('the init driver shows the upgrade exit for a newer session whose write is unknown',t=>{
+  const project=temp(t,'cm-draft-project-');fs.writeFileSync(path.join(project,'README.md'),'# p\n');
+  const file=newerSession(t,'cm-init',{binding:{...binding,project},checkpoint:{stage:'reviewed_draft',authorContextId:'author-a',reviewPackage:{packageDigest:'e'.repeat(64)}},
+    pending:{request:{operation:'advance'},call:{kind:'init_write',callId:'call-1',requestDigest:'d'.repeat(64)},writing:true}});
   const plan=path.join(path.dirname(file),'plan.json');
-  fs.writeFileSync(plan,JSON.stringify({project,sessionFile:file,mode:'resume'}));
+  fs.writeFileSync(plan,JSON.stringify({project,sessionFile:file,mode:'resume',hostContext:'author-a',originalHostContext:'author-a',resolution:null}));
   const before=fs.readFileSync(file);
-  const ran=spawnSync(process.execPath,[path.join(repo,'scripts/cm-idea-drive.mjs'),'--plan',plan,'status'],{encoding:'utf8'});
-  assert.notEqual(ran.status,0);
-  assert.match(refusal(ran.stderr,'run_created_by_newer_executor').reason,/升级到 99\.0\.0/);
+  const ran=spawnSync(process.execPath,[path.join(repo,'scripts/cm-init-drive.mjs'),'--plan',plan,'resume'],{encoding:'utf8'});
+  assert.equal(ran.status,2,ran.stderr);assert.match(ran.stderr,driverRefusal);assert.doesNotMatch(ran.stderr,/--resume-draft/);
   assert.deepEqual(fs.readFileSync(file),before);assert.equal(fs.existsSync(file+'.lock'),false);
 });
 
@@ -137,4 +153,99 @@ test('the real 0.21.7 code refuses a draft session this release created',
   assert.throws(()=>legacy(file,binding,'cm-idea'));
   assert.deepEqual(fs.readFileSync(file),before,'0.21.7 left the session bytes as they were');
   assert.equal(fs.existsSync(file+'.lock'),false,'0.21.7 removed its temporary lock');
+});
+
+// cm-init review archive (.reviews/cm-init-<digest>.md): the --resume-draft entry
+// restarts from it without any session, so it records its creator too (version 2).
+const analyzed={status:'analyzed',selection:{versionControl:'none',modules:[],analysis:'Synthetic local project'},
+  evidence:'Synthetic source observation',noGitDecision:'explicit_user_refusal'};
+const verified={checks:Object.fromEntries(['commands','globs','file_references','constraint_preservation','rule_applicability']
+  .map(category=>[category,{status:'verified',evidence:'Synthetic fixture evidence'}])),constraintChanges:[]};
+function initReply(message){
+  if(message.kind==='init_analyze')return analyzed;
+  if(message.kind==='init_generate')return {status:'generated',documents:message.payload.targets.map(file=>({path:file,content:'# Synthetic rules\n'}))};
+  if(message.kind==='init_verify')return verified;
+  if(message.kind==='init_review')return {reviewer:'codex-subagent',contextId:'reviewer-fixture',independent:true,at:new Date().toISOString(),
+    result:{verdict:'approved',packageDigest:message.payload.package.packageDigest,examinedPaths:message.payload.package.examinedPaths,findings:[],summary:'Synthetic independent review'}};
+  // The write is interrupted before any file lands: its outcome is unknown, the archive stays.
+  if(message.kind==='init_write')return 'kill';
+  assert.fail('unexpected host call '+message.kind);
+}
+const initArgs=(project,{allowWrite=false,sessionFile=null,resumeDraft=null}={})=>[path.join(repo,'scripts/cm-init-host.mjs'),'serve',
+  '--skill-dir',path.join(repo,'skills/cm-init'),'--project',project,'--host-context','author-a',...(allowWrite?['--allow-write']:[]),
+  ...(resumeDraft?['--resume-draft',resumeDraft]:sessionFile?['--session-file',sessionFile]:[])];
+// Sends the operations in order, answers host calls, then closes; resolves when the process exits.
+function runInitHost(args,ops,respond=initReply){
+  return new Promise((resolve,reject)=>{
+    const child=spawn(process.execPath,args,{stdio:['pipe','pipe','pipe']});child.stdin.on('error',()=>{});
+    let stderr='',sessionId=null,index=0;const replies=[];
+    const send=value=>child.stdin.write(JSON.stringify(value)+'\n');
+    const next=()=>index<ops.length?send({requestId:`r${index}`,operation:ops[index++]}):send({type:'host_close',sessionId});
+    child.stderr.on('data',bytes=>stderr+=bytes);
+    createInterface({input:child.stdout}).on('line',line=>{const message=JSON.parse(line);
+      if(message.type==='host_ready'){sessionId=message.sessionId;next();}
+      else if(message.type==='host_request'){const result=respond(message);if(result==='kill'){child.kill('SIGKILL');return;}
+        send({type:'host_result',sessionId,callId:message.callId,requestDigest:message.requestDigest,result});}
+      else if(typeof message.requestId==='string'){replies.push(message);next();}
+    });
+    child.on('error',reject);child.on('close',code=>resolve({code,stderr,replies,ready:sessionId!==null}));
+  });
+}
+async function initArchive(t){
+  const dir=temp(t,'cm-init-archive-'),project=path.join(dir,'project');
+  fs.mkdirSync(project);fs.writeFileSync(path.join(project,'README.md'),'# Synthetic project\n');
+  const run=await runInitHost(initArgs(project,{allowWrite:true,sessionFile:path.join(dir,'init.json')}),['start','advance','advance','advance','advance']);
+  assert.equal(run.ready,true,run.stderr);
+  const name=fs.readdirSync(path.join(project,'.reviews')).find(item=>/^cm-init-[a-f0-9]{64}\.md$/.test(item));assert.ok(name,run.stderr);
+  const file=path.join(project,'.reviews',name),original=fs.readFileSync(file);
+  return {project,file,original,digest:name.slice('cm-init-'.length,-3),saved:()=>JSON.parse(fs.readFileSync(file,'utf8').split('\n').at(-3))};
+}
+// Rewrites the archive's JSON body; the rendered header never carries createdBy, so the bytes stay self-consistent.
+function rewriteArchive(a,mutate){
+  const lines=a.original.toString('utf8').split('\n'),{reviewPackage,review}=JSON.parse(lines.at(-3));
+  lines[lines.length-3]=JSON.stringify(mutate({reviewPackage,review}));fs.chmodSync(a.file,0o600);fs.writeFileSync(a.file,lines.join('\n'));
+}
+const projectTree=dir=>Object.fromEntries(fs.readdirSync(dir,{recursive:true}).sort().map(name=>{const file=path.join(dir,name);
+  return [name,fs.lstatSync(file).isFile()?fs.readFileSync(file,'base64'):'dir'];}));
+
+test('a new cm-init review archive records its creator; --resume-draft refuses a newer one before any write, inspection still reads it',{timeout:60000},async t=>{
+  const a=await initArchive(t),{inspectCmInitRecovery}=await import('../runtime/js/cm-init/review-evidence.mjs');
+  assert.equal(a.saved().version,2);assert.deepEqual(a.saved().createdBy,{version:1,release:executorRelease()});
+  rewriteArchive(a,body=>({version:2,createdBy:{version:1,release:'99.0.0'},...body}));
+  const before=projectTree(a.project);
+  const run=await runInitHost(initArgs(a.project,{resumeDraft:a.digest}),['status'],()=>assert.fail('a refused archive never asks the host'));
+  assert.equal(run.ready,false);assert.equal(run.code,1);
+  assert.match(refusal(run.stderr,'run_created_by_newer_executor').reason,/由 CM 99\.0\.0 创建.*npx @aibyzero\/cm-workflow@99\.0\.0 install/);
+  assert.deepEqual(projectTree(a.project),before,'nothing written');
+  assert.equal(inspectCmInitRecovery({project:a.project,packageDigest:a.digest}).status,'incomplete','read-only inspection does not compare releases');
+});
+
+test('a version 1 cm-init archive resumes and inspects as before; a damaged creator is refused, never read as version 1',{timeout:60000},async t=>{
+  const a=await initArchive(t),{inspectCmInitRecovery,loadCmInitRecoveryDraft}=await import('../runtime/js/cm-init/review-evidence.mjs');
+  rewriteArchive(a,body=>({version:1,...body}));
+  assert.equal(inspectCmInitRecovery({project:a.project,packageDigest:a.digest}).status,'incomplete');
+  const run=await runInitHost(initArgs(a.project,{resumeDraft:a.digest}),['status']);
+  assert.equal(run.ready,true,run.stderr);assert.equal(run.code,0,run.stderr);assert.equal(run.replies[0].result.stage,'draft_generated');
+  for(const mutate of [body=>({version:1,createdBy:{version:1,release:'0.30.0'},...body}),body=>({version:2,...body}),
+    body=>({version:2,createdBy:{version:1,release:'next'},...body}),body=>({version:2,createdBy:{version:1,release:'0.30.0',extra:true},...body})]){
+    rewriteArchive(a,mutate);
+    for(const read of [()=>inspectCmInitRecovery({project:a.project,packageDigest:a.digest}),()=>loadCmInitRecoveryDraft({project:a.project,packageDigest:a.digest})])
+      assert.throws(read,error=>error.code==='run_created_by_invalid'&&/格式不对/.test(error.reason));
+  }
+  const before=projectTree(a.project);
+  const refused=await runInitHost(initArgs(a.project,{resumeDraft:a.digest}),['status'],()=>assert.fail('never asks'));
+  assert.equal(refused.ready,false);assert.match(refusal(refused.stderr,'run_created_by_invalid').reason,/格式不对/);
+  assert.deepEqual(projectTree(a.project),before);
+});
+
+test('the real 0.21.7 code refuses a version 2 cm-init archive',
+  {timeout:60000,skip:release0217Available?false:`${RELEASE_0_21_7} 不在本地历史（浅克隆），跳过真实旧代码运行`},async t=>{
+  const a=await initArchive(t),old=temp(t,'cm-init-0217-');
+  const archive=spawnSync('sh',['-c',`git -C "$1" archive ${RELEASE_0_21_7} runtime scripts | tar -x -C "$2"`,'archive',repo,old],{encoding:'utf8'});
+  assert.equal(archive.status,0,archive.stderr);
+  const legacy=await import(pathToFileURL(path.join(old,'runtime/js/cm-init/review-evidence.mjs')).href);
+  assert.equal(a.saved().version,2);
+  for(const read of [()=>legacy.loadCmInitRecoveryDraft({project:a.project,packageDigest:a.digest}),()=>legacy.inspectCmInitRecovery({project:a.project,packageDigest:a.digest})])
+    assert.throws(read,error=>error.code==='init_archive_invalid');
+  assert.deepEqual(fs.readFileSync(a.file),a.original);
 });

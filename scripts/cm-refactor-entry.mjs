@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {executorRelease} from '../runtime/js/executor-version.mjs';
 
 const INTENTS=new Set(['defect','behavior-change','gradual-adoption','structure-only']);
 
@@ -57,7 +58,8 @@ function workflowRoot(skillDir) {
     ownedFile(root,'VERSION','skill_path_invalid');layout='plugin';
   }else if(fs.existsSync(path.join(root,'templates','cm-VERSION'))){
     ownedFile(root,'templates/cm-VERSION','skill_path_invalid');layout='claude-compat';
-  }else reject('skill_path_invalid');
+  // No release marker at all: a broken install, reported with its reinstall hint.
+  }else{executorRelease(root);reject('skill_path_invalid');}
   if(realDirectory(path.join(root,'templates'),'skill_path_invalid')!==path.join(root,'templates'))
     reject('skill_path_invalid');
   for(const file of ['skills/cm-refactor/SKILL.md','templates/refactor/cm-refactor-denies.json',

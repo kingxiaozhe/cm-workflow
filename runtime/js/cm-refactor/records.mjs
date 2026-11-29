@@ -164,7 +164,17 @@ export function openRefactorRecords(directory,{discardable=null}={}){
       need(!locked,'refactor_busy');
       // Version gate before any write (directory, lock, first row): an older executor
       // never advances a newer journal, and a new journal needs a readable release.
-      if(createdBy)assertResumable(createdBy);else if(!events.length)newCreatedBy=createdByRecord(executorRelease());
+      if(createdBy)assertResumable(createdBy);
+      else if(!events.length){
+        // A journal written after construction (a long-lived host): judge its creator
+        // and ask for a reopen here, before the lock is written, never after it.
+        if(fs.existsSync(target)){
+          let first=null;try{first=JSON.parse(fs.readFileSync(target,'utf8').split('\n',1)[0]);}catch{}
+          const found=first?journalCreatedBy([first]):null;if(found)assertResumable(found);
+          need(false,'refactor_reopen_required');
+        }
+        newCreatedBy=createdByRecord(executorRelease());
+      }
       fs.mkdirSync(directory,{recursive:true,mode:0o700});
       if(fs.existsSync(lock)){
         const old=JSON.parse(readText(lock));need(Number.isSafeInteger(old.pid)&&old.pid>0,'refactor_lock_invalid');

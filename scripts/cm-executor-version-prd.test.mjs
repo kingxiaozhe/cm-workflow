@@ -61,6 +61,18 @@ test('a session created by a newer release is refused before any directory, lock
   for(const version of ['0.30.0','0.31.0']){const s=(await executor(t,version).session()).openPrdSession({specs,sessionId,identity});s.close();}
 });
 
+// A stale writer lock (its pid has exited) would be removed and replaced by the locked
+// open; it stays in place only when the preflight refuses first.
+test('a newer session is refused before a stale writer lock is cleared or replaced',async t=>{
+  const specs=temp(t,'cm-prd-specs-');
+  const created=(await executor(t,'0.30.0').session()).openPrdSession({specs,sessionId,identity});created.checkpoint({step:1});created.close();
+  const lock=path.join(dir(specs),'writer.json');
+  fs.writeFileSync(lock,JSON.stringify({pid:spawnSync(process.execPath,['-e','0']).pid,nonce:'stale'}),{mode:0o600});
+  const before=tree(specs),{openPrdSession}=await executor(t,'0.29.9').session();
+  assert.throws(()=>openPrdSession({specs,sessionId,identity}),{code:'run_created_by_newer_executor'});
+  assert.deepEqual(tree(specs),before,'the stale lock is still the one left behind');
+});
+
 test('format 1 and 2 sessions continue without a creator, even when the release cannot be read',async t=>{
   for(const [version,extra,executionPolicy] of [[1,{},null],[2,{executionPolicy:EXECUTION_POLICY_V1,responseRepairs:[]},EXECUTION_POLICY_V1]]){
     const specs=temp(t,'cm-prd-specs-');writeState(specs,legacy(version,extra));

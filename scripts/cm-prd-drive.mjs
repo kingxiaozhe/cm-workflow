@@ -47,7 +47,7 @@ import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {inspectPrdSummaryEvidence} from '../runtime/js/cm-prd/summary.mjs';
 import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost} from '../runtime/js/cm-ai/drive-core.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 import {assertPrdNarrowDispositionReady,narrowCorrectionReview} from '../runtime/js/cm-prd/review-correction.mjs';
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 
@@ -81,7 +81,7 @@ function load(){
   let admission,sources=null,config;
   try{admission=inspectCmPrdAdmission(entry);config=loadConfig({projectRoot:project});
     if(admission.mode==='new'&&admission.status==='ready')sources=inspectCmPrdSources(entry);}
-  catch(e){fail('准入或配置无效',e.code??e.message);}
+  catch(e){fail('准入或配置无效',errorLine(e));}
   if(admission.status!=='ready'&&!(plan.session&&admission.mode==='change'&&admission.reason==='feature_missing'))
     fail('准入失败',admission.reason??admission.status);
   if(!Array.isArray(plan.permissions??[])||!(plan.permissions??[]).every(p=>['--execution-optimizations','--allow-spec-write','--allow-review-write','--allow-disposition-write','--allow-review-abandon'].includes(p)))
@@ -134,7 +134,7 @@ function load(){
         &&call.payload.package.packageDigest===binding.packageDigest,'prd_recovery_binding');
       const {packageDigest,...reviewPackage}=call.payload.package;
       recoverPrdResponse({original:call.result,reviewPackage,packageDigest,authorContextId:call.payload.authorContextId});
-    }catch(error){fail('原响应修复预检失败',error.code??error.message);}
+    }catch(error){fail('原响应修复预检失败',errorLine(error));}
   }
   if(['review_disposition','correct_findings'].includes(operation)){
     let review;try{review=inspectPrdFindings({specs,stage:request.stage,feature:request.feature});}

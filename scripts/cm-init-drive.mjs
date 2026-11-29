@@ -16,7 +16,8 @@ import {inspectCmInitAdmission} from './cm-init-entry.mjs';
 import {validateCmInitSelection,cmInitRuleTargets} from '../runtime/js/cm-init/draft-generation.mjs';
 import {inspectCmInitDraft,readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered} from '../runtime/js/cm-ai/drive-core.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
+import {assertDraftSessionExecutor} from '../runtime/js/cm-idea/session.mjs';
 
 const HOST=fileURLToPath(new URL('./cm-init-host.mjs',import.meta.url));
 const KNOWN=new Set(['start','advance','status','cancel','final_review_package','prepare_revision','resume']);
@@ -60,7 +61,7 @@ function validate(kind,value,{project,selection,checkpoint,answers,hostContext})
       return {path:row.path,content:contentFile(answers,row.contentFile,`generate.json ${row.path}`)};
     });
     let inspection;try{inspection=inspectCmInitDraft({project,documents:docs,selection});}
-    catch(error){stop(2,`generate.json.documents 无效: ${error.code??error.message}`);}
+    catch(error){stop(2,`generate.json.documents 无效: ${errorLine(error)}`);}
     valid(inspection.status==='structurally_checked',`generate.json.documents ${inspection.issues.map(x=>x.path+':'+x.code).join(', ')}`);
     return {status:'generated',documents:docs};
   }
@@ -85,7 +86,7 @@ function validate(kind,value,{project,selection,checkpoint,answers,hostContext})
     const result=value.result,paths=checkpoint.result.documents.map(x=>x.path).sort();
     valid(obj(result)&&Object.keys(result).sort().join(',')==='findings,summary,verdict','review.json.result');
     try{reviewResultForPaths({...result,packageDigest:'0'.repeat(64),examinedPaths:paths},
-      {packageDigest:'0'.repeat(64)},paths);}catch(error){valid(false,`review.json.result ${error.code??error.message}`);}
+      {packageDigest:'0'.repeat(64)},paths);}catch(error){valid(false,`review.json.result ${errorLine(error)}`);}
     return value;
   }
   return value;
@@ -98,9 +99,11 @@ function main(){
   requireFields(plan,['project','sessionFile','mode','hostContext']);
   valid(['create','resume'].includes(plan.mode)&&nonempty(plan.hostContext),'PLAN.mode/hostContext');
   const project=path.resolve(base,plan.project),skillDir=path.join(path.dirname(HOST),'..','skills','cm-init');
-  let admission;try{admission=inspectCmInitAdmission({project,skillDir});}catch(error){stop(2,`cm-init 项目或定义无效: ${error.code??error.message}`);}
+  let admission;try{admission=inspectCmInitAdmission({project,skillDir});}catch(error){stop(2,`cm-init 项目或定义无效: ${errorLine(error)}`);}
   if(admission.status!=='ready')stop(2,'cm-init 项目缺少已有内容');
   const sessionFile=path.resolve(base,plan.sessionFile),state=readJson(sessionFile,'恢复存档');
+  // Same executor gate as the host, before any pending or recovery guidance.
+  try{assertDraftSessionExecutor(state??null);}catch(error){stop(2,errorLine(error));}
   if(!fs.existsSync(path.dirname(sessionFile))||fs.realpathSync(path.dirname(sessionFile))!==path.dirname(sessionFile))
     stop(2,`sessionFile 父目录不存在或不是规范路径: ${path.dirname(sessionFile)}`);
   if(plan.mode==='create'&&state!==undefined)stop(2,`新会话存档已存在: ${sessionFile}`);
@@ -162,7 +165,7 @@ function main(){
       &&plan.documents.every(x=>checkpoint.result.documents.some(y=>y.path===x?.path)),
     'prepare_revision 文档范围越界');
     let inspected;try{inspected=inspectCmInitDraft({project,documents:plan.documents,selection});}
-    catch(error){stop(2,`prepare_revision 文档格式错误: ${error.code??error.message}`);}
+    catch(error){stop(2,`prepare_revision 文档格式错误: ${errorLine(error)}`);}
     valid(inspected.status==='structurally_checked','prepare_revision 草稿无效');
   }
   if(kind==='init_write'){

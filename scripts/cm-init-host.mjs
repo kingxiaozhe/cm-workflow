@@ -9,7 +9,7 @@ import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {need,shape,json,digest,id} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
-import {publishCmInitReviewEvidence,loadCmInitRecoveryDraft} from '../runtime/js/cm-init/review-evidence.mjs';
+import {publishCmInitReviewEvidence,loadCmInitRecoveryDraft,assertCmInitArchiveResumable} from '../runtime/js/cm-init/review-evidence.mjs';
 import {inspectCmInitDraft,readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {inspectCmInitProjectAnalysis} from '../runtime/js/cm-init/project-analysis.mjs';
 import {validateCmInitSelection} from '../runtime/js/cm-init/draft-generation.mjs';
@@ -65,6 +65,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const request={skillDir:argv[2],project:argv[4]},admission=inspectCmInitAdmission(request);
     need(admission.status==='ready','existing_project_required');
     need(fs.realpathSync(fileURLToPath(import.meta.url))===path.join(admission.workflowRoot,'scripts/cm-init-host.mjs'),'entry_path_invalid');
+    // An archive a newer release wrote is refused before the bridge, session or any write.
+    if(resumeDigest!==null)assertCmInitArchiveResumable({project:admission.project,packageDigest:resumeDigest});
     bridge=createHostToolBridge();
     const controller=new AbortController();let stage='ready',result=null,verification=null,selection=null,confirmation=null,review=null,writeResult=null,reviewPackage=null,reviewEvidence=null,analysisResult=null;
     const revisionHistory=[],retries={};let failedStep=null;

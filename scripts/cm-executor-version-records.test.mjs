@@ -103,13 +103,28 @@ test('a new journal needs a readable release before creating its directory or lo
   const old=broken.openRefactorRecords(legacy);old.acquire();old.progressWrite({stage:'resumed'});old.release();
 });
 
-test('a journal another executor created after construction is re-read under the lock, never written',async t=>{
+// A pid that has exited: its writer lock is stale, so acquire would remove and replace it.
+const deadPid=()=>spawnSync(process.execPath,['-e','0']).pid;
+const staleLock=dir=>fs.writeFileSync(path.join(dir,'.writer.json'),JSON.stringify({pid:deadPid()}),{mode:0o600});
+test('a journal another executor wrote after construction is judged before the lock is touched',async t=>{
+  // Newer creator: refused with the upgrade reason. The stale lock left in place proves
+  // acquire neither removed it nor wrote its own.
   const future=await executor(t,'99.0.0').records(),dir=path.join(temp(t,'cm-records-'),'run');
   const records=openRefactorRecords(dir);
-  start(future.openRefactorRecords,dir);const before=snapshot(dir);
-  assert.throws(()=>records.acquire(),{code:'refactor_reopen_required'});
-  assert.deepEqual(snapshot(dir),before,'the lock is given back and nothing is appended');
-  assert.throws(()=>openRefactorRecords(dir).acquire(),newer,'reopening applies the creator check');
+  start(future.openRefactorRecords,dir);staleLock(dir);const before=snapshot(dir);
+  assert.throws(()=>records.acquire(),newer);
+  assert.deepEqual(snapshot(dir),before,'no lock handling and no row before the refusal');
+  assert.throws(()=>openRefactorRecords(dir).acquire(),newer,'reopening applies the same creator check');
+  // Format 1 or this release: a reopen is asked for, again before any lock write.
+  for(const kind of ['legacy','same']){
+    const other=path.join(temp(t,'cm-records-'),'run'),late=openRefactorRecords(other);
+    if(kind==='legacy'){fs.mkdirSync(other,{mode:0o700});const body={type:'context',value:{workflow:'fixture'},previous:null};
+      fs.writeFileSync(path.join(other,'execution.jsonl'),JSON.stringify({...body,hash:digest(body)})+'\n',{mode:0o600});}
+    else start(openRefactorRecords,other);
+    staleLock(other);const was=snapshot(other);
+    assert.throws(()=>late.acquire(),{code:'refactor_reopen_required'},kind);
+    assert.deepEqual(snapshot(other),was,`${kind}: the stale lock is left alone`);
+  }
 });
 
 const RELEASE_0_21_7='034d460';
@@ -175,4 +190,9 @@ test('cm-refactor host and driver show the reason for a newer or damaged run',as
   assert.equal(entry.status,1,entry.stderr);
   const {error}=JSON.parse(entry.stderr.trim().split('\n').at(-1));
   assert.equal(error.code,'run_created_by_invalid');assert.match(error.reason,/创建版本/);
+  // The driver reads the journal itself and shows the same reason, not the bare code.
+  const damaged=spawnSync(process.execPath,[path.join(repo,'scripts/cm-refactor-drive.mjs'),'--plan',path.join(f.temp,'plan.json'),'resume'],
+    {encoding:'utf8',timeout:60000});
+  assert.equal(damaged.status,2,damaged.stderr);
+  assert.match(damaged.stderr,/run_created_by_invalid: 运行记录里的创建版本（createdBy）格式不对/);
 });

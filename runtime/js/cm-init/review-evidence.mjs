@@ -6,8 +6,11 @@ import {readCmInitSource,inspectCmInitDraft} from './draft-inspection.mjs';
 import {digest,need} from '../cm-ai/effect-contract.mjs';
 import {reviewResultForPaths} from '../cm-ai/review-runner.mjs';
 import {writeReviewEvidence} from '../cm-ai/review-evidence-file.mjs';
+import {createdByRecord,checkCreatedBy,assertResumable} from '../executor-version.mjs';
 
-function archiveBytes({project,reviewPackage,review}){
+// createdBy (archive version 2) names the CM release that wrote the archive; version 1
+// archives predate it. 0.21.7 and earlier accept only version 1, so they refuse a 2.
+function archiveBytes({project,reviewPackage,review,createdBy=null}){
   const {packageDigest,...body}=reviewPackage;
   need(packageDigest===digest(body)&&body.project===project,'review_package_mismatch');
   // Legacy source/channel/independent labels are checked as declarations only.
@@ -25,13 +28,13 @@ function archiveBytes({project,reviewPackage,review}){
     ...body.examinedPaths.map(file=>`  - ${file}`),'---','',
     'Host-attested independent draft review. Not a V3 receipt, write result or task completion.',
     'Contains private project material. Do not publish or transmit without separate authorization.',
-    '```json',JSON.stringify({version:1,reviewPackage,review}),'```',''].join('\n'));
+    '```json',JSON.stringify(createdBy===null?{version:1,reviewPackage,review}:{version:2,createdBy,reviewPackage,review}),'```',''].join('\n'));
   need(bytes.length<=256*1024,'limit_exceeded');
   return bytes;
 }
 
 export function publishCmInitReviewEvidence({project,reviewPackage,review}){
-  const bytes=archiveBytes({project,reviewPackage,review});
+  const bytes=archiveBytes({project,reviewPackage,review,createdBy:createdByRecord()});
   const {packageDigest}=reviewPackage;
   const reviewsDir=path.join(project,'.reviews');
   try{fs.mkdirSync(reviewsDir,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
@@ -45,12 +48,18 @@ export function publishCmInitReviewEvidence({project,reviewPackage,review}){
 }
 
 // Read-only current-state comparison. Archive contents never reauthorize a write.
+// Read-only: a version-2 archive's createdBy is checked for damage, never compared.
 export function inspectCmInitRecovery({project,packageDigest}){
-  return loadCmInitRecoveryDraft({project,packageDigest}).report;
+  return loadCmInitRecoveryDraft({project,packageDigest,resume:false}).report;
 }
 
 // Host-only draft input; neither the archived verdict nor confirmation is restored.
-export function loadCmInitRecoveryDraft({project,packageDigest}){
+// resume (the --resume-draft host): an older executor never continues an archive a
+// newer release wrote. The host calls assertCmInitArchiveResumable before any write.
+export function assertCmInitArchiveResumable({project,packageDigest}){
+  loadCmInitRecoveryDraft({project,packageDigest,resume:true});
+}
+export function loadCmInitRecoveryDraft({project,packageDigest,resume=true}){
   need(typeof packageDigest==='string'&&/^[a-f0-9]{64}$/.test(packageDigest),'init_archive_digest_invalid');
   need(path.isAbsolute(project)&&fs.realpathSync(project)===project,'unsupported_path');
   const relative=`.reviews/cm-init-${packageDigest}.md`;
@@ -59,8 +68,12 @@ export function loadCmInitRecoveryDraft({project,packageDigest}){
   need((fs.lstatSync(path.join(project,relative)).mode&0o777)===0o600,'init_review_evidence_permissions');
   let saved;
   try{saved=JSON.parse(bytes.toString('utf8').split('\n').at(-3));}catch{need(false,'init_archive_invalid');}
-  need(saved?.version===1&&saved.reviewPackage?.packageDigest===packageDigest,'init_archive_invalid');
-  need(archiveBytes({project,reviewPackage:saved.reviewPackage,review:saved.review}).equals(bytes),'init_archive_invalid');
+  need([1,2].includes(saved?.version)&&saved.reviewPackage?.packageDigest===packageDigest,'init_archive_invalid');
+  // A createdBy on version 1, or a missing/bad one on version 2, is damage, never a legacy archive.
+  const createdBy=saved.version===2?checkCreatedBy(Object.hasOwn(saved,'createdBy')?saved.createdBy:null)
+    :Object.hasOwn(saved,'createdBy')?checkCreatedBy(null):null;
+  if(resume&&createdBy)assertResumable(createdBy);
+  need(archiveBytes({project,reviewPackage:saved.reviewPackage,review:saved.review,createdBy}).equals(bytes),'init_archive_invalid');
   const pkg=saved.reviewPackage;
   need(pkg.kind==='cm-init-draft-review-package'&&pkg.version===1,'init_archive_invalid');
   const inspection=inspectCmInitDraft({project,documents:pkg.documents,selection:pkg.selection});

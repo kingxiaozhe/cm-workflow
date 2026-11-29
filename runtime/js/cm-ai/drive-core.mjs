@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import readline from 'node:readline';
+import {diagnosticReason} from './diagnostic-reason.mjs';
 import {guidanceText,completionLines} from './operator-guidance.mjs';
 import {applyRateLimitResume,nextRateLimitRetry,rateLimitedReview,rateLimitRetriesDone,RATE_LIMIT_RETRY_ENV,RATE_LIMIT_EXPECTED_ENV,
   RATE_LIMIT_PLAN_DIGEST_ENV,planFileFromArgv,planDigest,digestBytes,expectedReviewStop,readExpectedReviewStop} from './drive-rate-limit.mjs';
@@ -10,6 +11,8 @@ import {applyRateLimitResume,nextRateLimitRetry,rateLimitedReview,rateLimitRetri
 export const stderr=line=>process.stderr.write(`[drive] ${line}\n`);
 const waitWords=ms=>ms<60000?`${Math.max(1,Math.ceil(ms/1000))} 秒`:`${Math.round(ms/60000)} 分钟`;
 export const stop=(code,line)=>{stderr(line);process.exit(code);};
+// An error's code, plus the operator reason it was tagged with (for example an upgrade or reinstall hint).
+export const errorLine=error=>{const code=error?.code??error?.message,reason=diagnosticReason(error);return reason?`${code}: ${reason}`:code;};
 export function planCheckTimeout(plan,item=null){
   const valid=value=>Number.isInteger(value)&&value>=1&&value<=3600000;
   if(Object.hasOwn(plan,'checkTimeoutMs')&&!valid(plan.checkTimeoutMs))throw Error('PLAN.checkTimeoutMs 需要 1..3600000 的整数');
