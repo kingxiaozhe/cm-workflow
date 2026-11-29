@@ -13,6 +13,8 @@ import {spawnSync} from 'node:child_process';
 import {createParallelMemberQaDecisionProvider} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import path from 'node:path';
 import {createCmAiBatch} from './cm-ai-batch-run.mjs';
+import {createdByRecord} from '../runtime/js/executor-version.mjs';
+import {openControlRun} from './cm-ai-run.mjs';
 import {createCodexDeveloperRun} from '../runtime/js/cm-ai/codex-developer-adapter.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
@@ -47,6 +49,7 @@ export async function batchFixture(mode,options={}){
     const git=(cwd,args)=>{const result=spawnSync('git',['-C',cwd,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);return result.stdout.trim();};
     {git(codeProject,['init','-b','main']);git(codeProject,['config','user.name','Fixture']);git(codeProject,['config','user.email','fixture@example.invalid']);
       fs.writeFileSync(path.join(codeProject,parallel?'base.js':'file0.js'),'base\n');
+      if(options.learningUnion)fs.writeFileSync(path.join(codeProject,'AGENTS.md'),'# Fixture agent instructions\n');
       // configDivergence (review r4): the main checkout's file equals its HEAD blob, yet a
       // worktree checked out from HEAD loads another configuration.
       if(options.configDivergence==='smudge'){
@@ -71,6 +74,9 @@ export async function batchFixture(mode,options={}){
       ...(parallel?{parallel:each?[[`${feature}/T-001`],[`${feature}/T-002`]]:[[`${feature}/T-001`,`${feature}/T-002`]]}:{}),
       tasks:(parallel?['T-001','T-002','T-003']:['T-001','T-002']).map((taskId,index)=>({feature,taskId,scope:[`file${index}.js`],requirements:['requirements.md']}))};
     const calls=[],qaCalls=[],assessments=[],blockedEvidence=[],checkCalls=new Map();let qaReady=mode!=='qa-resume',started;
+    const checkTrace=path.join(root,'project-checks.jsonl');
+    const tracedCheck={id:'fixture-project-check',command:[process.execPath,'-e',
+      "require('node:fs').appendFileSync(process.argv[1],JSON.stringify(process.cwd())+'\\n')",checkTrace]};
     const began=new Promise(resolve=>{started=resolve;});
     let conflictHead=null,interrupted=false,reviewFailed=0,redoThrown=false,reviewHeld=null;const rateLimitedSeen={};const eachSeen=[];let activeBatchId=config.batchId;
     const developerModel=mode==='parallel-redo'?'current-session':'fixture';
@@ -128,7 +134,7 @@ export async function batchFixture(mode,options={}){
           if(recovery&&blockedIds.includes(definition.identity.taskId)&&(parallelMember||options.terminalAgain))
             return {status:'succeeded',value:{outcome:'blocked',...(options.withReason?{reason:'Expected stub throws; waiting for peer'}:{})}};
           if(parallel&&definition.identity.taskId==='T-002')await new Promise(resolve=>setTimeout(resolve,50));
-          if(mode==='parallel-conflict'&&definition.identity.taskId==='T-002'){
+          if(['parallel-conflict','parallel-new-conflict'].includes(mode)&&definition.identity.taskId==='T-002'){
             fs.writeFileSync(path.join(codeProject,'file0.js'),'main conflict\n');git(codeProject,['add','file0.js']);git(codeProject,['commit','-m','concurrent main change']);conflictHead=git(codeProject,['rev-parse','HEAD']);
           }
           if(mode==='cancel'){started();await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));}
@@ -137,6 +143,9 @@ export async function batchFixture(mode,options={}){
           if(mode==='learning'&&definition.identity.taskId==='T-001')retrospective={status:'lesson_candidate',reason:null,
             candidates:[{classification:'structured',trigger:'Synthetic task input requires explicit validation',
               action:'Read the validated input before writing the next fixture',evidence:['file0.js']}]};
+          if(options.learningUnion&&parallelMember)retrospective={status:'lesson_candidate',reason:null,
+            candidates:[{classification:'structured',trigger:`Member ${definition.identity.taskId} requires its own regression trace`,
+              action:'Read the regression trace before merging the fixture',evidence:[definition.scope[0]]}]};
           if(mode==='learning'&&definition.identity.taskId==='T-002'){
             const source=fs.readFileSync(path.join(codeProject,'AGENTS.md'),'utf8');
             assert(source.includes('Synthetic task input requires explicit validation'));
@@ -147,8 +156,16 @@ export async function batchFixture(mode,options={}){
         }})},
       check:async()=>{
         const key=definition.identity.taskId,count=(checkCalls.get(key)??0)+1;checkCalls.set(key,count);
-        const failed=parallelMember&&key==='T-002'
-          &&(mode==='parallel-completion-retry'&&count===2||mode==='parallel-develop-check-retry'&&count===1);
+        if(options.mergeChecks==='count'){
+          const [executable,...args]=tracedCheck.command;
+          const result=spawnSync(executable,args,{cwd:definition.codeProject,encoding:'utf8'});
+          assert.equal(result.status,0,result.stderr);
+          return [{...tracedCheck,outcome:'passed',exitCode:0,evidence:'Recorded actual project check process'}];
+        }
+        if(options.interruptedComplete==='check'&&key==='T-001'&&count===2)
+          throw Object.assign(new Error('simulated interrupt'),{code:'EIO'});
+        const failed=parallelMember&&(key==='T-002'
+          &&(mode==='parallel-completion-retry'&&count===2||mode==='parallel-develop-check-retry'&&count===1));
         return [{id:'fixture',command:['fixture'],outcome:failed?'failed':'passed',exitCode:failed?1:0,
           evidence:failed?'Synthetic transient failure':'Synthetic task check'}];
       },
@@ -219,7 +236,20 @@ export async function batchFixture(mode,options={}){
       documentationProvider:{timeoutMs:1000,inspect:async binding=>({syncId:binding.syncId,identity:binding.identity,
         packageDigest:binding.packageDigest,contextDigest:binding.contextDigest,status:'completed',reason:'Synthetic docs',at:'2026-09-08T01:00:00Z'})},
     });
-    const open=(extra={})=>createCmAiBatch({configuration:config,executionFor,logHome:path.join(root,'logs'),...extra});
+    const logHome=path.join(root,'logs');
+    const checkCommands=options.mergeChecks==='count'?[tracedCheck]:options.mergeChecks?[{id:'fixture-post-merge',command:[process.execPath,'-e',
+      options.mergeChecks==='fail-second'?"process.exit(require('node:fs').existsSync('file1.js') ? 9 : 0)":"process.exit(0)"]}]:null;
+    const open=(extra={})=>createCmAiBatch({configuration:config,executionFor,logHome,checkCommands,...extra});
+    if(['parallel-conflict','parallel-old-merge'].includes(mode)){
+      const createdBy=createdByRecord();
+      const start=spawnSync('python3',[new URL('./cm-log-event.py',import.meta.url).pathname,'--workflow','cm-ai',
+        '--event','decision','--phase','batch_start','--runtime','codex','--project-root',codeProject,'--specs-dir',specsDir,
+        '--run-id',config.batchId,'--detail','Approved task batch started','--data-json',JSON.stringify({
+          from_key:`${feature}/T-001`,worktree_segment:batchSegment(config.batchId),repository_id:config.repositoryId,
+          created_by:createdBy,plan_digest:digest({config,createdBy})})],
+      {encoding:'utf8',env:{...process.env,CM_WORKFLOW_LOG_HOME:logHome}});
+      assert.equal(start.status,0,start.stderr);
+    }
     // retry_review (a driver's timed rate-limit retry) redispatches exactly the frozen
     // review: a different invocation, batch log or member is refused as staleRetry
     // with nothing dispatched or written; the exact one dispatches that review only.
@@ -325,6 +355,29 @@ export async function batchFixture(mode,options={}){
       assert.equal(git(codeProject,['status','--porcelain']),'?? dirty.txt');return;
     }
     const originalRead=fs.readFileSync,originalExists=fs.existsSync;
+    const startingHead=git(codeProject,['rev-parse','HEAD']),startingTasks=tasksBytes();
+    const rows=()=>logBytes().toString('utf8').split('\n').filter(Boolean).map(JSON.parse);
+    const rawRun=taskId=>JSON.parse(fs.readFileSync(path.join(specsDir,'.reviews','.execution',batchTaskRunIdFor(taskId),'state.json'),'utf8'));
+    const markIntents=taskId=>rawRun(taskId).records.filter(row=>row.payload.type==='task-commit-intent');
+    const originalRename=fs.renameSync;
+    if(options.interruptedComplete==='commit')fs.renameSync=function(from,to){
+      if(to===path.join(specsDir,feature,'tasks.md'))throw Object.assign(new Error('simulated interrupt'),{code:'EIO'});
+      return originalRename(from,to);
+    };
+
+    if(options.integrationCrash){
+      const phase=options.integrationCrash==='git-merged'?'batch_merge_tree':options.integrationCrash;
+      const logfile=path.join(specsDir,'运行日志.jsonl');
+      fs.existsSync=function(file,...args){
+        if(!interrupted&&String(file)===logfile&&originalExists(logfile)
+          &&originalRead(logfile,'utf8').includes(`"phase":"${phase}"`)
+          &&(options.integrationCrash!=='git-merged'||git(codeProject,['rev-parse','HEAD'])!==startingHead)){
+          interrupted=true;throw Object.assign(new Error('simulated interrupt'),{code:'simulated_interrupt'});
+        }
+        return originalExists.call(fs,file,...args);
+      };
+    }
+
     const crashExists=function(file,...args){
       if(!interrupted&&(options.crashAt==='serial'?String(file).endsWith('state.json'):String(file).endsWith('T-002'))){
         const logfile=path.join(specsDir,'运行日志.jsonl');
@@ -342,12 +395,13 @@ export async function batchFixture(mode,options={}){
         }
       }return originalExists.call(fs,file,...args);
     };
-    // parallel-old-merge: stop once both members are ready and before any merge starts.
-    if(mode==='parallel-old-merge')fs.existsSync=function(file,...args){
+    // Both members have published their approval before the first merge opens a run.
+    if(['parallel-old-merge','parallel-preflight-failed'].includes(mode))fs.existsSync=function(file,...args){
       if(!interrupted&&String(file).endsWith('state.json')){
         const logfile=path.join(specsDir,'运行日志.jsonl');
         const rows=originalExists(logfile)?originalRead(logfile,'utf8').split('\n').filter(Boolean).map(JSON.parse):[];
-        if(rows.filter(row=>row.phase==='batch_member_ready').length===2&&!rows.some(row=>row.phase==='batch_merge_started')){
+        const ready=rows.filter(row=>row.phase==='batch_member_ready');
+        if(ready.length===2&&!rows.some(row=>row.phase==='batch_merge_started')){
           interrupted=true;throw Object.assign(new Error('simulated interrupt'),{code:'simulated_interrupt'});
         }
       }return originalExists.call(fs,file,...args);
@@ -366,7 +420,152 @@ export async function batchFixture(mode,options={}){
       assert.deepEqual(calls,['T-001']);return;
     }
     let result;
-    try{result=await pending;}catch(error){if(!(mode==='parallel-resume'||mode==='parallel-old-merge'||mode==='final-commit'||recovery&&options.crashAt)||error.code!=='simulated_interrupt')throw error;}finally{fs.existsSync=originalExists;}
+    try{result=await pending;}catch(error){if(!interrupted||error.code!=='simulated_interrupt')throw error;}finally{fs.existsSync=originalExists;fs.renameSync=originalRename;}
+    if(options.interruptedComplete){
+      if(options.interruptedComplete==='check')assert.equal(result.code,'complete_recheck_failed',JSON.stringify(result));
+      else assert.equal(result.state,'unknown',JSON.stringify(result));
+      assert.deepEqual(tasksBytes(),startingTasks);
+      const run=rawRun('T-001'),{revision:discard,...body}=run;
+      const type=options.interruptedComplete==='commit'?'task-commit-intent':'effect-intent';
+      const cutoff=body.records.findLastIndex(row=>row.payload.type===type
+        &&(type==='task-commit-intent'||row.payload.effect.kind==='complete'));
+      assert(cutoff>0);
+      // Keep the real durable prefix written before the simulated process exit.
+      body.records=body.records.slice(0,cutoff+1);
+      const stateFile=path.join(specsDir,'.reviews','.execution',batchTaskRunIdFor('T-001'),'state.json');
+      fs.writeFileSync(stateFile,JSON.stringify({...body,revision:digest(body)})+'\n');
+      if(options.interruptedComplete==='check'){
+        const stopped=await open().handle({operation:'advance',requestId:'report-complete-interrupted'});
+        assert.equal(stopped.code,'batch_parallel_member_recovery_required',JSON.stringify(stopped));
+        const action={operation:'abandon_effect',requestId:'confirm-check-stopped',taskKey:`${feature}/T-001`,reason:'Fixture check process exited'};
+        assert.equal((await open().handle(action)).code,'batch_member_action_authorization_required');
+        const confirmed=await open({memberActions:{abandon_effect:[action.taskKey]}}).handle(action);
+        assert.equal(confirmed.outcome,'recorded',JSON.stringify(confirmed));
+        assert.deepEqual(tasksBytes(),startingTasks);
+      }
+      const resumed=await open().handle({operation:'advance',requestId:'resume-native-complete'});
+      assert.equal(resumed.code,'run_done',JSON.stringify(resumed));
+      assert.equal(markIntents('T-001').length,1);
+      assert.equal(rows().filter(row=>row.phase==='batch_merge_verified').length,2);
+      assert.deepEqual(calls,['T-001','T-002','T-003']);
+      return;
+    }
+    if(options.integrationCrash){
+      assert(interrupted);
+      assert.deepEqual(tasksBytes(),startingTasks);
+      assert.equal(markIntents('T-001').length,0);assert.equal(markIntents('T-002').length,0);
+      const intent=rows().find(row=>row.phase==='batch_merge_started');
+      const ready=rows().find(row=>row.phase==='batch_member_ready'&&row.from_key.endsWith('/T-001'));
+      const head=git(codeProject,['rev-parse','HEAD']);
+      if(['batch_member_sealing','batch_merge_started'].includes(options.integrationCrash))assert.equal(head,startingHead);
+      else assert.notEqual(head,startingHead);
+      if(options.drift==='head')git(codeProject,['commit','--allow-empty','-m','unrelated target drift']);
+      if(options.drift==='member'){
+        git(ready.worktree,['update-index','--assume-unchanged','file0.js']);
+        fs.writeFileSync(path.join(ready.worktree,'file0.js'),'unreviewed edit\n');
+        assert.equal(git(ready.worktree,['status','--porcelain']),'');
+      }
+      if(options.pendingMerge){
+        const info=path.join(codeProject,'.git','info','attributes');
+        assert.equal(intent.attributes_before,null);
+        fs.writeFileSync(info,'\nAGENTS.md merge=union\n');
+        git(codeProject,['merge','--no-ff','--no-edit','--no-commit',intent.member_commit]);
+      }
+      if(options.drift==='config')await assert.rejects(open({checkTimeoutMs:2222}).handle({operation:'advance',requestId:'drift-config'}),
+        {code:'batch_merge_check_config_changed'});
+      if(options.drift==='forged'){
+        const batch=open();
+        await assert.rejects(batch.handle({operation:'advance',requestId:'forged-proof',
+          mergeCommit:head,mergeVerified:true}),{code:'invalid_input'});
+        const task=config.tasks[0],definition={version:1,specsDir,codeProject:ready.worktree,feature,
+          identity:ready.identity,scope:task.scope,requirements:task.requirements};
+        const execution={...await executionFor(definition,{parallelMember:true}),qaLogHome:logHome};
+        const parallelSelection={version:1,group:['T-001','T-002']};
+        await assert.rejects(openControlRun(definition,'resume',execution,{parallelSelection}),{code:'fingerprint_mismatch'});
+        const member=await openControlRun(definition,'resume',execution,{parallelSelection,
+          batchCompletion:{binding:{protocol:'merge-before-complete-v1',batchId:config.batchId,planDigest:ready.plan_digest},
+            verify:()=>false}});
+        try{
+          const complete={version:1,operation:'complete',requestId:'member-complete',identity:ready.identity,packageDigest:ready.package_digest};
+          const forged=await member.host.handle({...complete,mergeCommit:head,mergeVerified:true});
+          assert.equal(forged.outcome,'rejected');
+          assert.equal((await member.host.handle(complete)).code,'batch_merge_not_verified');
+          assert.equal(markIntents('T-001').length,0);
+        }finally{member.close();}
+      }
+      if(['head','member'].includes(options.drift)){
+        await assert.rejects(open().handle({operation:'advance',requestId:'refuse-drift'}),
+          {code:options.drift==='head'?'batch_merge_history_changed':'batch_member_delivery_changed'});
+        assert.deepEqual(tasksBytes(),startingTasks);
+        assert.equal(markIntents('T-001').length,0);
+        return;
+      }
+      if(options.integrationCrash==='git-merged')assert(!rows().some(row=>row.phase==='batch_merge_verified'));
+      if(options.integrationCrash==='batch_merge_verified')assert(rows().some(row=>row.phase==='batch_merge_verified'));
+      result=await open().handle({operation:'advance',requestId:'resume-integration'});
+      assert.equal(result.code,'run_done',JSON.stringify(result));
+      assert.equal(rows().filter(row=>row.phase==='batch_merge_started').length,2);
+      assert.equal(rows().filter(row=>row.phase==='batch_merge_verified').length,2);
+      assert.equal(markIntents('T-001').length,1);
+      const handoff=rows().find(row=>row.phase==='batch_handoff');
+      if(intent&&head!==startingHead)assert.equal(handoff.merge_commit,head,'resume must keep the original merge');
+      assert.deepEqual(calls,['T-001','T-002','T-003']);
+      if(options.pendingMerge)assert(!fs.existsSync(path.join(codeProject,'.git','info','attributes')));
+      return;
+    }
+    if(mode==='parallel-new-conflict'){
+      assert.equal(result.code,'merge_conflict',JSON.stringify(result));
+      assert.equal(git(codeProject,['rev-parse','HEAD']),conflictHead);
+      assert.deepEqual(tasksBytes(),startingTasks);
+      assert.equal(markIntents('T-001').length,0);assert.equal(markIntents('T-002').length,0);
+      assert.match(result.reason,/未合入/);
+      assert.match(result.guidance.prerequisites.join(' '),/未勾选任务.*T-001.*T-002/);
+      assert.equal(rows().filter(row=>row.phase==='batch_merge_verified').length,0);
+      assert.equal((await open().handle({operation:'advance',requestId:'stopped'})).reason,result.reason);
+      return;
+    }
+    if(mode==='parallel-post-merge-failed'){
+      assert.equal(result.code,'post_merge_check_failed',JSON.stringify(result));
+      assert.match(result.reason,/已合入，检查失败/);
+      assert.match(tasksBytes().toString(),/- \[x\] T-001/);
+      assert.match(tasksBytes().toString(),/- \[ \] T-002/);
+      assert.equal(markIntents('T-001').length,1);assert.equal(markIntents('T-002').length,0);
+      const handoffs=rows().filter(row=>row.phase==='batch_handoff');
+      assert.deepEqual(handoffs.map(row=>row.from_key),[`${feature}/T-001`]);
+      assert.equal(handoffs[0].post_merge_check,'passed');
+      const head=git(codeProject,['rev-parse','HEAD']);
+      const failed=rows().find(row=>row.phase==='batch_merge_blocked');
+      assert.equal(head,result.mergeCommit);assert.equal(head,failed.merge_commit);
+      assert.equal(git(codeProject,['show','HEAD:file1.js']),'implemented');
+      assert.equal((await open().handle({operation:'status',requestId:'stopped-check'})).reason,result.reason);
+      return;
+    }
+    if(mode==='parallel-preflight-failed'){
+      assert(interrupted);
+      const ready=rows().find(row=>row.phase==='batch_member_ready'&&row.from_key===`${feature}/T-001`);
+      const task=config.tasks[0],definition={version:1,specsDir,codeProject:ready.worktree,feature,
+        identity:ready.identity,scope:task.scope,requirements:task.requirements};
+      const member=await openControlRun(definition,'resume',{
+        ...await executionFor(definition,{parallelMember:true}),qaLogHome:logHome},
+      {parallelSelection:{version:1,group:['T-001','T-002']},batchCompletion:{
+        binding:{protocol:'merge-before-complete-v1',batchId:config.batchId,planDigest:ready.plan_digest},verify:()=>false}});
+      try{
+        // Drift after the approved status was read, as if a file changed before sealing.
+        const status=await member.host.handle({version:1,operation:'status',requestId:'preflight-status',identity:ready.identity});
+        assert.equal(status.state,'approved');assert.equal(status.code,null);
+        fs.writeFileSync(path.join(ready.worktree,'file0.js'),'changed after approval\n');
+        const blocked=await member.preflightBatchCompletion(ready.identity,ready.package_digest);
+        assert.equal(blocked.outcome,'blocked');assert.equal(blocked.code,'package_mismatch');assert.match(blocked.reason,/file0\.js/);
+      }finally{member.close();}
+      result=await open().handle({operation:'advance',requestId:'refuse-approved-drift'});
+      assert.equal(result.code,'review_package_changed',JSON.stringify(result));
+      assert.deepEqual(Object.fromEntries(checkCalls),{'T-001':1,'T-002':1});
+      assert.deepEqual(tasksBytes(),startingTasks);
+      assert.equal(git(codeProject,['rev-parse','HEAD']),startingHead);
+      assert.equal(markIntents('T-001').length,0);assert.equal(markIntents('T-002').length,0);
+      assert(!rows().some(row=>row.phase==='batch_merge_started'));
+      return;
+    }
     if(options.configDivergence){
       // Compared where it counts: after the worktree is created and before any develop
       // dispatch, both checkouts' effective configurations as loaded. A difference (or a
@@ -573,6 +772,8 @@ export async function batchFixture(mode,options={}){
       const logfile=path.join(specsDir,'运行日志.jsonl');
       let rows=fs.readFileSync(logfile,'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(rows.filter(row=>row.phase==='batch_member_blocked').length,0);
+      assert(rows.some(row=>row.phase==='batch_merge_verified'&&row.from_key===`${feature}/T-002`));
+      assert.equal(markIntents('T-002').length,0);
       assert(fs.existsSync(path.join(root,'.cm-worktrees',batchSegment(config.batchId),'T-002')));
       result=await open().handle({operation:'advance',requestId:'retry-completion'});
       assert.equal(result.code,'run_done',JSON.stringify(result));
@@ -744,6 +945,15 @@ export async function batchFixture(mode,options={}){
       return;
     }
     assert.equal(result.code,mode==='failed-qa'?'qa_failed':'run_done',JSON.stringify(result));
+    if(options.mergeChecks==='count'){
+      const worktree=taskId=>path.join(root,'.cm-worktrees',batchSegment(config.batchId),taskId);
+      const executedIn=fs.readFileSync(checkTrace,'utf8').trim().split('\n').map(JSON.parse);
+      // Each worktree runs delivery and N5 once. Main runs two merge checks
+      // plus delivery and N5 for the final serial task.
+      assert.deepEqual(executedIn.reduce((counts,cwd)=>({...counts,[cwd]:(counts[cwd]??0)+1}),{}),
+        {[worktree('T-001')]:2,[worktree('T-002')]:2,[codeProject]:4});
+      return;
+    }
     if(mode==='resources-open'){
       const {batchTaskRunId}=await import('./cm-ai-batch-run.mjs');
       const runId=batchTaskRunId(config.batchId,`${feature}/T-001`),writer=new URL('./cm-log-event.py',import.meta.url).pathname;
@@ -775,6 +985,11 @@ export async function batchFixture(mode,options={}){
       // Only members developed alongside others defer their QA; a one-member group decides
       // with the fixed checkpoints and runs a triggered QA in its own worktree before merging.
       assert.equal(rows.filter(row=>row.event==='qa'&&row.reason==='parallel_member_deferred'&&row.status==='skipped').length,each?0:2);
+      if(!each){
+        assert.equal(rows[0].completion_protocol,'merge-before-complete-v1');
+        assert.equal(ready.every(row=>row.member_state==='approved'),true);
+        assert.deepEqual(rows.filter(row=>row.phase==='batch_merge_verified').map(row=>row.post_merge_check),['skipped','skipped']);
+      }
       assert.deepEqual(qaCalls,mode==='worktree-each-qa'?['T-001','T-003']:['T-003']);
       if(each){
         const decision=task=>rows.find(row=>row.event==='qa'&&row.node==='N6'&&row.task===task&&['skipped','triggered'].includes(row.status));
@@ -816,6 +1031,12 @@ export async function batchFixture(mode,options={}){
         assert.deepEqual([subjects[0],subjects[2],subjects[4]],['T-003: final','T-002: second','T-001: first']);
         // Git names a detached target in its default message ("… into HEAD").
         for(const merge of [subjects[1],subjects[3]])assert.match(merge,options.detachedMain?/^Merge commit '[a-f0-9]{40}' into HEAD$/:/^Merge commit '[a-f0-9]{40}'$/);
+      }
+      if(options.learningUnion){
+        const agents=fs.readFileSync(path.join(codeProject,'AGENTS.md'),'utf8');
+        assert.equal(agents.match(/^## 项目教训$/gm).length,1);
+        for(const id of ['T-001','T-002'])assert(agents.includes(`Member ${id} requires its own regression trace`));
+        assert(!fs.existsSync(path.join(codeProject,'.git','info','attributes')));
       }
       if(mode==='parallel-existing')for(const file of ['file0.js','file1.js']){
         assert.equal(fs.readFileSync(path.join(codeProject,file),'utf8'),'implemented\n');

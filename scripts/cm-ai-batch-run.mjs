@@ -1,3 +1,5 @@
+import {batchUnionAttributes,gitOid,mergeHead,readBatchAttributes,verifyCheckoutDelivery,verifyIntegratedTree,verifyStagedDelivery} from './cm-ai-batch-merge.mjs';
+import {inspectWorkerGroup,validWorkerPid} from '../runtime/js/cm-ai/worker-process-identity.mjs';
 import {readExecutionPolicy,readBatchExecutionPolicy,freezeBatchExecutionPolicy} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {readModelJsonRecord} from '../runtime/js/cm-ai/model-configuration-file.mjs';
 import {readExternalModels} from '../runtime/js/cm-ai/external-models.mjs';
@@ -29,6 +31,8 @@ import {soloWorktreeBlocker,soloQaCounter,soloQaBase,workflowDecidesQa} from '..
 import {strictPriorAttemptResolved,sameTaskPriorAttemptResolved} from '../runtime/js/cm-ai/external-run-guard.mjs';
 
 const writer=fileURLToPath(new URL('./cm-log-event.py',import.meta.url));
+const MERGE_BEFORE_COMPLETE='merge-before-complete-v1';
+const INTEGRATION_PHASES=['batch_member_sealing','batch_merge_tree','batch_merge_check_started','batch_merge_check_spawned','batch_merge_verified'];
 const key=task=>`${task.feature}/${task.taskId}`;
 // Generation-1 member run id; the batch host uses it to tell a new batch from a resumed one.
 export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:taskKey}).slice(0,48)}`;
@@ -166,7 +170,14 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // left, else this executor (a new batch). It is part of the plan digest, so a
   // release that predates it (or a row stripped of it) reads batch_plan_mismatch.
   const createdBy=batchCreatedBy(config,plans,log);
-  const planDigest=createdBy===null?digest(config):digest({config,createdBy});
+  const protocolForBatch=()=>batchCompletionProtocol(config,log,originalPlans,groups);
+  const completionProtocol=protocolForBatch();
+  const mergeBeforeComplete=key=>completionProtocol!==null&&(originalMembership.get(key)?.length??0)>1;
+  const planDigest=completionProtocol?digest({config,createdBy,completionProtocol})
+    :createdBy===null?digest(config):digest({config,createdBy});
+  // Use the same command snapshot for the intent, execution and proof.
+  const postMergeCommands=completionProtocol?json(checkCommands??[]):checkCommands;
+  const checkDigest=completionProtocol?digest({commands:postMergeCommands,timeoutMs:checkTimeoutMs}):null;
   const batchControlTarget=async(taskKey,state=progress())=>{
     const definition=plans.get(taskKey);need(definition,'batch_member_action_unavailable');
     if(membership.has(taskKey))bindWorktree(taskKey);
@@ -195,7 +206,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   };
   let active=null,busy=false,cancelled=false,liveKey=first;
   const executions=new Map(),members=new Map();
-  let releaseLock=null,completeTail=Promise.resolve();
+  let releaseLock=null,completeTail=Promise.resolve(),completingKey=null,integrationCheckController=null;
   async function executionForKey(taskKey){
     if(!executions.has(taskKey)){
       const execution=await executionFor(json(plans.get(taskKey)),{parallelMember:membership.has(taskKey),
@@ -212,7 +223,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const rows=[];
     if(fs.existsSync(log))scanRows(log,row=>{
       if(row?.workflow==='cm-ai'&&row.event==='decision'&&row.run_id===config.batchId
-        &&['batch_start','batch_task_committed','batch_handoff','batch_cancel','batch_member_ready','batch_member_blocked','batch_merge_conflict','batch_merge_started','batch_merge_blocked','batch_member_qa_failed'].includes(row.phase))rows.push(row);
+        &&['batch_start','batch_task_committed','batch_handoff','batch_cancel','batch_member_ready','batch_member_blocked','batch_merge_conflict','batch_merge_started','batch_merge_blocked','batch_member_qa_failed',...INTEGRATION_PHASES].includes(row.phase))rows.push(row);
     });
     if(groups.length)return parallelProgress(rows);
     let current=first,stopped=false;const seen=new Set();
@@ -220,7 +231,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       need(row.schema_version===1&&row.repository_id===config.repositoryId
         &&row.plan_digest===planDigest,'batch_plan_mismatch');
       need(!stopped&&row.from_key===current,'batch_history_invalid');
-      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');continue;}
+      if(row.phase==='batch_start'){need(index===0&&(row.completion_protocol??null)===completionProtocol,'batch_history_invalid');continue;}
       need(index>0&&rows[0].phase==='batch_start','batch_history_invalid');
       if(row.phase==='batch_task_committed'){
         need(typeof row.task_commit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.task_commit),'batch_history_invalid');continue;
@@ -234,7 +245,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // The first row names the executor that started the batch. A batch whose first
   // row predates this field is resumed as before; one started by a newer
   // executor is never advanced by this one (each member store checks the same).
-  const batchStart=()=>({from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{})});
+  const batchStart=()=>({from_key:liveKey,...(completionProtocol?{completion_protocol:completionProtocol}:{}),[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{})});
   function record(phase,data){
     const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','decision','--phase',phase,
       '--runtime',runtime,'--project-root',config.codeProject,'--specs-dir',config.specsDir,'--run-id',config.batchId,
@@ -256,6 +267,16 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     // Q24: a forwarded recovery operation opens the member with exactly its one permission.
     need(mode==='resume'||!Object.keys(permission).length,'batch_member_action_unavailable');
     const run=await openControlRun(definition,mode,execution,{...recovery,...permission,...(held.has(taskKey)?{holdRevision:true}:{}),
+      ...(mergeBeforeComplete(taskKey)&&membership.has(taskKey)?{batchCompletion:{
+        binding:{protocol:completionProtocol,batchId:config.batchId,planDigest},
+        verify:(identity,packageDigest)=>{
+          need(releaseLock&&busy&&!cancelled&&completingKey===taskKey,'batch_merge_not_verified');
+          releaseLock.assertOwned();
+          const state=progress(),proof=state.verified.get(taskKey);
+          need(!state.stopped&&proof&&digest(proof.identity)===digest(identity)&&proof.package_digest===packageDigest,'batch_merge_not_verified');
+          verifyIntegration(state,taskKey,proof.merge_commit);
+          return true;
+        }}}:{}),
       ...(membership.has(taskKey)?{parallelSelection:{version:1,group:membership.get(taskKey).map(key=>plans.get(key).identity.taskId)}}:{})});
     if(!run.host)return run;
     const decorate=host=>({...host,handle:async request=>batchMemberResult(await host.handle(request),
@@ -263,11 +284,13 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     return {...run,host:decorate(run.host),...(run.controlHost?{controlHost:decorate(run.controlHost)}:{})};
   }
   function parallelProgress(rows){
-    const done=new Set(),ready=new Map(),merging=new Map(),blocked=new Map();let stopped=false,code=null;
+    const done=new Set(),ready=new Map(),merging=new Map(),blocked=new Map();
+    const sealing=new Map(),trees=new Map(),checks=new Map(),verified=new Map();
+    let stopped=false,code=null;
     for(const [index,row] of rows.entries()){
       need(row.schema_version===1&&row.repository_id===config.repositoryId&&row.plan_digest===planDigest,'batch_plan_mismatch');
       need(!stopped&&plans.has(row.from_key),'batch_history_invalid');
-      if(row.phase==='batch_start'){need(index===0,'batch_history_invalid');continue;}
+      if(row.phase==='batch_start'){need(index===0&&(row.completion_protocol??null)===completionProtocol,'batch_history_invalid');continue;}
       need(index>0&&rows[0].phase==='batch_start','batch_history_invalid');
       if(row.phase==='batch_task_committed'){
         need(typeof row.task_commit==='string'&&/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(row.task_commit),'batch_history_invalid');continue;
@@ -288,15 +311,65 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
           &&typeof row.code==='string'&&row.code.length>0&&typeof row.reason==='string','batch_history_invalid');
         blocked.set(row.from_key,row);continue;
       }
+      const key=row.from_key,newMember=mergeBeforeComplete(key)&&!blocked.has(key);
       if(row.phase==='batch_member_ready'){
-        need(originalMembership.has(row.from_key)&&!blocked.has(row.from_key)&&!ready.has(row.from_key),'batch_history_invalid');
-        hex(row.checkpoint);hex(row.package_digest);ready.set(row.from_key,row);continue;
+        need(originalMembership.has(key)&&!blocked.has(key)&&!ready.has(key),'batch_history_invalid');
+        hex(row.checkpoint);hex(row.package_digest);
+        if(newMember){
+          validIdentity(row.identity);
+          need(row.member_state==='approved'&&gitOid(row.member_base)
+            &&digest(row.identity)===digest({...originalPlans.get(key).identity,attempt:row.identity.attempt}),'batch_history_invalid');
+        }
+        ready.set(key,row);continue;
+      }
+      if(row.phase==='batch_member_sealing'){
+        const approved=ready.get(key);
+        need(newMember&&approved&&!sealing.has(key)&&row.approval_digest===digest(approved)
+          &&gitOid(row.member_tree)&&gitOid(row.expected_old)
+          &&(row.target_ref==='HEAD'||typeof row.target_ref==='string'&&row.target_ref.startsWith('refs/heads/')),'batch_history_invalid');
+        hex(row.check_digest);
+        sealing.set(key,row);continue;
       }
       if(row.phase==='batch_merge_started'){
-        need(ready.has(row.from_key)&&!merging.has(row.from_key),'batch_history_invalid');merging.set(row.from_key,row);continue;
+        need(ready.has(key)&&!merging.has(key),'batch_history_invalid');
+        if(newMember){
+          const sealed=sealing.get(key);
+          need(sealed&&row.sealing_digest===digest(sealed)&&row.expected_old===sealed.expected_old
+            &&row.target_ref===sealed.target_ref&&row.member_base===ready.get(key).member_base&&gitOid(row.member_commit),'batch_history_invalid');
+        }
+        merging.set(key,row);continue;
       }
-      need(!done.has(row.from_key),'batch_history_invalid');hex(row.checkpoint);hex(row.package_digest);
-      if(originalMembership.has(row.from_key)&&!blocked.has(row.from_key))need(ready.has(row.from_key)&&merging.has(row.from_key),'batch_history_invalid');
+      if(row.phase==='batch_merge_tree'){
+        need(newMember&&merging.has(key)&&!trees.has(key)&&row.intent_digest===digest(merging.get(key))
+          &&gitOid(row.merge_tree),'batch_history_invalid');
+        trees.set(key,row);continue;
+      }
+      if(['batch_merge_check_started','batch_merge_check_spawned','batch_merge_verified'].includes(row.phase)){
+        const intent=merging.get(key),tree=trees.get(key),sealed=sealing.get(key);
+        need(newMember&&intent&&tree&&!verified.has(key)&&row.intent_digest===digest(intent)
+          &&row.tree_digest===digest(tree)&&row.check_digest===sealed.check_digest&&gitOid(row.merge_commit),'batch_history_invalid');
+        if(row.phase==='batch_merge_verified'){
+          const approved=ready.get(key);
+          need(['passed','skipped'].includes(row.post_merge_check)&&row.package_digest===approved.package_digest
+            &&digest(row.identity)===digest(approved.identity),'batch_history_invalid');
+          verified.set(key,row);
+        }else{
+          const processRows=checks.get(key)??[];
+          const last=processRows.at(-1);
+          if(row.phase==='batch_merge_check_spawned')
+            need(last?.phase==='batch_merge_check_started'&&row.started_digest===digest(last)
+              &&row.merge_commit===last.merge_commit&&validWorkerPid(row.pid),'batch_history_invalid');
+          processRows.push(row);checks.set(key,processRows);
+        }
+        continue;
+      }
+      need(row.phase==='batch_handoff'&&!done.has(key),'batch_history_invalid');hex(row.checkpoint);hex(row.package_digest);
+      if(originalMembership.has(key)&&!blocked.has(key))need(ready.has(key)&&merging.has(key),'batch_history_invalid');
+      if(newMember){
+        const proof=verified.get(key);
+        need(proof&&row.verified_digest===digest(proof)&&row.merge_commit===proof.merge_commit&&row.package_digest===proof.package_digest
+          &&row.post_merge_check===proof.post_merge_check&&digest(row.identity)===digest(proof.identity),'batch_history_invalid');
+      }
       done.add(row.from_key);
       need(row.to_key===[...plans.keys()].find(key=>!done.has(key)),'batch_history_invalid');
     }
@@ -307,7 +380,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         runId:`task-${digest({batchId:config.batchId,task:key,generation:2}).slice(0,48)}`}}));
       membership.delete(key);executions.delete(key);
     }
-    return {rows,current:[...plans.keys()].find(key=>!done.has(key)),stopped,code,done,ready,merging,blocked};
+    return {rows,current:[...plans.keys()].find(key=>!done.has(key)),stopped,code,done,ready,merging,blocked,sealing,trees,checks,verified};
   }
   // The batch prefix goes into the branch as well, not only into the worktree path.
   // A blocked member keeps its branch on purpose (its WIP is evidence), and without a
@@ -434,7 +507,13 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         if(['reported','advanced'].includes(status.outcome)&&(status.code===null&&status.state==='awaiting_review'
           ||reviewRetryable(status)))await call('decision');
         if(status.outcome==='advanced'&&status.code===null&&status.state==='changes_requested'&&status.identity.attempt===round+1)continue;
-        if(['reported','advanced'].includes(status.outcome)
+        if(mergeBeforeComplete(key)&&status.state==='approved'&&status.code===null){
+          const {worktree}=location(key);
+          record('batch_member_ready',{from_key:key,checkpoint:run.checkpoint(),package_digest:status.packageDigest,
+            identity:status.identity,member_state:'approved',member_base:batchGit(worktree,['rev-parse','HEAD']),...location(key)});
+          return null;
+        }
+        if(!mergeBeforeComplete(key)&&['reported','advanced'].includes(status.outcome)
           &&(status.code===null&&status.state==='approved'||completionRetryable(status))){
           const completion=completeTail.then(()=>call('complete'));
           completeTail=completion.then(()=>{},()=>{});await completion;
@@ -536,6 +615,220 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     batchGit(config.codeProject,['worktree','remove',worktree]);batchGit(config.codeProject,['branch','-d',branch]);
     return null;
   }
+  const targetRef=()=>batchGit(config.codeProject,['rev-parse','--symbolic-full-name','HEAD']);
+  function verifySealedMember(state,key){
+    const {worktree,branch}=location(key),sealed=state.sealing.get(key),intent=state.merging.get(key);
+    need(batchGit(worktree,['branch','--show-current'])===branch
+      &&batchGit(worktree,['rev-parse','HEAD'])===intent.member_commit
+      &&batchGit(worktree,['rev-parse','HEAD^{tree}'])===sealed.member_tree
+      &&batchGit(worktree,['show','-s','--format=%P','HEAD'])===intent.member_base
+      &&batchGit(worktree,['status','--porcelain'])==='','batch_member_delivery_changed');
+    verifyCheckoutDelivery(batchGit,worktree,intent.member_base,intent.member_commit,gitOptions(),'batch_member_delivery_changed');
+  }
+  function verifyIntegration(state,key,commit){
+    const repo=config.codeProject,intent=state.merging.get(key),tree=state.trees.get(key);
+    need(state.sealing.get(key).check_digest===checkDigest,'batch_merge_check_config_changed');
+    verifySealedMember(state,key);
+    need(targetRef()===intent.target_ref&&batchGit(repo,['rev-parse','HEAD'])===commit&&mergeHead(batchGit,repo)===null
+      &&batchGit(repo,['show','-s','--format=%P','HEAD'])===`${intent.expected_old} ${intent.member_commit}`
+      &&batchGit(repo,['rev-parse','HEAD^{tree}'])===tree.merge_tree,'batch_merge_history_changed');
+    need(batchGit(repo,['status','--porcelain'])==='','batch_main_dirty');
+    need(readBatchAttributes(batchGit,repo)===intent.attributes_before,'batch_attributes_changed');
+    verifyCheckoutDelivery(batchGit,repo,intent.member_base,intent.member_commit,gitOptions(),
+      'batch_merge_delivery_changed',commit);
+    const proof=state.verified.get(key);
+    if(proof)need(proof.post_merge_check===(postMergeCommands.length?'passed':'skipped'),'batch_history_invalid');
+  }
+  function cleanupIntegrated(key,memberCommit){
+    const {worktree,branch}=location(key);
+    if(branchExists(branch))need(batchGit(config.codeProject,['rev-parse',`refs/heads/${branch}`])===memberCommit,'batch_member_delivery_changed');
+    if(fs.existsSync(worktree)){
+      need(batchGit(worktree,['branch','--show-current'])===branch
+        &&batchGit(worktree,['rev-parse','HEAD'])===memberCommit,'batch_worktree_mismatch');
+      batchGit(config.codeProject,['worktree','remove',worktree]);
+    }
+    if(branchExists(branch))batchGit(config.codeProject,['branch','-d',branch]);
+  }
+  function integrationStop(row){
+    const key=row.from_key,conflict=row.phase==='batch_merge_conflict';
+    const state=progress(),pending=originalMembership.get(key).filter(member=>!state.done.has(member)).join('、');
+    const summary=conflict?`任务 ${key} 合并冲突，已撤销合并，未合入。`
+      :`任务 ${key} 已合入，检查失败（${row.check_id}）。主目录保留合并提交 ${row.merge_commit}。`;
+    const next=conflict
+      ?`在主目录按项目流程人工处理 ${location(key).branch} 的合并冲突，并验证解决结果。`
+      :'在主目录核对失败的合并后检查，修复原因并重新验证。';
+    return {outcome:'blocked',state:'blocked',code:row.code,batchId:config.batchId,currentTask:key,
+      ...(conflict?{files:row.files}:{mergeCommit:row.merge_commit,postMergeCheck:'failed'}),
+      reason:`${summary} 未勾选任务：${pending}。`,
+      guidance:stopGuidance(summary,`${next} 保留原批次证据。用新的批次 ID 重新规划未完成任务，把人工解决或修复后的交付纳入独立审查与检查。`,
+        [`未勾选任务：${pending}`,'原批次在此停止，advance 只重显结果。由后续运行的原生 N5 根据新证据勾选。'])};
+  }
+  function interruptedIntegratedCompletion(state,key){
+    if(!state.verified?.has(key)||state.done.has(key))return false;
+    const history=memberRunHistory(config.specsDir,plans.get(key).identity.runId);
+    return history?.pending?.kind==='complete'&&history.pendingInterruptible===true;
+  }
+  async function integrateMember(row,request){
+    const key=row.from_key,repo=config.codeProject,{worktree,branch}=location(key);
+    need(row.worktree===worktree&&row.branch===branch,'batch_worktree_mismatch');
+    const run=await open(key);
+    if(run.blocked){run.close();return {outcome:'blocked',code:run.blocked.reason,batchId:config.batchId,currentTask:key};}
+    members.set(key,run);
+    const call=(operation,extra={})=>run.host.handle({version:1,operation,requestId:request.requestId,identity:row.identity,
+      ...(operation==='status'?{}:{packageDigest:row.package_digest}),...extra});
+    try{
+      need(!cancelled,'cancelled');
+      let state=progress(),sealed=state.sealing.get(key),intent=state.merging.get(key),tree=state.trees.get(key);
+      if(intent)verifySealedMember(state,key);
+      if(!state.verified.has(key)){
+        const status=await call('status');
+        if(status.state!=='approved'||status.code!==null)return {...status,batchId:config.batchId,currentTask:key};
+        need(status.packageDigest===row.package_digest,'batch_checkpoint_mismatch');
+      }
+      if(!intent){
+        if(!sealed){
+          need(batchGit(worktree,['rev-parse','HEAD'])===row.member_base,'batch_member_delivery_changed');
+          const result=await run.preflightBatchCompletion(row.identity,row.package_digest);
+          if(cancelled)return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};
+          if(result.outcome!=='passed')return {...result,state:'approved',batchId:config.batchId,currentTask:key};
+          need(mergeHead(batchGit,repo)===null&&batchGit(repo,['status','--porcelain'])==='','batch_main_dirty');
+          const expected_old=batchGit(repo,['rev-parse','HEAD']),target_ref=targetRef();
+          batchGit(worktree,['add','-A']);
+          const member_tree=batchGit(worktree,['write-tree']);
+          verifyStagedDelivery(batchGit,worktree,row.member_base,member_tree,result.changes,gitOptions());
+          record('batch_member_sealing',{from_key:key,approval_digest:digest(row),member_tree,expected_old,target_ref,check_digest:checkDigest});
+          sealed=progress().sealing.get(key);
+        }
+        need(sealed.check_digest===checkDigest,'batch_merge_check_config_changed');
+        need(targetRef()===sealed.target_ref&&batchGit(repo,['rev-parse','HEAD'])===sealed.expected_old,'batch_merge_history_changed');
+        let member_commit=batchGit(worktree,['rev-parse','HEAD']);
+        need(batchGit(worktree,['write-tree'])===sealed.member_tree
+          &&batchGit(worktree,['diff','--name-only'])==='','batch_member_delivery_changed');
+        if(member_commit===row.member_base){
+          batchGit(worktree,['commit',...taskCommitArgs(plans.get(key).identity.taskId,taskDescription(config,plans.get(key)))]);
+          member_commit=batchGit(worktree,['rev-parse','HEAD']);
+        }
+        need(batchGit(worktree,['show','-s','--format=%P','HEAD'])===row.member_base
+          &&batchGit(worktree,['rev-parse','HEAD^{tree}'])===sealed.member_tree
+          &&batchGit(worktree,['status','--porcelain'])==='','batch_member_delivery_changed');
+        record('batch_merge_started',{from_key:key,sealing_digest:digest(sealed),expected_old:sealed.expected_old,
+          target_ref:sealed.target_ref,member_base:row.member_base,member_commit,attributes_before:readBatchAttributes(batchGit,repo)});
+        state=progress();intent=state.merging.get(key);
+      }
+      need(sealed.check_digest===checkDigest,'batch_merge_check_config_changed');
+      verifySealedMember(state,key);
+      const intent_digest=digest(intent);
+      need(targetRef()===intent.target_ref,'batch_merge_history_changed');
+      const head=batchGit(repo,['rev-parse','HEAD']),merging=mergeHead(batchGit,repo);
+      if(head===intent.expected_old){
+        need(merging===null||merging===intent.member_commit,'batch_merge_history_changed');
+        if(!tree){
+          if(merging===null){
+            need(batchGit(repo,['status','--porcelain'])==='','batch_main_dirty');
+            batchUnionAttributes(batchGit,repo,intent.attributes_before,{install:true});
+            let result;
+            try{result=spawnSync('git',['-C',repo,'merge','--no-ff','--no-edit','--no-commit',intent.member_commit],gitOptions());}
+            finally{batchUnionAttributes(batchGit,repo,intent.attributes_before);}
+            if(result.error||result.status!==0){
+              const files=batchGit(repo,['diff','--name-only','--diff-filter=U']).split('\n').filter(Boolean);
+              need(files.length&&mergeHead(batchGit,repo)===intent.member_commit,'batch_git_failed');
+              batchGit(repo,['merge','--abort'],'batch_merge_abort_failed');
+              need(batchGit(repo,['rev-parse','HEAD'])===intent.expected_old&&mergeHead(batchGit,repo)===null
+                &&batchGit(repo,['status','--porcelain'])==='','batch_merge_history_changed');
+              record('batch_merge_conflict',{from_key:key,code:'merge_conflict',files,expected_old:intent.expected_old,intent_digest});
+              return integrationStop(progress().rows.at(-1));
+            }
+          }else{
+            need(batchGit(repo,['rev-parse','ORIG_HEAD'])===intent.expected_old,'batch_merge_history_changed');
+            batchUnionAttributes(batchGit,repo,intent.attributes_before);
+          }
+          const merge_tree=batchGit(repo,['write-tree'],'batch_merge_index_unverified');
+          // Without a frozen tree only exact member bytes can prove a pending
+          // merge. A resumed, differing union result needs its original tree row.
+          verifyIntegratedTree(batchGit,repo,intent,merge_tree,{allowUnion:merging===null});
+          record('batch_merge_tree',{from_key:key,intent_digest,merge_tree});
+          state=progress();tree=state.trees.get(key);
+        }
+        batchUnionAttributes(batchGit,repo,intent.attributes_before);
+        need(mergeHead(batchGit,repo)===intent.member_commit,'batch_merge_index_unverified');
+        need(batchGit(repo,['write-tree'])===tree.merge_tree&&batchGit(repo,['diff','--name-only'])==='','batch_merge_delivery_changed');
+        batchGit(repo,['commit','--no-edit'],'batch_merge_commit_failed');
+      }else{
+        need(tree&&merging===null&&batchGit(repo,['show','-s','--format=%P','HEAD'])===`${intent.expected_old} ${intent.member_commit}`
+          &&batchGit(repo,['rev-parse','HEAD^{tree}'])===tree.merge_tree,'batch_merge_history_changed');
+        batchUnionAttributes(batchGit,repo,intent.attributes_before);
+      }
+      const merge_commit=batchGit(repo,['rev-parse','HEAD']);
+      state=progress();
+      verifyIntegration(state,key,merge_commit);
+      const binding={from_key:key,intent_digest,tree_digest:digest(tree),merge_commit,check_digest:checkDigest};
+      if(!state.verified.has(key)){
+        let post_merge_check='skipped',failedCheck=null;
+        if(postMergeCommands.length){
+          const previous=state.checks.get(key)??[];
+          need(previous.at(-1)?.phase!=='batch_merge_check_started'
+            &&previous.every(item=>item.phase!=='batch_merge_check_spawned'||inspectWorkerGroup({pid:item.pid,startTime:null})==='gone'),
+            'batch_merge_check_stop_unverified');
+          const controller=new AbortController();integrationCheckController=controller;
+          let trackingError=null;
+          const audit=(phase,fields)=>{try{record(phase,{...binding,...fields});}
+            catch(error){trackingError=error;controller.abort();}};
+          try{
+            const check=createHostCheck({cwd:repo,commands:postMergeCommands,timeoutMs:checkTimeoutMs,
+              onProgress:event=>{if(event.phase==='start')audit('batch_merge_check_started',{check_id:event.id});},
+              onSpawn:event=>{
+                try{
+                  const started=progress().checks.get(key)?.at(-1);
+                  need(started?.phase==='batch_merge_check_started'&&started.check_id===event.id,'batch_history_invalid');
+                  audit('batch_merge_check_spawned',{started_digest:digest(started),pid:event.pid});
+                }catch(error){trackingError=error;controller.abort();}
+              }});
+            const results=await check({identity:row.identity},{signal:controller.signal});
+            failedCheck=results.find(item=>item.outcome!=='passed')??null;
+            post_merge_check=failedCheck?'failed':'passed';
+          }catch(error){if(!cancelled)throw trackingError??error;}
+          finally{integrationCheckController=null;}
+          if(cancelled)return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};
+          if(trackingError)throw trackingError;
+          if(post_merge_check==='failed'){
+            record('batch_merge_blocked',{...binding,code:'post_merge_check_failed',post_merge_check,
+              check_id:failedCheck.id,check_outcome:failedCheck.outcome,check_exit_code:failedCheck.exitCode});
+            return integrationStop(progress().rows.at(-1));
+          }
+        }
+        verifyIntegration(state,key,merge_commit);
+        record('batch_merge_verified',{...binding,identity:row.identity,package_digest:row.package_digest,post_merge_check});
+        state=progress();
+      }
+      const proof=state.verified.get(key);
+      need(proof.merge_commit===merge_commit,'batch_merge_history_changed');
+      completingKey=key;
+      let status=await call('status');
+      if(status.state!=='fixture_completed'&&(status.state==='approved'&&status.code===null||completionRetryable(status)))
+        status=await call('complete');
+      if(cancelled)return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};
+      if(status.state!=='fixture_completed'||status.code!==null){
+        if(status.pendingAction==='abandon_effect'&&interruptedIntegratedCompletion(state,key))
+          return parallelRecoveryRequired(key,status);
+        return {...status,batchId:config.batchId,currentTask:key};
+      }
+      verifyIntegration(progress(),key,merge_commit);
+      status=await call('qa');
+      if(status.code==='qa_skipped')status=await call('context_refresh',{testRunId:null});
+      if(cancelled)return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};
+      if(status.outcome!=='refreshed'||status.pendingAction!=='start_next_task')return {...status,batchId:config.batchId,currentTask:key};
+      requireClosed(row.identity.runId);
+      const done=progress().done;done.add(key);
+      const next=[...plans.keys()].find(item=>!done.has(item));need(next,'parallel_final_task_excluded');
+      record('batch_handoff',{from_key:key,to_key:next,checkpoint:run.checkpoint(),package_digest:row.package_digest,
+        identity:row.identity,merge_commit,post_merge_check:proof.post_merge_check,verified_digest:digest(proof)});
+      cleanupIntegrated(key,intent.member_commit);
+      return null;
+    }catch(error){
+      if(cancelled)return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};
+      throw error;
+    }finally{completingKey=null;members.delete(key);run.close();}
+  }
   async function parallelGroup(group,request){
     const initial=progress();
     if(request.operation==='status')return {outcome:'reported',state:'parallel',batchId:config.batchId,
@@ -593,7 +886,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       if(progress().done.has(key))continue;
       const row=progress().ready.get(key);
       if(!row){if(skipped.has(key))continue;break;}
-      const result=await mergeMember(row);if(result)return result;
+      const result=await (mergeBeforeComplete(key)?integrateMember(row,request):mergeMember(row));if(result)return result;
     }
     let waiting=null,rejected=null,recoverable=null,unresolved=null;const rescheduled=[];
     for(const decision of decisions){
@@ -830,13 +1123,16 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const {option,flag}=BATCH_MEMBER_ACTIONS[request.operation],taskKey=request.taskKey;
     const refuse=(code,reason)=>Object.freeze({outcome:'rejected',code,batchId:config.batchId,taskKey,operation:request.operation,reason});
     if(!plans.has(taskKey))return refuse('batch_member_action_unavailable',`taskKey ${taskKey} 不是本批次的任务`);
+    const retryComplete=request.operation==='abandon_effect'&&interruptedIntegratedCompletion(state,taskKey);
     const stopped=membership.has(state.current)
-      ?membership.get(state.current).filter(key=>membership.has(key)&&!state.ready?.has(key)&&!state.done?.has(key)):[state.current];
+      ?membership.get(state.current).filter(key=>membership.has(key)&&!state.done?.has(key)
+        &&(!state.ready?.has(key)||key===taskKey&&retryComplete)):[state.current];
     if(!stopped.includes(taskKey))return refuse('batch_member_action_not_current',
       `批次当前停在 ${stopped.join('、')}；恢复操作只转给当前停住的成员，不跨成员`);
     if(!controlPolicy&&!actionGrants.get(request.operation).has(taskKey))return refuse('batch_member_action_authorization_required',
       `${request.operation} 需要批次宿主启动参数 ${flag} ${taskKey}；关闭批次宿主，带上该参数用同一批次配置重新启动后再发送`);
     if(membership.has(taskKey))bindWorktree(taskKey);
+    if(retryComplete)verifyIntegration(state,taskKey,state.verified.get(taskKey).merge_commit);
     const definition=plans.get(taskKey);
     if(!fs.existsSync(path.join(config.specsDir,'.reviews','.execution',definition.identity.runId,'state.json')))
       return refuse('batch_member_action_unavailable',`${taskKey} 还没有运行存档，没有可恢复的步骤`);
@@ -859,7 +1155,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     if(controlPolicy)need(request.version===2,'fingerprint_mismatch');
     need(['advance','status','cancel','reconcile_review','retry_review',...Object.keys(BATCH_MEMBER_ACTIONS)].includes(request.operation));
     if(request.operation==='cancel'&&busy){
-      cancelled=true;
+      cancelled=true;integrationCheckController?.abort();
       if(members.size){record('batch_cancel',{from_key:liveKey});
         await Promise.all([...members].map(([key,run])=>run.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(key).identity})));
         return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};}
@@ -880,7 +1176,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         reason:'状态已变，未自动重试：另一个驾驶员正在推进本批次；本次没有派发任何操作'});throw error;}
       // Re-settle the release under the lock: another executor may have written the
       // first row or member since this host was built (a long-lived host or a race).
-      need(digest(batchCreatedBy(config,plans,log))===digest(createdBy),'batch_history_changed');
+      need(digest(batchCreatedBy(config,plans,log))===digest(createdBy)&&protocolForBatch()===completionProtocol,'batch_history_changed');
       const result=await (async()=>{
       const initial=progress();liveKey=initial.current;
       // A driver's timed rate-limit retry: checked against the frozen batch and member
@@ -915,6 +1211,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         // A stop logged before its members were sealed (a crash, or an older version):
         // advance seals them; status stays read-only and reports the stop as logged.
         if(initial.code==='batch_solo_qa_failed')return soloQaFailedStop(initial.rows.findLast(row=>row.phase==='batch_member_qa_failed'));
+        if(conflict&&mergeBeforeComplete(conflict.from_key))return integrationStop(conflict);
+        if(initial.code==='post_merge_check_failed'){
+          const failed=initial.rows.findLast(row=>row.phase==='batch_merge_blocked');
+          if(mergeBeforeComplete(failed.from_key))return integrationStop(failed);
+        }
         const unsealed=!conflict?[]:request.operation==='advance'?await sealForGuidance():unsealedReadOnly();
         return {outcome:'blocked',code:initial.code??'cancelled',batchId:config.batchId,
           ...(conflict?{files:conflict.files,...(unsealed.length?{unsealed}:{}),guidance:mergeConflictGuidance(conflict.from_key,conflict.files,unsealed)}:{})};
@@ -929,7 +1230,12 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       // Validate durable checkpoints, not old live snapshots: later approved
       // tasks may legitimately change the same code paths.
       for(const row of initial.rows.filter(row=>row.phase==='batch_handoff')){
-        if(membership.has(row.from_key)){verifyMerged(row);continue;}
+        if(membership.has(row.from_key)){
+          verifyMerged(row);
+          if(request.operation==='advance'&&mergeBeforeComplete(row.from_key))
+            cleanupIntegrated(row.from_key,initial.merging.get(row.from_key).member_commit);
+          continue;
+        }
         const previous=await open(row.from_key);
         try{
           need(!previous.blocked&&previous.checkpoint()===row.checkpoint,'batch_checkpoint_mismatch');
@@ -1000,7 +1306,7 @@ export function manualCleanupCommands({repo,worktree,branch}){
 function gitOptions(){return {encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};}
 function git(cwd,args,code='batch_git_failed'){
   const result=spawnSync('git',['-C',cwd,...args],gitOptions());
-  need(!result.error&&result.status===0&&result.signal===null,code);return result.stdout.trim();
+  need(!result.error&&result.status===0&&result.signal===null,code);return args.includes('-z')?result.stdout:result.stdout.trim();
 }
 function commitChanges(cwd,messageArgs){
   if(!git(cwd,['status','--porcelain']).split('\n').filter(line=>!['?? .cm-external-models-v1.json','?? .cm-model-config.lock'].includes(line)).join('\n'))return null;
@@ -1157,6 +1463,19 @@ function checkSoloQaCheckpoints(config,plans,groups,workflows){
     counter.place(groupOf.has(key)?'solo':'main',scope,{workflow,hostDecides:workflowDecidesQa(workflow)||Boolean(config.controlPolicy)});
   }
 }
+function batchCompletionProtocol(config,log,plans,groups){
+  let start=null;
+  if(fs.existsSync(log))scanRows(log,row=>{if(start===null&&row?.workflow==='cm-ai'&&row.event==='decision'
+    &&row.phase==='batch_start'&&row.run_id===config.batchId)start=row;});
+  if(start){
+    if(!Object.hasOwn(start,'completion_protocol'))return null;
+    need(start.completion_protocol===MERGE_BEFORE_COMPLETE&&groups.some(group=>group.length>1),'batch_history_invalid');
+    return start.completion_protocol;
+  }
+  if(!groups.some(group=>group.length>1)||[...plans.values()].some(plan=>fs.existsSync(path.join(
+    config.specsDir,'.reviews','.execution',plan.identity.runId,'state.json'))))return null;
+  return MERGE_BEFORE_COMPLETE;
+}
 export function batchCreatedBy(config,plans,log){
   let start=null;
   if(fs.existsSync(log))scanRows(log,row=>{if(start===null&&row?.workflow==='cm-ai'&&row.event==='decision'
@@ -1190,7 +1509,8 @@ function acquireBatchLock(config){
     const stat=fs.fstatSync(fd);
     try{fs.writeFileSync(fd,JSON.stringify({batchId:config.batchId,pid:process.pid,at:new Date().toISOString()}));fs.fsyncSync(fd);}
     finally{fs.closeSync(fd);}
-    return ()=>{const current=fs.lstatSync(target);need(current.ino===stat.ino&&current.dev===stat.dev,'batch_lock_changed');fs.unlinkSync(target);};
+    const assertOwned=()=>{const current=fs.lstatSync(target);need(current.ino===stat.ino&&current.dev===stat.dev,'batch_lock_changed');};
+    return Object.assign(()=>{assertOwned();fs.unlinkSync(target);},{assertOwned});
   }
   need(false,'batch_locked');
 }
