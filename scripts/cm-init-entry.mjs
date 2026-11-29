@@ -7,6 +7,8 @@ import {inspectCmInitProjectAnalysis} from '../runtime/js/cm-init/project-analys
 import {inspectCmInitDraft} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {generateCmInitDraft} from '../runtime/js/cm-init/draft-generation.mjs';
 import {inspectCmInitRecovery} from '../runtime/js/cm-init/review-evidence.mjs';
+import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 
 const IGNORED_ROOT_ENTRIES=new Set(['.git','.DS_Store']);
 
@@ -62,7 +64,8 @@ function workflowRoot(skillDir) {
     ownedFile(root,'VERSION','skill_path_invalid');layout='plugin';
   }else if(fs.existsSync(path.join(root,'templates','cm-VERSION'))){
     ownedFile(root,'templates/cm-VERSION','skill_path_invalid');layout='claude-compat';
-  }else reject('skill_path_invalid');
+  // No release marker at all: a broken install, reported with its reinstall hint.
+  }else{executorRelease(root);reject('skill_path_invalid');}
   if(realDirectory(path.join(root,'templates'),'skill_path_invalid')!==path.join(root,'templates'))
     reject('skill_path_invalid');
   ownedFile(root,'skills/cm-init/SKILL.md','skill_path_invalid');
@@ -164,7 +167,7 @@ if(isMainModule(process.argv[1])){
     else { process.stderr.write(output);process.exitCode=2; }
   } catch(error) {
     process.stderr.write(`${JSON.stringify({schemaVersion:1,workflow:'cm-init',status:'error',
-      reason:error?.code??'admission_failed',executionAuthorized:false,writeAuthorized:false})}\n`);
+      reason:error?.code??'admission_failed',...(diagnosticReason(error)?{detail:diagnosticReason(error)}:{}),executionAuthorized:false,writeAuthorized:false})}\n`);
     process.exitCode=2;
   }
 }

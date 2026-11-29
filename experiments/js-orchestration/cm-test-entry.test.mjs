@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {inspectCmTestAdmission} from '../../scripts/cm-test-entry.mjs';
+import {copyExecutorVersionRuntime} from './entry-fixture-runtime.mjs';
 
 const sourceEntry=fileURLToPath(new URL('../../scripts/cm-test-entry.mjs',import.meta.url));
 
@@ -32,6 +33,7 @@ function fixture({compat=false}={}) {
   fs.mkdirSync(path.join(root,'runtime','js','cm-ai'));
   for(const name of ['effect-contract.mjs','contracts.mjs'])
     fs.copyFileSync(path.join(runtime,'cm-ai',name),path.join(root,'runtime','js','cm-ai',name));
+  copyExecutorVersionRuntime(root);
   return {root,skillDir,project,entry};
 }
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {inspectCmRefactorAdmission} from '../../scripts/cm-refactor-entry.mjs';
+import {copyExecutorVersionRuntime} from './entry-fixture-runtime.mjs';
 
 const sourceEntry=fileURLToPath(new URL('../../scripts/cm-refactor-entry.mjs',import.meta.url));
 
@@ -25,7 +26,7 @@ function fixture(t,{compat=false}={}) {
   write(path.join(root,'templates','refactor','cm-refactor-denies.json'),'{}\n');
   for(const file of ['project-context.md','orchestration.md','workflow-routing.md','review.md',
     'logging.md','project-learning.md'])write(path.join(root,'runtime',file));
-  fs.mkdirSync(path.dirname(entry),{recursive:true});fs.copyFileSync(sourceEntry,entry);
+  fs.mkdirSync(path.dirname(entry),{recursive:true});fs.copyFileSync(sourceEntry,entry);copyExecutorVersionRuntime(root);
   write(path.join(project,'package.json'),'{}\n');
   return {root,skillDir,project,specs,entry};
 }

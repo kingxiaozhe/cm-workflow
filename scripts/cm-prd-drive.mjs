@@ -36,7 +36,8 @@ import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatur
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
 import {inspectPrdChangeSnapshot,inspectPrdChangeProposal} from '../runtime/js/cm-prd/change.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
-import {prdSessionVersions} from '../runtime/js/cm-prd/session.mjs';
+import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
+import {EXECUTOR_REASON_CODES,executorRelease} from '../runtime/js/executor-version.mjs';
 import {prdTaskScopeOptions} from '../runtime/js/cm-prd/task-scope-record.mjs';
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {inspectPrdDispositionPlan} from '../runtime/js/cm-prd/disposition-plan.mjs';
@@ -46,7 +47,7 @@ import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {inspectPrdSummaryEvidence} from '../runtime/js/cm-prd/summary.mjs';
 import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost} from '../runtime/js/cm-ai/drive-core.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 import {assertPrdNarrowDispositionReady,narrowCorrectionReview} from '../runtime/js/cm-prd/review-correction.mjs';
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 
@@ -80,7 +81,7 @@ function load(){
   let admission,sources=null,config;
   try{admission=inspectCmPrdAdmission(entry);config=loadConfig({projectRoot:project});
     if(admission.mode==='new'&&admission.status==='ready')sources=inspectCmPrdSources(entry);}
-  catch(e){fail('准入或配置无效',e.code??e.message);}
+  catch(e){fail('准入或配置无效',errorLine(e));}
   if(admission.status!=='ready'&&!(plan.session&&admission.mode==='change'&&admission.reason==='feature_missing'))
     fail('准入失败',admission.reason??admission.status);
   if(!Array.isArray(plan.permissions??[])||!(plan.permissions??[]).every(p=>['--execution-optimizations','--allow-spec-write','--allow-review-write','--allow-disposition-write','--allow-review-abandon'].includes(p)))
@@ -99,6 +100,9 @@ function load(){
   if(store&&!fs.existsSync(store))stop(2,`恢复存档不存在: ${store}`);
   if(operation==='start'&&store)stop(2,'start 必须创建新 session；继续请用 advance');
   const state=store?readJson(store,'恢复存档'):null;
+  // Same read-only release check as the host, so the upgrade exit reaches the user before any write.
+  try{if(plan.session)assertPrdSessionExecutor({specs,sessionId:plan.session});else executorRelease();}
+  catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))stop(2,`${error.code}: ${error.reason}`);}
   if(state){
     const identity=state.identity;
     if(identity?.entry?.project!==project||identity.entry.specs!==specs||identity.entry.skillDir!==SKILL
@@ -125,12 +129,12 @@ function load(){
       const binding=readPrdRepairBinding(request.binding);
       const call=state?.active?.calls?.find(item=>item.callId===binding.callId)
         ??state?.responseRepairs?.find(item=>item.originalCall.callId===binding.callId)?.originalCall;
-      check(state?.version===2&&call?.kind==='prd_review'&&Object.hasOwn(call,'result')
+      check(prdSessionHasPolicy(state)&&call?.kind==='prd_review'&&Object.hasOwn(call,'result')
         &&call.requestDigest===binding.requestDigest&&digest(call.result)===binding.resultDigest
         &&call.payload.package.packageDigest===binding.packageDigest,'prd_recovery_binding');
       const {packageDigest,...reviewPackage}=call.payload.package;
       recoverPrdResponse({original:call.result,reviewPackage,packageDigest,authorContextId:call.payload.authorContextId});
-    }catch(error){fail('原响应修复预检失败',error.code??error.message);}
+    }catch(error){fail('原响应修复预检失败',errorLine(error));}
   }
   if(['review_disposition','correct_findings'].includes(operation)){
     let review;try{review=inspectPrdFindings({specs,stage:request.stage,feature:request.feature});}

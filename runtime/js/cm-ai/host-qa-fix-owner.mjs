@@ -8,6 +8,7 @@ import {createFixHost} from '../cm-fix/host.mjs';
 import {bindQaFixDefinition} from './qa-fix-definition.mjs';
 import {digest,id,json,need,shape,validIdentity,hex} from './effect-contract.mjs';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
+import {EXECUTOR_REASON_CODES} from '../executor-version.mjs';
 import {readFixControlTarget,CONTROL_FIX_RECOVERY_OPERATIONS} from './control-policy.mjs';
 
 // Q23: the child's recovery operations, each with the original cm-fix flag the
@@ -111,7 +112,11 @@ export function createQaFixOwnerHost({parent,reopenParent,hostContextId,parentHo
         // Only a new store needs a creator check. Existing configuration is
         // immutable and checked against its own stored fingerprint by cm-fix.
         if(advancing&&!existing)need([hostContextId,parentHostContextId].includes(definition.configuration.hostContextId),'qa_fix_host_mismatch');
-        child=openFixExecution({...definition,hostContextId,create:advancing&&!existing},advancing||acting?fixExecution:{});
+        // A release refusal is the child's own answer (with its upgrade or reinstall
+        // exit), not an opaque host failure; the parent still reopens below.
+        try{child=openFixExecution({...definition,hostContextId,create:advancing&&!existing},advancing||acting?fixExecution:{});}
+        catch(error){if(!EXECUTOR_REASON_CODES.has(error?.code))throw error;
+          return json({outcome:'blocked',code:error.code,reason:error.reason});}
         activeChild=child;
         const childTarget=()=>readFixControlTarget({runId:definition.identity.runId,stage:child.status().stage,
           revision:readExecutionSnapshot({specsRoot:definition.specsRoot,

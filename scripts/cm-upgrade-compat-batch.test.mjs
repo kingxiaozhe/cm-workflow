@@ -22,6 +22,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
+import {executorRelease} from '../runtime/js/executor-version.mjs';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const LEGACY_COMMIT='f73402d';
@@ -184,4 +185,38 @@ test('a batch the f73402d code really ran to mid-member resumes on the new code 
   for(const [runId,state] of Object.entries(states))
     assert.deepEqual(after[runId].fingerprints,state.fingerprints,`${runId} keeps its pre-upgrade fingerprints`);
   assert.equal(fs.readFileSync(path.join(f.codeProject,'other.mjs'),'utf8'),'export const other = 2;\n');
+});
+
+// Executor release (0.22.0): a batch started by this release folds its createdBy into
+// the plan digest, so the real 0.21.7 code reads batch_plan_mismatch and writes nothing.
+const RELEASE_0_21_7='034d460';
+const release0217Available=spawnSync('git',['-C',repo,'cat-file','-e',`${RELEASE_0_21_7}^{commit}`]).status===0;
+test('the real 0.21.7 code refuses a batch this release started before writing anything',
+  {skip:release0217Available?false:`${RELEASE_0_21_7} 不在本地历史（浅克隆），跳过真实旧代码运行`,timeout:300000},t=>{
+  const old=fs.mkdtempSync(path.join(os.tmpdir(),'cm-release-0217-'));t.after(()=>fs.rmSync(old,{recursive:true,force:true}));
+  const archive=spawnSync('sh',['-c',`git -C "$1" archive ${RELEASE_0_21_7} | tar -x -C "$2"`,'archive',repo,old],{encoding:'utf8'});
+  assert.equal(archive.status,0,archive.stderr);
+  const f=fixture(t);
+  const first=f.drive();assert.equal(first.status,0,first.stderr);
+  const start=batchRows(f)[0];
+  assert.equal(start.phase,'batch_start');assert.deepEqual(start.created_by,{version:1,release:executorRelease()});
+  assert.notEqual(start.plan_digest,legacyPlanDigest(f.bundle),'the release is part of the plan digest');
+  const before={log:fs.readFileSync(f.log),stores:memberStates(f)};
+  f.writePlan('resume');
+  // With a member store on disk 0.21.7 already stops at its read-only member check.
+  const downgraded=f.drive(old);
+  assert.notEqual(downgraded.status,0);assert.match(downgraded.stderr,/invalid_input/,downgraded.stderr);
+  assert.deepEqual({log:fs.readFileSync(f.log),stores:memberStates(f)},before,'0.21.7 wrote nothing');
+  // Only batch_start on disk (stopped before its first member): the plan digest stops it.
+  const execution=path.join(f.specsDir,'.reviews/.execution');
+  for(const name of Object.keys(memberStates(f)))fs.rmSync(path.join(execution,name),{recursive:true,force:true});
+  fs.writeFileSync(f.log,JSON.stringify(start)+'\n');
+  const onlyStart=fs.readFileSync(f.log),batchOnly=f.drive(old);
+  assert.match(batchOnly.stdout+batchOnly.stderr,/batch_plan_mismatch/,batchOnly.stdout+batchOnly.stderr);
+  assert.deepEqual(fs.readFileSync(f.log),onlyStart,'0.21.7 appended nothing');assert.deepEqual(memberStates(f),{});
+  // A row stripped of created_by is not read as a pre-0.22.0 batch either.
+  const rows=fs.readFileSync(f.log,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  fs.writeFileSync(f.log,rows.map(row=>JSON.stringify(row.phase==='batch_start'?(({created_by,...rest})=>rest)(row):row)).join('\n')+'\n');
+  const stripped=f.drive();
+  assert.match(stripped.stdout+stripped.stderr,/batch_plan_mismatch/,stripped.stdout+stripped.stderr);
 });

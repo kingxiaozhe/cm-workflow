@@ -52,7 +52,7 @@ function rewriteRunnerState(f,mutate) {
   let previousDigest=null;
   state.records=state.records.map((record,index)=>{const body={version:1,seq:index+1,id:record.id,kind:record.kind,
     payload:record.payload,previousDigest};const next={...body,digest:digest(body)};previousDigest=next.digest;return next;});
-  const body={version:state.version,identity:state.identity,fingerprints:state.fingerprints,records:state.records};
+  const body={version:state.version,identity:state.identity,fingerprints:state.fingerprints,...(Object.hasOwn(state,"createdBy")?{createdBy:state.createdBy}:{}),records:state.records};
   fs.writeFileSync(target,`${JSON.stringify({...body,revision:digest(body)})}\n`);
 }
 

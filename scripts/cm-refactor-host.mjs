@@ -6,6 +6,7 @@ import {createCmRefactorHost} from '../runtime/js/cm-refactor/host.mjs';
 import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {need} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 export async function main(argv=process.argv.slice(2)){
   let bridge;
   try{
@@ -20,7 +21,8 @@ export async function main(argv=process.argv.slice(2)){
     const raw=process.stdin.isTTY&&typeof process.stdin.setRawMode==='function';if(raw)process.stdin.setRawMode(true);
     try{await serveCmAiHost({host,input:process.stdin,output:process.stdout,toolBridge:bridge,inputLimit:2*1024*1024});}finally{if(raw)process.stdin.setRawMode(false);}
     return 0;
-  }catch(error){process.stderr.write(JSON.stringify({error:{code:error.code??'refactor_host_failed'}})+'\n');return 1;}
+  }catch(error){const reason=diagnosticReason(error);
+    process.stderr.write(JSON.stringify({error:{code:error.code??'refactor_host_failed',...(reason?{reason}:{})}})+'\n');return 1;}
   finally{bridge?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();

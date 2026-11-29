@@ -29,7 +29,8 @@ import {refactorDiscardable,REFACTOR_REASKABLE_KINDS} from '../runtime/js/cm-ref
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-context-refresh.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered} from '../runtime/js/cm-ai/drive-core.mjs';
+import {assertResumable,executorRelease} from '../runtime/js/executor-version.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 import {statesZeroBlockingFindings} from '../runtime/js/review-findings.mjs';
 
 const HOST=fileURLToPath(new URL('./cm-refactor-host.mjs',import.meta.url));
@@ -179,20 +180,25 @@ function main(){
   const root=fileURLToPath(new URL('..',import.meta.url));
   valid(config.skillDir===path.join(root,'skills/cm-refactor'),'config.skillDir 必须指向当前 checkout');
   try{createCmRefactorHost(config,{call:()=>{throw Error('preflight must not call host')}});}
-  catch(error){stop(2,`宿主配置无效: ${error.code??error.message}`);}
+  catch(error){stop(2,`宿主配置无效: ${errorLine(error)}`);}
   for(const [label,command] of [['judgeCommand',config.judgeCommand],...(config.baselineCommands??[]).map(item=>[item.id,item.command]),
     ...(config.batch?.cheapCommands??[]).map(item=>[item.id,item.command.map(arg=>arg.replaceAll('{file}',config.scope[0]))])]){
     try{createHostCheck({cwd:config.project,commands:[{id:label,command}]});}
-    catch(error){stop(2,`命令定义无效 ${label}: ${error.code??error.message}`);}
+    catch(error){stop(2,`命令定义无效 ${label}: ${errorLine(error)}`);}
   }
   for(const mutation of config.mutations){valid(config.scope.includes(mutation.path)&&nonempty(mutation.find)
     &&typeof mutation.replace==='string'&&mutation.find!==mutation.replace,`config.mutations: ${mutation.path}`);}
   const directory=path.join(config.specs??path.join(config.project,'docs'),'refactors',config.slug);
-  let records;try{records=openRefactorRecords(directory,{discardable:refactorDiscardable});}catch(error){stop(2,`恢复记录无效: ${error.code??error.message}`);}
+  let records;try{records=openRefactorRecords(directory,{discardable:refactorDiscardable});}catch(error){stop(2,`恢复记录无效: ${errorLine(error)}`);}
   if(operation==='start'&&records.context)stop(2,`start 已有运行记录，请用 resume: ${path.join(directory,'execution.jsonl')}`);
   if(['resume','finish','prepare_judge_revision'].includes(operation)&&!records.context)
     stop(2,`恢复记录不存在: ${path.join(directory,'execution.jsonl')}`);
   if(records.context&&records.context.configDigest!==digest(config))stop(2,'resume 配置绑定不匹配');
+  // Same gate the host applies before writing: status/cancel stay readable.
+  if(['start','resume','finish','prepare_judge_revision'].includes(operation)){
+    try{if(records.createdBy)assertResumable(records.createdBy);else if(!records.context)executorRelease();}
+    catch(error){stop(2,errorLine(error));}
+  }
   if(Object.hasOwn(plan,'discard')){
     if(operation!=='resume')stop(2,'PLAN.discard 只能配合 resume');
     const value=plan.discard,entry=records.effects.get(value?.key),last=records.recovery.lastAnswer,unknown=records.recovery.unknown;

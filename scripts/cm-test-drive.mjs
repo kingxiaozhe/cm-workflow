@@ -23,8 +23,9 @@ import {readSourceFiles,snapshotSource,selectReportDirectory,checkSourceEvidence
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {inspectDeclaredTestCommand} from '../runtime/js/cm-test/declared-command.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {effectDigest} from '../runtime/js/cm-refactor/records.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost} from '../runtime/js/cm-ai/drive-core.mjs';
+import {effectDigest,journalCreatedBy} from '../runtime/js/cm-refactor/records.mjs';
+import {assertResumable,executorRelease} from '../runtime/js/executor-version.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 
@@ -49,10 +50,10 @@ function main(){
   valid(config.skillDir===path.join(root,'skills/cm-test'),'config.skillDir 必须指向当前 checkout');
   let admission;
   try{admission=inspectCmTestAdmission({...config.arguments,skillDir:config.skillDir,project:config.project});}
-  catch(error){stop(2,`宿主配置准入失败: ${error.code??error.message}`);}
+  catch(error){stop(2,`宿主配置准入失败: ${errorLine(error)}`);}
   valid(admission.status==='ready','宿主配置准入');
   try{createCmTestHost(config,{call:()=>{throw Error('preflight must not call host')}});}
-  catch(error){stop(2,`宿主配置无效: ${error.code??error.message}`);}
+  catch(error){stop(2,`宿主配置无效: ${errorLine(error)}`);}
   valid(['codex','claude'].includes(config.runtime)&&Array.isArray(config.sources)&&Array.isArray(config.commands)
     &&config.commands.length<=32&&path.isAbsolute(config.logHome),'config.runtime/sources/commands/logHome');
   if(admission.operation==='impact')valid(config.commands.length===0&&config.environment===null,'impact 只读配置');
@@ -67,6 +68,9 @@ function main(){
     const session=path.resolve(base,plan.sessionDir);
     if(!safeFile(path.join(session,'execution.jsonl')))stop(2,`恢复记录不存在: ${path.join(session,'execution.jsonl')}`);
     const rows=fs.readFileSync(path.join(session,'execution.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+    // Same gate the host applies before writing: a newer journal is refused with its reason.
+    try{const createdBy=journalCreatedBy(rows);if(createdBy)assertResumable(createdBy);}
+    catch(error){stop(2,errorLine(error));}
     const context=rows.find(row=>row.type==='context')?.value;
     valid(context?.workflow==='cm-test'&&context.configDigest===digest(config),'resume 配置绑定不匹配');
     const pending=new Map(),inputs=new Map();let last=null;
@@ -84,6 +88,7 @@ function main(){
   }else if(operation==='start'&&plan.sessionDir){
     const session=path.resolve(base,plan.sessionDir);
     valid(!fs.existsSync(path.join(session,'execution.jsonl')),'start 的 sessionDir 已有记录，请用 resume');
+    try{executorRelease();}catch(error){stop(2,errorLine(error));}
   }
   const existingSession=plan.sessionDir&&safeFile(path.join(path.resolve(base,plan.sessionDir),'execution.jsonl'));
   const answerRoot=plan.answers?path.resolve(base,plan.answers):null;
@@ -91,12 +96,12 @@ function main(){
   if(['start','resume'].includes(operation)){
     if(admission.operation==='impact'){
       try{impact=collectBranchImpact(admission.project,admission.comparison,config.sources,config.mapPaths??[]);}
-      catch(error){stop(2,`impact 定义无效: ${error.code??error.message}`);}
+      catch(error){stop(2,`impact 定义无效: ${errorLine(error)}`);}
       if(impact.changes.length)asks.push('change_impact');
     }else{
       const runId='test-drive-preflight';
       let snapshot;try{snapshot=snapshotSource(admission.project,selectReportDirectory(admission,runId));
-        sources=readSourceFiles(admission.project,config.sources,snapshot);}catch(error){stop(2,`sources 定义无效: ${error.code??error.message}`);}
+        sources=readSourceFiles(admission.project,config.sources,snapshot);}catch(error){stop(2,`sources 定义无效: ${errorLine(error)}`);}
       const caseFile=admission.cases??(admission.specs&&admission.feature?path.join(admission.specs,admission.feature,'test-cases.json'):null);
       if(caseFile&&safeFile(caseFile)){
         if(path.extname(caseFile)==='.json'){
@@ -107,7 +112,7 @@ function main(){
       if(admission.operation==='generate_cases'||contract===null)asks.push('test_cases');
       for(const item of config.commands){
         try{inspectDeclaredTestCommand(item,sources);createHostCheck({cwd:admission.project,commands:[{id:item.id,command:item.command}]});}
-        catch(error){stop(2,`声明命令无效 ${item?.id??'?'}: ${error.code??error.message}`);}
+        catch(error){stop(2,`声明命令无效 ${item?.id??'?'}: ${errorLine(error)}`);}
       }
     }
   }
@@ -131,7 +136,7 @@ function main(){
         valid(value.contractDigest===digest(selected),'qa_logic.contractDigest');
         checkSourceEvidence(value.results,sources);
       }
-    }catch(error){stop(2,`答案格式错误：${kind}: ${error.code??error.message}`);}
+    }catch(error){stop(2,`答案格式错误：${kind}: ${errorLine(error)}`);}
     return value;
   };
   const answers=preflightAnswers(asks,loadAnswer);

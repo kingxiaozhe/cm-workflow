@@ -23,6 +23,7 @@ import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durab
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readControlPolicy,controlTarget,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
 import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchStarted,batchMemberWorktree,batchMemberBranch} from '../runtime/js/cm-ai/batch-location.mjs';
+import {createdByRecord,assertResumable,EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {declaredTaskScope,assertDeclaredScope,parseTaskScopes,sessionTaskProblem,sessionTaskReason,taskDependents} from '../runtime/js/task-scope.mjs';
 import {soloWorktreeBlocker,soloQaCounter,soloQaBase,workflowDecidesQa} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {strictPriorAttemptResolved,sameTaskPriorAttemptResolved} from '../runtime/js/cm-ai/external-run-guard.mjs';
@@ -159,7 +160,13 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const qa=findCmAiQaDecision(binding);
     return qa?.status==='skipped'||soloMember(key)&&qa?.status==='triggered'&&latestCmAiQaRun(binding)?.status==='passed';
   };
-  const first=plans.keys().next().value,planDigest=digest(config),log=path.join(config.specsDir,'运行日志.jsonl');
+  const first=plans.keys().next().value,log=path.join(config.specsDir,'运行日志.jsonl');
+  // The release that started this batch, settled before any lock or write: its
+  // batch_start row's, else the store of a first member an interrupted serial start
+  // left, else this executor (a new batch). It is part of the plan digest, so a
+  // release that predates it (or a row stripped of it) reads batch_plan_mismatch.
+  const createdBy=batchCreatedBy(config,plans,log);
+  const planDigest=createdBy===null?digest(config):digest({config,createdBy});
   const batchControlTarget=async(taskKey,state=progress())=>{
     const definition=plans.get(taskKey);need(definition,'batch_member_action_unavailable');
     if(membership.has(taskKey))bindWorktree(taskKey);
@@ -224,6 +231,10 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     }
     return {rows,current,stopped};
   }
+  // The first row names the executor that started the batch. A batch whose first
+  // row predates this field is resumed as before; one started by a newer
+  // executor is never advanced by this one (each member store checks the same).
+  const batchStart=()=>({from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{})});
   function record(phase,data){
     const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','decision','--phase',phase,
       '--runtime',runtime,'--project-root',config.codeProject,'--specs-dir',config.specsDir,'--run-id',config.batchId,
@@ -529,7 +540,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const initial=progress();
     if(request.operation==='status')return {outcome:'reported',state:'parallel',batchId:config.batchId,
       ready:group.filter(key=>initial.ready.has(key)),merged:group.filter(key=>initial.done.has(key))};
-    if(!initial.rows.length)record('batch_start',{from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId)});
+    if(!initial.rows.length)record('batch_start',batchStart());
     if(request.operation==='cancel'){record('batch_cancel',{from_key:liveKey});return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};}
     const prepared=prepareGroup(group);if(prepared)return prepared;
     // Resolve every member's actual worktree preflight before any start dispatch.
@@ -853,7 +864,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         await Promise.all([...members].map(([key,run])=>run.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(key).identity})));
         return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};}
       if(active){
-        if(progress().rows.length===0)record('batch_start',{from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId)});
+        if(progress().rows.length===0)record('batch_start',batchStart());
         record('batch_cancel',{from_key:liveKey});
         return active.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(liveKey).identity});
       }
@@ -867,6 +878,9 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       catch(error){if(request.operation==='retry_review'&&error?.code==='batch_locked')return Object.freeze({outcome:'rejected',
         code:'review_retry_target_changed',staleRetry:true,batchId:config.batchId,taskKey:request.taskKey,operation:'retry_review',
         reason:'状态已变，未自动重试：另一个驾驶员正在推进本批次；本次没有派发任何操作'});throw error;}
+      // Re-settle the release under the lock: another executor may have written the
+      // first row or member since this host was built (a long-lived host or a race).
+      need(digest(batchCreatedBy(config,plans,log))===digest(createdBy),'batch_history_changed');
       const result=await (async()=>{
       const initial=progress();liveKey=initial.current;
       // A driver's timed rate-limit retry: checked against the frozen batch and member
@@ -939,7 +953,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         if(active.blocked)return {outcome:'blocked',code:active.blocked.reason,batchId:config.batchId};
         // batch.lock serializes selection across processes; child locks remain run-local.
         need(progress().current===liveKey&&!progress().stopped,'batch_history_changed');
-        if(progress().rows.length===0&&request.operation!=='status')record('batch_start',{from_key:liveKey,[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId)});
+        if(progress().rows.length===0&&request.operation!=='status')record('batch_start',batchStart());
         if(cancelled||request.operation==='cancel'){
           record('batch_cancel',{from_key:liveKey});cancelled=true;
           return active.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(liveKey).identity});
@@ -1142,6 +1156,21 @@ function checkSoloQaCheckpoints(config,plans,groups,workflows){
       reason:`${key}: 单独在 worktree 里开发时 QA 可能按固定检查点触发（${rule}），批次没有 QA 修复出口；让它在主目录串行（用 cm-ai-batch-plan.mjs 带 --workflow-config 重新生成）`});
     counter.place(groupOf.has(key)?'solo':'main',scope,{workflow,hostDecides:workflowDecidesQa(workflow)||Boolean(config.controlPolicy)});
   }
+}
+export function batchCreatedBy(config,plans,log){
+  let start=null;
+  if(fs.existsSync(log))scanRows(log,row=>{if(start===null&&row?.workflow==='cm-ai'&&row.event==='decision'
+    &&row.phase==='batch_start'&&row.run_id===config.batchId)start=row;});
+  if(start)return Object.hasOwn(start,'created_by')?(assertResumable(start.created_by),start.created_by):null;
+  for(const plan of plans.values()){
+    let snapshot;
+    try{snapshot=readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:plan.identity.repositoryId,runId:plan.identity.runId}});}
+    // An unreadable member is left to its own open; only a release refusal stops here.
+    catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))throw error;continue;}
+    if(snapshot.version!==2)return null;
+    assertResumable(snapshot.createdBy);return snapshot.createdBy;
+  }
+  return createdByRecord();
 }
 function acquireBatchLock(config){
   const directory=path.join(config.specsDir,'.reviews','.execution');fs.mkdirSync(directory,{recursive:true,mode:0o700});

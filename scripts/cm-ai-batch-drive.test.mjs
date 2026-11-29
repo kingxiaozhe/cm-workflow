@@ -12,6 +12,7 @@ import {batchDevelopAttempts,batchSessionMembers,batchLiveDevelopError,liveDevel
 import {createLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {HOST_ANSWER_TIMEOUT_DEFAULT_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
+import {executorRelease} from '../runtime/js/executor-version.mjs';
 
 const DRIVER=fileURLToPath(new URL('./cm-ai-batch-drive.mjs',import.meta.url));
 const reviewer=fileURLToPath(new URL('./fixtures/codex-review-process.mjs',import.meta.url));
@@ -129,6 +130,26 @@ test('real batch host advances with authored edit and actual check, then resumes
   assert.deepEqual(fs.readFileSync(state),stateBefore);
   const again=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'advance');
   assert.equal(again.status,0,again.stderr);
+});
+// Executor release (0.22.0): a batch's first row names the release that started it;
+// a batch started by a newer release is refused before anything is written.
+test('batch_start records the starting executor release and a newer one is refused on resume',t=>{
+  const f=fixture(t);prepared(f);
+  const first=f.drive(f.plan(),'advance');assert.equal(first.status,0,first.stderr);
+  const logFile=path.join(f.specsDir,'运行日志.jsonl'),rows=fs.readFileSync(logFile,'utf8').split('\n').filter(Boolean);
+  const startAt=rows.findIndex(line=>JSON.parse(line).phase==='batch_start');
+  assert.deepEqual(JSON.parse(rows[startAt]).created_by,{version:1,release:executorRelease()});
+  rows[startAt]=JSON.stringify({...JSON.parse(rows[startAt]),created_by:{version:1,release:'99.0.0'}});
+  fs.writeFileSync(logFile,rows.join('\n')+'\n');
+  const before=fs.readFileSync(logFile),tasks=fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'));
+  const again=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'advance');
+  // Refused while the batch is being set up, before any lock, member or log write.
+  assert.equal(again.status,2,again.stdout);
+  assert.match(again.stderr,/run_created_by_newer_executor: 此运行由 CM 99\.0\.0 创建/);
+  assert.doesNotMatch(again.stderr,/批次定义、scope 或 workflow 无效/);
+  assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews','.execution','batch.lock')),false);
+  assert.deepEqual(fs.readFileSync(logFile),before,'the batch log is unchanged');
+  assert.deepEqual(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md')),tasks);
 });
 // The project log is shared by every run in the specs root. Rows of other runs,
 // including another batch, must not make a new batch look already started.

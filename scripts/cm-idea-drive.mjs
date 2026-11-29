@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inspectCmIdeaAdmission} from './cm-idea-entry.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered} from '../runtime/js/cm-ai/drive-core.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,deliberatelyUnanswered,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
+import {assertDraftSessionExecutor} from '../runtime/js/cm-idea/session.mjs';
 
 const HOST=fileURLToPath(new URL('./cm-idea-host.mjs',import.meta.url));
 const KNOWN=new Set(['start','advance','status','cancel','prepare_save','finish','resume']);
@@ -25,10 +26,12 @@ function main(){
   requireFields(plan,['project','sessionFile','mode']);
   valid(['create','resume'].includes(plan.mode),'PLAN.mode');
   const project=path.resolve(base,plan.project),skillDir=fileURLToPath(new URL('../skills/cm-idea',import.meta.url));
-  let admission;try{admission=inspectCmIdeaAdmission({skillDir});}catch(error){stop(2,`cm-idea 定义无效: ${error.code??error.message}`);}
+  let admission;try{admission=inspectCmIdeaAdmission({skillDir});}catch(error){stop(2,`cm-idea 定义无效: ${errorLine(error)}`);}
   valid(admission.workflowRoot===path.dirname(path.dirname(skillDir)),'cm-idea 定义路径');
   valid(fs.existsSync(project)&&fs.realpathSync(project)===project&&fs.statSync(project).isDirectory(),'PLAN.project');
   const sessionFile=path.resolve(base,plan.sessionFile),state=readJson(sessionFile,'恢复存档');
+  // Same executor gate as the host, before any pending or recovery guidance.
+  try{assertDraftSessionExecutor(state??null);}catch(error){stop(2,errorLine(error));}
   if(!fs.existsSync(path.dirname(sessionFile))||fs.realpathSync(path.dirname(sessionFile))!==path.dirname(sessionFile))
     stop(2,`sessionFile 父目录不存在或不是规范路径: ${path.dirname(sessionFile)}`);
   if(plan.mode==='create'&&state!==undefined)stop(2,`新会话存档已存在: ${sessionFile}`);

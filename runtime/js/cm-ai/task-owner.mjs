@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { need,shape,id,hex,json } from './effect-contract.mjs';
-import { openExecutionStore } from './execution-store.mjs';
+import { openExecutionStore,assertExecutorMayOpen } from './execution-store.mjs';
 import { isSupportedExecutionPlatform } from './execution-platform.mjs';
 
 const same=(a,b)=>a.dev===b.dev && a.ino===b.ino;
@@ -67,7 +67,10 @@ function bind(v) {
   return {p,stat,bytes};
 }
 export function openTaskExecutionStore(input) {
-  const v=validate(input),binding=bind(v),{tasksPath,feature,...options}=v;
+  const v=validate(input);
+  // Before the owner binding below is written.
+  assertExecutorMayOpen({specsRoot:v.specsRoot,identity:v.identity,create:v.create});
+  const binding=bind(v),{tasksPath,feature,...options}=v;
   const execution=path.join(v.specsRoot,'.reviews','.execution');
   try {
     directory(execution);

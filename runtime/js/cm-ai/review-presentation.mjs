@@ -2,6 +2,7 @@
 import {createHash} from 'node:crypto';
 import {json,need,shape,hex,digest,validIdentity,JOURNAL_PAYLOAD_LIMIT} from './effect-contract.mjs';
 import {readReviewPackage} from './review-package.mjs';
+import {storeStateKeys} from '../executor-version.mjs';
 export function compactReviewData(raw){
   const input=json(raw,10*1024*1024);
   need(!Object.hasOwn(input,'presentation')&&!Object.hasOwn(input,'contents')&&input.reviewPackage?.packageDigest,'review_presentation_invalid');
@@ -197,7 +198,7 @@ export function unpackFixJournalState(raw){
     physical.records.forEach(record=>json(record.payload,limit));
     return physical;
   }
-  shape(physical,['version','identity','fingerprints','records','revision','storageEncoding']);
+  shape(physical,storeStateKeys(physical,['storageEncoding']));
   const workflow=fixJournalWorkflow(physical);need(workflow===FIX_WORKFLOW,storageCode);
   const marker=physical.storageEncoding;shape(marker,['version','kind','records']);
   need(marker.version===1&&marker.kind===STORAGE_KIND&&Array.isArray(physical.records)

@@ -9,11 +9,12 @@ import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {need,shape,json,digest,id} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
-import {publishCmInitReviewEvidence,loadCmInitRecoveryDraft} from '../runtime/js/cm-init/review-evidence.mjs';
+import {publishCmInitReviewEvidence,loadCmInitRecoveryDraft,assertCmInitArchiveResumable} from '../runtime/js/cm-init/review-evidence.mjs';
 import {inspectCmInitDraft,readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {inspectCmInitProjectAnalysis} from '../runtime/js/cm-init/project-analysis.mjs';
 import {validateCmInitSelection} from '../runtime/js/cm-init/draft-generation.mjs';
 import {openDraftSession,MAX_CALL_ABANDONS} from '../runtime/js/cm-idea/session.mjs';
+import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {legacyInitBindings} from '../runtime/js/policy-binding-compat.mjs';
 
 const STEP_KINDS={ready:'init_generate',analysis_ready:'init_generate',draft_generated:'init_verify',
@@ -64,6 +65,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const request={skillDir:argv[2],project:argv[4]},admission=inspectCmInitAdmission(request);
     need(admission.status==='ready','existing_project_required');
     need(fs.realpathSync(fileURLToPath(import.meta.url))===path.join(admission.workflowRoot,'scripts/cm-init-host.mjs'),'entry_path_invalid');
+    // An archive a newer release wrote is refused before the bridge, session or any write.
+    if(resumeDigest!==null)assertCmInitArchiveResumable({project:admission.project,packageDigest:resumeDigest});
     bridge=createHostToolBridge();
     const controller=new AbortController();let stage='ready',result=null,verification=null,selection=null,confirmation=null,review=null,writeResult=null,reviewPackage=null,reviewEvidence=null,analysisResult=null;
     const revisionHistory=[],retries={};let failedStep=null;
@@ -327,7 +330,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     finally{if(rawMode)input.setRawMode(false);}
     return 0;
   }catch(cause){
-    error.write(JSON.stringify({error:{code:typeof cause?.code==='string'?cause.code:'init_host_failed'}})+'\n');return 1;
+    const code=typeof cause?.code==='string'?cause.code:'init_host_failed';
+    error.write(JSON.stringify({error:{code,...(EXECUTOR_REASON_CODES.has(code)&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;
   }finally{bridge?.close();session?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();

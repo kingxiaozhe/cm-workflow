@@ -360,3 +360,21 @@ test('Q23 recover_final_review and rerun_blocked_step through fix_action report 
   const {classifyDriveResult}=await import('../runtime/js/notify.mjs');
   assert.equal(classifyDriveResult('cm-ai',{result:missing}),'stuck');
 });
+
+// Executor release (0.22.0): a child FIX a newer release created is refused with its
+// own code and upgrade exit, never folded into host_request_failed; the parent reopens.
+test('a child FIX created by a newer release is refused with its reason and the parent reopens',async t=>{
+  const f=await fixture(t);
+  let owner=await f.open(A);await owner.handle(f.bound('fix_advance'));f.close();
+  const {revision,...data}=JSON.parse(fs.readFileSync(f.statePath,'utf8'));
+  assert.equal(data.version,2);
+  const newer={...data,createdBy:{version:1,release:'99.0.0'}};
+  fs.writeFileSync(f.statePath,JSON.stringify({...newer,revision:digest(newer)})+'\n',{mode:0o600});
+  const bytes=fs.readFileSync(f.statePath);
+  owner=await f.open(B);
+  const refused=await owner.handle(f.bound('fix_status'));
+  assert.equal(refused.outcome,'blocked');assert.equal(refused.code,'run_created_by_newer_executor');
+  assert.match(refused.reason,/此运行由 CM 99\.0\.0 创建/);
+  assert.deepEqual(fs.readFileSync(f.statePath),bytes);
+  assert.equal((await owner.handle(f.request('status'))).state,'fixture_completed');
+});
