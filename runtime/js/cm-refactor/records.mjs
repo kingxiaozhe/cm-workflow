@@ -86,19 +86,24 @@ export function journalCreatedBy(rows){
   const {hash,...body}=first;need(hash===digest(body),'refactor_journal_invalid');return readFormatRow(first);
 }
 // Opens an existing journal only as a plain single-link file within the size limit.
-// The opened handle must be the file lstat saw (same device and inode), so a swap in
-// between, or a link followed where O_NOFOLLOW is unavailable, is refused. Reading stops
-// at the checked size, so growth after the check never passes the limit; O_NONBLOCK keeps
-// a FIFO from stalling the host.
+// The opened handle must be the file lstat saw, compared by exact (bigint) device and
+// file id, and the path must still name it after the read, so a swap in between, or a
+// link followed where O_NOFOLLOW is unavailable (Windows), is refused. The read goes to
+// end of file, so a row appended after the check is still seen, and it stops with a
+// refusal past the limit. O_NONBLOCK keeps a FIFO from stalling the host.
+const JOURNAL_LIMIT=32*1024*1024;
 function readJournalText(target){
-  const link=fs.lstatSync(target);need(link.isFile()&&!link.isSymbolicLink(),'refactor_journal_invalid');
+  const link=fs.lstatSync(target,{bigint:true});need(link.isFile()&&!link.isSymbolicLink(),'refactor_journal_invalid');
+  const same=stat=>stat.dev===link.dev&&stat.ino===link.ino;
   let fd;try{fd=fs.openSync(target,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
   catch(error){if(error.code==='ELOOP')need(false,'refactor_journal_invalid');throw error;}
-  try{const stat=fs.fstatSync(fd);
-    need(stat.isFile()&&stat.dev===link.dev&&stat.ino===link.ino&&stat.nlink===1&&stat.size<=32*1024*1024,'refactor_journal_invalid');
-    const buffer=Buffer.alloc(stat.size);let done=0;
-    while(done<buffer.length){const count=fs.readSync(fd,buffer,done,buffer.length-done,done);if(count===0)break;done+=count;}
-    return buffer.subarray(0,done).toString('utf8');}finally{fs.closeSync(fd);}
+  try{const stat=fs.fstatSync(fd,{bigint:true});
+    need(stat.isFile()&&same(stat)&&stat.nlink===1n&&stat.size<=BigInt(JOURNAL_LIMIT),'refactor_journal_invalid');
+    const chunks=[],chunk=Buffer.alloc(64*1024);let total=0;
+    for(let count;(count=fs.readSync(fd,chunk,0,chunk.length,total))>0;){
+      total+=count;need(total<=JOURNAL_LIMIT,'refactor_journal_invalid');chunks.push(Buffer.from(chunk.subarray(0,count)));}
+    const after=fs.lstatSync(target,{bigint:true});need(after.isFile()&&!after.isSymbolicLink()&&same(after),'refactor_journal_invalid');
+    return Buffer.concat(chunks).toString('utf8');}finally{fs.closeSync(fd);}
 }
 // A journal another process created after construction: refuse with the upgrade reason when its creator is newer.
 function assertForeignJournal(source){

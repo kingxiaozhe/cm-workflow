@@ -151,23 +151,28 @@ test('a journal path that is not a plain file is refused without reading it',{sk
   }
 });
 
-test('a journal is read only as the file that was checked, and only up to its checked size',t=>{
-  // Growth after the size check: the bytes appended later are not read (an unterminated
-  // tail would otherwise make the journal look incomplete).
+test('a journal is read only as the file that was checked, and to its end',t=>{
+  // A row appended after the size check (by a writer ignoring the lock) is still seen by
+  // the recheck after the lock: a reopen is asked for and the lock is given back.
   const grown=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,grown);
-  const target=path.join(grown,'execution.jsonl'),fstat=fs.fstatSync;let appended=false;
+  const target=path.join(grown,'execution.jsonl'),records=openRefactorRecords(grown),fstat=fs.fstatSync;let appended=false;
   fs.fstatSync=(...args)=>{const stat=fstat.apply(fs,args);
-    if(!appended){appended=true;fs.fstatSync=fstat;fs.appendFileSync(target,'x'.repeat(64));}return stat;};
-  try{assert.equal(openRefactorRecords(grown).context.workflow,'fixture');}finally{fs.fstatSync=fstat;}
+    if(!appended){appended=true;fs.fstatSync=fstat;const last=lines(grown).at(-1).hash,body={type:'progress',value:{stage:'late'},previous:last};
+      fs.appendFileSync(target,JSON.stringify({...body,hash:digest(body)})+'\n');}return stat;};
+  try{assert.throws(()=>records.acquire(),{code:'refactor_reopen_required'});}finally{fs.fstatSync=fstat;}
   assert.ok(appended,'the growth was staged');
-  // A different, valid journal swapped in between the check and the open is refused.
-  const swapped=path.join(temp(t,'cm-records-'),'run'),other=path.join(temp(t,'cm-records-'),'run');
-  start(openRefactorRecords,swapped);start(openRefactorRecords,other,{workflow:'other'});
-  const journal=path.join(swapped,'execution.jsonl'),open=fs.openSync;let replaced=false;
-  fs.openSync=(file,...rest)=>{if(!replaced&&file===journal){replaced=true;fs.openSync=open;
-    fs.renameSync(path.join(other,'execution.jsonl'),journal);}return open.call(fs,file,...rest);};
-  try{assert.throws(()=>openRefactorRecords(swapped),{code:'refactor_journal_invalid'});}finally{fs.openSync=open;}
-  assert.ok(replaced,'the swap was staged');
+  assert.ok(!fs.existsSync(path.join(grown,'.writer.json')),'the lock is given back');
+  // A different, valid journal swapped in before the open, or after the read, is refused.
+  for(const moment of ['before open','after read']){
+    const swapped=path.join(temp(t,'cm-records-'),'run'),other=path.join(temp(t,'cm-records-'),'run');
+    start(openRefactorRecords,swapped);start(openRefactorRecords,other,{workflow:'other'});
+    const journal=path.join(swapped,'execution.jsonl'),swap=()=>fs.renameSync(path.join(other,'execution.jsonl'),journal);
+    const open=fs.openSync,lstat=fs.lstatSync;let calls=0,replaced=false;
+    if(moment==='before open')fs.openSync=(file,...rest)=>{if(!replaced&&file===journal){replaced=true;swap();}return open.call(fs,file,...rest);};
+    else fs.lstatSync=(file,...rest)=>{if(file===journal&&++calls===2&&!replaced){replaced=true;swap();}return lstat.call(fs,file,...rest);};
+    try{assert.throws(()=>openRefactorRecords(swapped),{code:'refactor_journal_invalid'},moment);}finally{fs.openSync=open;fs.lstatSync=lstat;}
+    assert.ok(replaced,`${moment}: the swap was staged`);
+  }
 });
 
 const RELEASE_0_21_7='034d460';
