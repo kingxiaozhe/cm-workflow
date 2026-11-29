@@ -60,7 +60,9 @@ function fixture(runtime='codex'){
     ...(runtime==='claude'?{provider:runtime}:{}),prompt_transport:'stdin',
     config_fingerprint:(runtime==='claude'?claudeReviewFingerprint:configFingerprint)({cwd:codeProject,model:'fixture'})}}));
   const fake=path.join(bin,runtime);fs.copyFileSync(fileURLToPath(new URL(`./fixtures/${runtime}-review-process.mjs`,import.meta.url)),fake);fs.chmodSync(fake,0o700);
-  return {runtime,root,specsDir,codeProject,config,review,batch,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH},
+  // The fixed call sequences below assume completion check reuse; an outer off switch must not leak in.
+  const env={...process.env,PATH:bin+path.delimiter+process.env.PATH};delete env.CM_AI_COMPLETION_CHECK_REUSE;
+  return {runtime,root,specsDir,codeProject,config,review,batch,env,
     args:['serve','--config',config,'--host-context','current-batch-host','--allow-development','--review-config',review,'--allow-qa',
       ...(runtime==='claude'?['--runtime','claude']:[])]};
 }
@@ -191,7 +193,8 @@ for(const runtime of ['codex','claude'])test(`${runtime} batch CLI preserves hel
     assert.equal(first.result.identity.taskId,'T-002');assert.equal(first.result.state,'changes_requested');
     assert.equal(first.result.identity.attempt,2);assert.equal(first.result.code,'revision_answer_required');
     assert(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8').includes('[ ] T-002'));
-    assert.deepEqual(first.calls,['T-001:develop','T-001:check','T-001:check','T-001:qa_assess',
+    // A new run completes T-001 on its reviewed checks (completion check reuse): one check call.
+    assert.deepEqual(first.calls,['T-001:develop','T-001:check','T-001:qa_assess',
       'T-002:develop','T-002:documentation_sync','T-002:check']);
     const original=fs.readFileSync(f.config,'utf8'),changed=JSON.parse(original);
     changed.workflows['1.work/T-002'].documentationPaths=[];
@@ -206,7 +209,7 @@ for(const runtime of ['codex','claude'])test(`${runtime} batch CLI preserves hel
     }
     const second=await execute(f);assert.equal(second.code,0,second.stderr);
     assert.equal(second.result.state,'run_done',JSON.stringify(second.result));
-    assert.deepEqual(second.calls,['T-002:develop','T-002:documentation_sync','T-002:check','T-002:check',
+    assert.deepEqual(second.calls,['T-002:develop','T-002:documentation_sync','T-002:check',
       'T-002:qa_assess','T-002:documentation_inspect']);
     const reopened=await execute(f);assert.equal(reopened.code,0,reopened.stderr);
     assert.equal(reopened.result.state,'run_done',JSON.stringify(reopened.result));
