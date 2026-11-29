@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {inspectCmFixAdmission} from '../../scripts/cm-fix-entry.mjs';
+import {copyExecutorVersionRuntime} from './entry-fixture-runtime.mjs';
 
 const sourceEntry=fileURLToPath(new URL('../../scripts/cm-fix-entry.mjs',import.meta.url));
 
@@ -25,7 +26,7 @@ function fixture(t,{compat=false}={}) {
   write(path.join(skillDir,'references','cross-boundary-debugging.md'));
   for(const file of ['project-context.md','orchestration.md','review.md','logging.md','project-learning.md'])
     write(path.join(root,'runtime',file));
-  fs.mkdirSync(path.dirname(entry),{recursive:true});fs.copyFileSync(sourceEntry,entry);
+  fs.mkdirSync(path.dirname(entry),{recursive:true});fs.copyFileSync(sourceEntry,entry);copyExecutorVersionRuntime(root);
   write(path.join(project,'package.json'),'{}\n');
   return {root,skillDir,project,specs,entry};
 }

@@ -7,6 +7,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {inspectCmIdeaAdmission} from '../../scripts/cm-idea-entry.mjs';
 import {inspectCmPrdAdmission} from '../../scripts/cm-prd-entry.mjs';
+import {copyExecutorVersionRuntime} from './entry-fixture-runtime.mjs';
 
 const sourceIdea=fileURLToPath(new URL('../../scripts/cm-idea-entry.mjs',import.meta.url));
 const sourcePrd=fileURLToPath(new URL('../../scripts/cm-prd-entry.mjs',import.meta.url));
@@ -39,6 +40,7 @@ function fixture(t,{compat=false}={}) {
   fs.mkdirSync(path.join(root,'runtime','js','cm-ai'));
   for(const name of ['effect-contract.mjs','contracts.mjs','review-runner.mjs','review-evidence-file.mjs'])
     fs.copyFileSync(path.join(runtime,'cm-ai',name),path.join(root,'runtime','js','cm-ai',name));
+  copyExecutorVersionRuntime(root);
   write(path.join(project,'package.json'),'{}\n');
   write(path.join(specs,'docs','requirements.md'),'# Requirement\n');
   return {root,ideaSkill,prdSkill,project,specs,ideaEntry,prdEntry};
