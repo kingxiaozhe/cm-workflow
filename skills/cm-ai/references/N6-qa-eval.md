@@ -13,6 +13,7 @@ commands/logic 及 API、数据库回归；`web-frontend` 优先 commands/browse
 `BLOCKED`，不得把配置当作跳过已审批验收的许可。
 
 taskIds 全部是 `[DROPPED]` 任务的用例（blocking 与否）不适用：不执行、不派发宿主请求、不计数，记入 `dropped_task_cases` 与报告 `not_applicable`（`NOT_APPLICABLE`）。feature 未完成时，只执行 taskIds 全部已完成且未 dropped 的用例，其余记入 `deferred_cases`，延后到 feature 收尾；延后用例不计入执行数量，也不派发宿主请求。feature 中途无可执行项时产生一条显式 `BLOCKED` 行，id 为 `no-applicable-cases`，不得以零测试宣称通过。
+新运行中只因 `five_tasks_without_qa` 触发的 QA（定期 QA）在 feature 未完成时另把 browser 用例记入计划 `periodic_deferred_cases`、报告开头注明，延到 feature 收尾；logic 用例与命令照跑。去掉后无可执行项时保留原计划。start 行记同名字段；feature 已无待办而最新一轮是记有非空 `periodic_deferred_cases` 的定期 QA 时（末任务在 N6 外完成），收尾门禁报 `qa_periodic_only`（含正在收尾的本运行）。
 
 最新已 complete 的 QA 若为纯宿主/环境证据 BLOCKED、failed=0 且 qaRound<3，可按 [JS 宿主 QA 恢复](js-host-qa-recovery.md#已-complete-的宿主证据或环境阻断) 显式 `--rerun-blocked-qa --allow-qa` 恢复，以 superseded 关联下一轮全量重跑；产品 FAIL、commands 阻断与未 complete 不适用，完成后同步 N6 状态镜像。
 
@@ -27,7 +28,7 @@ taskIds 全部是 `[DROPPED]` 任务的用例（blocking 与否）不适用：�
 | `authentication` | 实际改动文件命中登记的 authentication 路径 |
 | `authorization` | 实际改动文件命中登记的 authorization 路径 |
 | `payment` | 实际改动文件命中登记的 payment 路径 |
-| `five_tasks_without_qa` | 沿用原任务与 QA 日志计算连续五项未 QA；缺少历史行只计尚未完成 feature 的已完成任务，既有 skipped 计数语义不变 |
+| `five_tasks_without_qa` | 沿用原任务与 QA 日志计算连续五项未 QA；缺少历史行只计尚未完成 feature 的已完成任务，既有 skipped 计数语义不变。新运行（journal 冻结 `qaCadence: feature-v1`）只计本 feature，其他 feature 的 QA 行不计数也不清零；本 feature 无 QA 行的任务照旧一直计数（实跑教训：其他 feature 的无记录任务让计数永远 ≥5，34 次 QA 中 28 次只因此触发） |
 | `api` | 实际改动文件命中登记的 api 路径；本 feature 恰剩一个任务且 `mergeEligible` 为 true 时豁免此项，其他必跑点仍生效 |
 
 未登记关键路径的项目，N6 不做任何风险识别，只有这两个固定点。

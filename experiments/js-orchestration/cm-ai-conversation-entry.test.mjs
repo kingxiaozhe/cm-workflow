@@ -512,6 +512,35 @@ test(`dynamic host QA decision binds the generated package: ${mode}`,()=>fixture
   }else{release?.();await new Promise(resolve=>setImmediate(resolve));assert(!fs.existsSync(log));}
 }));
 
+// feature-v1: the run's frozen cadence reaches the decision, and a QA triggered by
+// five_tasks_without_qa alone prepares the periodic plan; older runs change nothing.
+for(const [name,cadence,reason,expected] of [['new periodic','feature-v1','five_tasks_without_qa',[{periodic:true}]],
+  ['new completion','feature-v1','feature_complete,five_tasks_without_qa',[undefined]],['older run',null,'five_tasks_without_qa',[undefined]]])
+test(`QA cadence reaches the decision and the plan: ${name}`,()=>fixture(async({root,specsDir,codeProject})=>{
+  const packageDigest='a'.repeat(64),prepared=[],started=[];
+  const completed={state:'fixture_completed',code:null,identity,packageDigest};
+  const runner={status:()=>completed,executeEffect:async()=>assert.fail('no dispatch'),cancel:()=>completed,run:async()=>completed,
+    ...(cadence===null?{}:{qaCadence:()=>cadence})};
+  const {createCmAiConversationEntry}=await import('./cm-ai-conversation-entry.mjs');
+  const entry=createCmAiConversationEntry({specsDir,codeProject,feature:'1.login',identity,runner,qaLogHome:path.join(root,'logs'),
+    qaDecisionProvider:{timeoutMs:1000,decide:async request=>{
+      assert.deepEqual(request,{specsDir,codeProject,feature:'1.login',identity,packageDigest,changedFiles:{paths:[],source:'unavailable'},
+        ...(cadence===null?{}:{qaCadence:cadence})});
+      return qaDecision('triggered',packageDigest,{reason,score:null,at:'2026-09-04T19:00:00Z'});}},
+    qaExecutor:{mode:'commands',caseCount:1,timeoutMs:1000,
+      run:async()=>{
+        started.push(JSON.parse(fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').at(-1)));
+        const report=path.join(specsDir,'.reviews','qa-execution.md');fs.mkdirSync(path.dirname(report),{recursive:true});
+        fs.writeFileSync(report,'# Isolated QA evidence\n');return {result:'PASS',passed:1,failed:0,blocked:0,report};},
+      prepare:choice=>{prepared.push(choice);return {mode:'commands',caseCount:1,configuration:{plan:{deferred_cases:[],
+        ...(choice?.periodic?{periodic_deferred_cases:[{id:'TC-009'}]}:{})}}};}}});
+  assert.equal((await entry.handle(operation('advance'))).code,'qa_passed');
+  assert.deepEqual(prepared,expected);
+  // The start row records the periodic deferral the project gate reads.
+  assert.equal(started[0].phase,'start');
+  assert.deepEqual(started[0].periodic_deferred_cases,expected[0]?.periodic?[{id:'TC-009'}]:undefined);
+}));
+
 test('feature completion requires QA even when the host proposes a low-score skip',()=>fixture(async({root,specsDir,codeProject})=>{
   const packageDigest='a'.repeat(64);
   fs.writeFileSync(path.join(specsDir,'1.login','tasks.md'),'- [x] T-001: implement login\n');

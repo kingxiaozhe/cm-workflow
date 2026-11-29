@@ -7,7 +7,8 @@ import {scanRows} from './log-rows.mjs';
 
 const LABELS={qa_failed:'最新一轮 FAIL',qa_blocked:'最新一轮 BLOCKED',qa_decision_blocked:'QA 决策阻塞',
   qa_not_run:'已触发但未执行',qa_execution_unknown:'执行结果未知',qa_pending:'旧结果已作废，待下一轮',
-  qa_missing:'任务已全部完成，但没有 QA 记录',qa_skipped:'任务已全部完成，但最新 QA 决策为跳过'};
+  qa_missing:'任务已全部完成，但没有 QA 记录',qa_skipped:'任务已全部完成，但最新 QA 决策为跳过',
+  qa_periodic_only:'任务已全部完成，但最新 QA 是定期 QA，浏览器用例未执行'};
 const cache=new Map();
 
 // One pass: the latest decision per feature, and the test_run rows bound to it.
@@ -58,7 +59,16 @@ export function outstandingFeatureQa({specsDir,features,currentRunId=null,inspec
       continue;
     }
     const {decision,runs}=entry;
-    if(decision.run_id===currentRunId)continue;
+    // A periodic round deferred browser cases to a feature-completion QA that never ran
+    // (the last task finished outside N6): its PASS does not cover the feature, the
+    // caller's own run included.
+    const start=runs.filter(row=>row.phase==='start').at(-1);
+    const periodicOnly=terminal&&decision.status==='triggered'
+      &&Array.isArray(start?.periodic_deferred_cases)&&start.periodic_deferred_cases.length>0;
+    if(decision.run_id===currentRunId){
+      if(periodicOnly)outstanding.push({feature,runId:decision.run_id,taskId:decision.task,attempt:decision.attempt,status:'qa_periodic_only'});
+      continue;
+    }
     let status;
     if(decision.status==='skipped')status=terminal?'qa_skipped':null;
     else if(decision.status!=='triggered')status='qa_decision_blocked';
@@ -73,6 +83,7 @@ export function outstandingFeatureQa({specsDir,features,currentRunId=null,inspec
           :typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(error.code)?error.code:'qa_result_invalid';
       }
     }
+    if(status===null&&periodicOnly)status='qa_periodic_only';
     if(status!==null)outstanding.push({feature,runId:decision.run_id,taskId:decision.task,attempt:decision.attempt,status});
   }
   return outstanding;

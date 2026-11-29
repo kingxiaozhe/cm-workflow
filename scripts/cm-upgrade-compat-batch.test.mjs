@@ -146,6 +146,9 @@ test('a batch whose pre-upgrade host wrote batch_start and stopped before its fi
   assert.equal(result.state,'run_done',JSON.stringify(result).slice(0,800));
   assertLegacyCompletion(f,planDigest);
   assertLogPrefix(f,Buffer.from(JSON.stringify(row)+'\n'),'the original batch_start row is kept byte for byte, not rewritten');
+  // Review q1: members created after the upgrade keep the QA count the batch was approved by.
+  for(const [runId,state] of Object.entries(memberStates(f)))
+    assert.equal(Object.hasOwn(state.records[0].payload.config,'qaCadence'),false,`${runId} keeps the historical QA cadence`);
 });
 
 const legacyAvailable=spawnSync('git',['-C',repo,'cat-file','-e',`${LEGACY_COMMIT}^{commit}`]).status===0;

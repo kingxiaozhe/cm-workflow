@@ -39,7 +39,7 @@ const writer=fileURLToPath(new URL('../../../scripts/cm-log-event.py',import.met
 const order={ 'cm-default':['logic','commands','browser'],
   'java-backend':['commands','logic','browser'],'web-frontend':['commands','browser','logic'] };
 
-function readPlan(configuration,selectCompleted=true) {
+function readPlan(configuration,selectCompleted=true,periodic=false) {
   const {codeProject,specsDir,feature,commands}=configuration;
   const admission=inspectCmAiAdmission({specsDir,codeProject});
   need(['ready','complete'].includes(admission.state),admission.reason??'qa_admission_required');
@@ -68,13 +68,19 @@ function readPlan(configuration,selectCompleted=true) {
   const deferred=context.pending===0?[]:applicable.map(item=>({id:item.id,
     taskIds:item.taskIds.filter(taskId=>!completed.has(taskId))})).filter(item=>item.taskIds.length>0);
   const deferredIds=new Set(deferred.map(item=>item.id));
-  const selected=applicable.filter(item=>!deferredIds.has(item.id));
-  const wanted=new Set(selected.filter(item=>item.kind==='logic').map(item=>item.id));
+  const ready=applicable.filter(item=>!deferredIds.has(item.id));
+  // A periodic QA (feature-v1, five_tasks_without_qa alone) defers browser cases to
+  // the feature-completion QA, unless that would leave it nothing to execute.
+  const periodicDeferred=periodic&&context.pending>0?ready.filter(item=>item.kind==='browser').map(item=>({id:item.id})):[];
+  let selected=ready.filter(item=>!periodicDeferred.some(other=>other.id===item.id));
   // A command declared only for such cases is not run for them either.
   const droppedCommands=commands.filter(item=>item.caseIds.length>0&&item.caseIds.every(caseId=>droppedIds.has(caseId)))
     .map(item=>({id:item.id,caseIds:item.caseIds}));
-  const scheduled=commands.filter(item=>!droppedCommands.some(other=>other.id===item.id)&&((config.policies.tests.includes('commands')
-    &&(context.pending===0||item.caseIds.length===0))||item.caseIds.some(caseId=>wanted.has(caseId))));
+  const schedule=()=>{const wanted=new Set(selected.filter(item=>item.kind==='logic').map(item=>item.id));
+    return commands.filter(item=>!droppedCommands.some(other=>other.id===item.id)&&((config.policies.tests.includes('commands')
+      &&(context.pending===0||item.caseIds.length===0))||item.caseIds.some(caseId=>wanted.has(caseId))));};
+  let scheduled=schedule();
+  if(periodicDeferred.length&&selected.length===0&&scheduled.length===0){periodicDeferred.length=0;selected=ready;scheduled=schedule();}
   for(const item of commands)for(const caseId of item.caseIds)
     need(cases.some(candidate=>candidate.id===caseId&&candidate.kind==='logic'),'qa_command_mapping_invalid');
   const modes=order[config.project.workflow].filter(mode=>mode==='commands'
@@ -84,6 +90,7 @@ function readPlan(configuration,selectCompleted=true) {
   if(noApplicableCases)modes.splice(0,modes.length,'commands');
   return json({config,cases:selected,...(selectCompleted?{deferred_cases:deferred}:{}),commands:scheduled,modes,
     ...(noApplicableCases?{no_applicable_cases:true}:{}),...(droppedCases.length?{dropped_task_cases:droppedCases}:{}),
+    ...(periodicDeferred.length?{periodic_deferred_cases:periodicDeferred}:{}),
     ...(droppedCommands.length?{dropped_task_commands:droppedCommands}:{})});
 }
 
@@ -166,6 +173,8 @@ function saveReport(configuration,binding,rows,summary,plan) {
   const body=Buffer.from(`# CM QA execution report\n\nOverall: ${summary.result}\n\n`
     +'Counts are declared command checks plus selected cases, not framework test totals.\n'
     +'Static verdicts are retained separately; only observed command/browser evidence counts as PASS.\n\n'
+    // Header prose, not a `## ` section: readReportCases parses every section as a row.
+    +(plan.periodic_deferred_cases?`Periodic QA (five_tasks_without_qa only); browser cases deferred to feature completion: ${plan.periodic_deferred_cases.map(item=>item.id).join(', ')}\n\n`:'')
     +`## deferred_cases\n\n${JSON.stringify(plan.deferred_cases,null,2)}\n\n`
     +(notApplicable(plan).length?`## not_applicable\n\n${JSON.stringify(notApplicable(plan),null,2)}\n\n`:'')
     +rows.map(row=>`## ${row.id}\n\n${JSON.stringify(row,null,2)}\n`).join('\n'));
@@ -220,8 +229,11 @@ export function createHostQaExecutor(options) {
   };
   // Preserve the historical configuration fingerprint across N5 and old-run
   // resume. Selection is invocation data, frozen by prepare at N6 instead.
-  const initial=describe(readPlan(configuration,false));let prepared=null;
-  const prepare=()=>{prepared=describe(readPlan(configuration));return freeze(prepared);};
+  const initial=describe(readPlan(configuration,false));let prepared=null,periodic=false;
+  // {periodic:true}: the entry's feature-v1 periodic QA (see readPlan).
+  const prepare=(choice={})=>{shape(choice,Object.hasOwn(choice,'periodic')?['periodic']:[]);
+    need(choice.periodic===undefined||choice.periodic===true,'qa_plan_invalid');
+    periodic=choice.periodic===true;prepared=describe(readPlan(configuration,true,periodic));return freeze(prepared);};
   return Object.freeze({...initial,timeoutMs:configuration.timeoutMs,prepare,
     async run(rawBinding,signal){
       const {mode,caseCount,configuration:{plan}}=prepared??prepare();
@@ -236,7 +248,7 @@ export function createHostQaExecutor(options) {
       binding=json({...binding,qaRound});
       need(['specsDir','codeProject','feature'].every(key=>binding[key]===configuration[key])
         &&binding.mode===mode&&binding.caseCount===caseCount,'qa_execution_mismatch');
-      const unchanged=()=>need(digest(readPlan(configuration))===digest(plan),'qa_plan_changed');
+      const unchanged=()=>need(digest(readPlan(configuration,true,periodic))===digest(plan),'qa_plan_changed');
       const notCancelled=()=>need(!signal.aborted,'cancelled');notCancelled();unchanged();
       const snapshot=()=>captureReviewBaseline({root:configuration.codeProject,specsRoot:configuration.specsDir,
         identity:binding.identity,...(allowSymlinks===true?{version:SYMLINK_BASELINE_VERSION}:{}),scope:configuration.bootstrap?.scope??(configuration.requirements.length?configuration.requirements:['AGENTS.md']),requirements:configuration.requirements,

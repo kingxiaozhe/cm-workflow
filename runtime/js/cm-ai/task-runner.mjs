@@ -152,6 +152,9 @@ const safeReason=error=>{
 // Checks that ran against the very candidate the reviewer approved are reused
 // at completion while the live tree still rebuilds that package byte for byte.
 export const COMPLETION_CHECK_REUSE='reviewed-unchanged-v1';
+// N6 counts five_tasks_without_qa within the task's own feature, and a periodic
+// QA (that trigger alone) defers browser cases to feature completion.
+export const QA_CADENCE='feature-v1';
 const CHECKS_REWROTE_FILES='[cm] checks rewrote existing files, completion reruns them:';
 export function createTaskRunner(options) {
   const taskMode=options && Object.hasOwn(options,'taskCompletion');
@@ -175,6 +178,7 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'batchCompletionGate'))optionKeys.push('batchCompletionGate');
   if(options && Object.hasOwn(options,'onChecksReused'))optionKeys.push('onChecksReused');
   if(options && Object.hasOwn(options,'completionCheckReuse'))optionKeys.push('completionCheckReuse');
+  if(options && Object.hasOwn(options,'qaCadence'))optionKeys.push('qaCadence');
   if(invocationMode)optionKeys.push('reviewInvocation');
   shape(options,optionKeys);
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
@@ -188,6 +192,8 @@ export function createTaskRunner(options) {
   // Transient creation choice, never journaled itself: false creates a run whose
   // completion always runs fresh checks (the frozen setting is then absent).
   need(options.completionCheckReuse===undefined||typeof options.completionCheckReuse==='boolean','invalid_input');
+  // Same kind of creation choice: false creates a run with the historical QA cadence.
+  need(options.qaCadence===undefined||typeof options.qaCadence==='boolean','invalid_input');
   const {check,commit}=options;need(typeof check==='function' && (taskMode||typeof commit==='function'));
   // Opt-in gate between the task's own checks and the independent review. It may
   // only block: passing it grants nothing and never substitutes for that review.
@@ -259,7 +265,11 @@ export function createTaskRunner(options) {
     // complete on their reviewed checks (see the complete branch below).
     ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.completionCheckReuse!==false
       ||options.persistence?.mode==='resume'&&options.persistence?.store?.snapshot().records[0]?.payload.config.completionCheckReuse)
-      ?{completionCheckReuse:COMPLETION_CHECK_REUSE}:{})});
+      ?{completionCheckReuse:COMPLETION_CHECK_REUSE}:{}),
+    // Frozen at creation as well: older runs keep the cross-feature QA count.
+    ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.qaCadence!==false
+      ||options.persistence?.mode==='resume'&&options.persistence?.store?.snapshot().records[0]?.payload.config.qaCadence)
+      ?{qaCadence:QA_CADENCE}:{})});
   const taskLearning=metadata.taskLearning??null;
   if(taskLearning!==null){need(taskMode,'runner_learning');
     shape(taskLearning,['feature',...(Object.hasOwn(taskLearning,'hostHandoff')?['hostHandoff']:[])]);
@@ -2302,7 +2312,9 @@ export function createTaskRunner(options) {
       checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
     return freeze(structuredClone(reviewPackage.checks));
   };
-  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),qaChangedFiles,qaCompletionChecks,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
+  // The frozen N6 cadence (null for runs created before it); entry passes it on.
+  const qaCadence=()=>metadata.qaCadence??null;
+  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),qaChangedFiles,qaCompletionChecks,qaCadence,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
   if(bootstrap!==null)api.inspectBootstrapAdmission=()=>bootstrap.inspectAdmission(original);
   if(taskLearning!==null)api.attachLearningEvidence=attachLearningEvidence;
   // A terminal reviewer observation is durable even if the host died before

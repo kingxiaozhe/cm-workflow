@@ -24,7 +24,7 @@ import {releaseVerifiedQaResources} from '../runtime/js/cm-ai/qa-resource-releas
 import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readControlPolicy,controlTarget,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
-import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchStarted,batchMemberWorktree,batchMemberBranch} from '../runtime/js/cm-ai/batch-location.mjs';
+import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchStarted,batchMemberWorktree,batchMemberBranch,batchQaCadence} from '../runtime/js/cm-ai/batch-location.mjs';
 import {createdByRecord,assertResumable,EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {declaredTaskScope,assertDeclaredScope,parseTaskScopes,sessionTaskProblem,sessionTaskReason,taskDependents} from '../runtime/js/task-scope.mjs';
 import {soloWorktreeBlocker,soloQaCounter,soloQaBase,workflowDecidesQa} from '../runtime/js/cm-ai/batch-plan.mjs';
@@ -151,7 +151,15 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   const actionGrants=new Map(Object.keys(BATCH_MEMBER_ACTIONS).map(name=>[name,new Set(memberActions[name]??[])]));
   need(workflows===null||typeof workflows==='object'&&!Array.isArray(workflows),'invalid_input');
   const declared=!batchStarted({specsDir:config.specsDir,batchId:config.batchId});
-  const groups=validateGroups(config,plans,{declared,workflows}),membership=new Map(groups.flatMap(group=>group.map(key=>[key,group])));
+  // One N6 count for the solo prediction and every member run (batch-location.mjs).
+  const readQaCadence=()=>batchQaCadence({specsDir:config.specsDir,batchId:config.batchId,runIds:[...plans.values()].map(plan=>plan.identity.runId),
+    readSnapshot:runId=>{try{return readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:config.repositoryId,runId}});}
+      catch(error){if(error?.code==='ENOENT')return null;throw error;}}});
+  const qaCadence=readQaCadence();
+  // Refuses when another driver changed the count since construction (review q4/q5).
+  const assertQaCadence=()=>{if(readQaCadence()!==qaCadence)throw Object.assign(new Error('batch_qa_cadence_changed'),{code:'batch_qa_cadence_changed',
+    reason:'批次的 QA 计数方式在本宿主启动后被另一个驾驶员改变（新建了成员运行或写下批次开始记录）；本次没有派发任何操作，重新启动批次宿主即可按新的记录复核'});};
+  const groups=validateGroups(config,plans,{declared,workflows,qaCadence}),membership=new Map(groups.flatMap(group=>group.map(key=>[key,group])));
   validateMemberDevelopment(config,plans,groups,{declared});
   const originalMembership=new Map(membership),originalPlans=new Map(plans);
   // A one-member group (batch-plan.mjs worktree_all) is a task developed alone in its
@@ -245,7 +253,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // The first row names the executor that started the batch. A batch whose first
   // row predates this field is resumed as before; one started by a newer
   // executor is never advanced by this one (each member store checks the same).
-  const batchStart=()=>({from_key:liveKey,...(completionProtocol?{completion_protocol:completionProtocol}:{}),[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{})});
+  const batchStart=()=>({from_key:liveKey,...(completionProtocol?{completion_protocol:completionProtocol}:{}),[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{}),...(qaCadence==='feature-v1'?{qa_cadence:qaCadence}:{})});
   function record(phase,data){
     const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','decision','--phase',phase,
       '--runtime',runtime,'--project-root',config.codeProject,'--specs-dir',config.specsDir,'--run-id',config.batchId,
@@ -266,7 +274,13 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       ? {rerunUnknownQa,rerunBlockedQa,...(qaEnvironmentFailure===null?{}:{qaEnvironmentFailure})} : {};
     // Q24: a forwarded recovery operation opens the member with exactly its one permission.
     need(mode==='resume'||!Object.keys(permission).length,'batch_member_action_unavailable');
+    // Members take the batch's QA count, also when one resumes an empty store
+    // (otherwise the historical default of such a store). Every member open passes
+    // here, inside batch.lock or not (controlTarget), so it re-reads the count first,
+    // after a newer release's refusal so that one keeps its upgrade reason.
+    batchCreatedBy(config,plans,log);assertQaCadence();
     const run=await openControlRun(definition,mode,execution,{...recovery,...permission,...(held.has(taskKey)?{holdRevision:true}:{}),
+      batchQaCadence:qaCadence,
       ...(mergeBeforeComplete(taskKey)&&membership.has(taskKey)?{batchCompletion:{
         binding:{protocol:completionProtocol,batchId:config.batchId,planDigest},
         verify:(identity,packageDigest)=>{
@@ -1174,9 +1188,16 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       catch(error){if(request.operation==='retry_review'&&error?.code==='batch_locked')return Object.freeze({outcome:'rejected',
         code:'review_retry_target_changed',staleRetry:true,batchId:config.batchId,taskKey:request.taskKey,operation:'retry_review',
         reason:'状态已变，未自动重试：另一个驾驶员正在推进本批次；本次没有派发任何操作'});throw error;}
+      // Read again under batch.lock: another driver may have initialized a member or
+      // written batch_start since construction, and the solo groups were checked by the
+      // count read then (review q4: an older host's status call between the two). It runs
+      // between a newer-release refusal and the release comparison: a newer executor keeps
+      // its upgrade reason, an older host's row keeps its restart reason.
       // Re-settle the release under the lock: another executor may have written the
       // first row or member since this host was built (a long-lived host or a race).
-      need(digest(batchCreatedBy(config,plans,log))===digest(createdBy)&&protocolForBatch()===completionProtocol,'batch_history_changed');
+      const settled=batchCreatedBy(config,plans,log);
+      assertQaCadence();
+      need(digest(settled)===digest(createdBy)&&protocolForBatch()===completionProtocol,'batch_history_changed');
       const result=await (async()=>{
       const initial=progress();liveKey=initial.current;
       // A driver's timed rate-limit retry: checked against the frozen batch and member
@@ -1343,7 +1364,7 @@ function taskDescription(config,definition){
 // A one-member group is a task developed alone in its own worktree (batch-plan.mjs
 // worktree_all) under the same member rules. Batches written before it existed never
 // contain one (they were refused), so their resume is unchanged.
-function validateGroups(config,plans,{declared=false,workflows=null}={}){
+function validateGroups(config,plans,{declared=false,workflows=null,qaCadence='feature-v1'}={}){
   const groups=config.parallel??[];need(Array.isArray(groups),'invalid_parallel_groups');const used=new Set();
   for(const group of groups){
     need(Array.isArray(group)&&group.length>=1&&group.length<=4,'invalid_parallel_group');
@@ -1386,7 +1407,7 @@ function validateGroups(config,plans,{declared=false,workflows=null}={}){
     }
     for(const key of group)used.add(key);
   }
-  if(declared)checkSoloQaCheckpoints(config,plans,groups,workflows);
+  if(declared)checkSoloQaCheckpoints(config,plans,groups,workflows,qaCadence);
   return groups;
 }
 // Grammar 3 execution table (batch-plan.mjs): batch.memberDevelopment names the members
@@ -1434,16 +1455,16 @@ function validateMemberDevelopment(config,plans,groups,{declared}){
   }
 }
 // The planner's walk along the batch order (soloQaCounter), with the launched workflows
-// and control policy. The count spans features (and a feature that closes drops its tasks
-// from floor), so a one-member group needs a one-feature batch. Its groups must be
+// and control policy, by the batch's QA count (batchQaCadence). The walk predicts one
+// feature's count, so a one-member group needs a one-feature batch. Its groups must be
 // contiguous in that order: a blocked member reruns when it is the first unfinished task,
 // so a member placed after outside tasks would rerun (and maybe reset the count) after them.
-function checkSoloQaCheckpoints(config,plans,groups,workflows){
+function checkSoloQaCheckpoints(config,plans,groups,workflows,qaCadence){
   const solos=groups.filter(group=>group.length===1);
   if(!solos.length)return;
   const features=new Set([...plans.values()].map(plan=>plan.feature));
   if(features.size>1)throw Object.assign(new Error('parallel_solo_multi_feature'),{code:'parallel_solo_multi_feature',
-    reason:`${solos[0][0]}: 批次含多个功能时不能单独开 worktree（QA 计数跨功能累计，推算不准）；按功能分别生成批次（cm-ai-batch-plan.mjs）`});
+    reason:`${solos[0][0]}: 批次含多个功能时不能单独开 worktree（QA 计数按单个功能推算）；按功能分别生成批次（cm-ai-batch-plan.mjs）`});
   const order=[...plans.keys()];
   for(const group of groups){
     const at=group.map(key=>order.indexOf(key));
@@ -1451,7 +1472,7 @@ function checkSoloQaCheckpoints(config,plans,groups,workflows){
       reason:`${group.join(',')}: 有单独开 worktree 的任务时，同组成员必须在任务顺序里相邻（被阻断的成员改回主目录重做的时点才可推算）；按顺序重排或用 cm-ai-batch-plan.mjs 重新生成`});
   }
   const [feature]=features,groupOf=new Map(groups.flatMap(group=>group.map(key=>[key,group]))),placed=new Set();
-  const counter=soloQaCounter(soloQaBase({specsDir:config.specsDir,codeProject:config.codeProject,feature,repositoryId:config.repositoryId}));
+  const counter=soloQaCounter(soloQaBase({specsDir:config.specsDir,codeProject:config.codeProject,feature,repositoryId:config.repositoryId,qaCadence}));
   for(const key of plans.keys()){
     if(placed.has(key))continue;
     const group=groupOf.get(key)??[key];group.forEach(member=>placed.add(member));

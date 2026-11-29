@@ -652,6 +652,7 @@ export function recordCmAiQaRun(input) {
   if(Object.hasOwn(input,'deferredCases'))keys.push('deferredCases');
   if(Object.hasOwn(input,'droppedTaskCases'))keys.push('droppedTaskCases');
   if(Object.hasOwn(input,'droppedTaskCommands'))keys.push('droppedTaskCommands');
+  if(Object.hasOwn(input,'periodicDeferredCases'))keys.push('periodicDeferredCases');
   if(Object.hasOwn(input,'expectedEnvironment'))keys.push('expectedEnvironment');
   if(Object.hasOwn(input,'configurationRevision'))keys.push('configurationRevision');
   if(Object.hasOwn(input,'environmentFailure'))keys.push('environmentFailure');
@@ -738,7 +739,12 @@ export function recordCmAiQaRun(input) {
       }
       if(items.length)data[field]=items;
     }
-  }else need(!Object.hasOwn(input,'droppedTaskCases')&&!Object.hasOwn(input,'droppedTaskCommands'),'qa_plan_invalid');
+    // A periodic (feature-v1) QA's browser cases left to feature completion; the
+    // project gate never accepts such a round as the feature's final QA.
+    const periodic=json(input.periodicDeferredCases??[]);need(Array.isArray(periodic),'qa_plan_invalid');
+    for(const item of periodic){shape(item,['id']);id(item.id);}
+    if(periodic.length)data.periodic_deferred_cases=periodic;
+  }else need(!Object.hasOwn(input,'droppedTaskCases')&&!Object.hasOwn(input,'droppedTaskCommands')&&!Object.hasOwn(input,'periodicDeferredCases'),'qa_plan_invalid');
   if(input.phase==='abandoned')Object.assign(data,{previous_test_run_id:input.testRunId,reason:'host_terminated',partial_pass_cases:passed});
   if(timedOut)Object.assign(data,{previous_test_run_id:input.testRunId,reason:'host_request_timeout',
     timed_out_cases:timedOut.timedOutCases,partial_pass_cases:timedOut.partialPassCases,

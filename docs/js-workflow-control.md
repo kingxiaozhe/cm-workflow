@@ -1025,6 +1025,19 @@ feature 完成和连续五项未 QA 沿用原机械计算，命中规则用逗�
 未登记关键路径的项目，N6 不做任何风险识别，只有这两个固定点。
 这两个固定点为 `feature_complete`、`five_tasks_without_qa`。本轮不输出文档或类型专属跳过理由。
 
+QA 节奏 `feature-v1` 只对新运行生效：V3 任务运行新建时 journal 冻结 `qaCadence: 'feature-v1'`，恢复只沿用不新增；
+单任务入口中旧的空 store 按 create 打开时不冻结（批次成员见下文，按批次计数）。入口把它作为 `qaCadence` 传给决策：`five_tasks_without_qa` 只计本 feature 的已完成任务，
+其他 feature 的 QA 行既不计数也不清零；本 feature 无 QA 行的已完成任务照旧一直计数（它们在 N6 外完成，与某次 QA 的先后无从得知），triggered 只清空此前累计的有 QA 行的计数，之后重新累计。
+决策原因恰为 `five_tasks_without_qa` 时，入口以 `prepare({periodic:true})` 准备定期计划：feature 未完成时 browser 用例记入
+`periodic_deferred_cases`（报告开头一行注明，不另起 `## ` 节），logic 用例与命令照跑；去掉后无可执行项时保留原计划。
+计划由已记录的决策与冻结的节奏决定，同一运行重跑一致。start 行记 `periodic_deferred_cases`；收尾门禁见到 feature 已无待办而最新一轮是带延后的
+定期 QA（末任务在 N6 外完成），报 `qa_periodic_only`，不当作功能验收；正在收尾的本运行同样检查。批次只用一种计数（`batch-location.mjs` 的 `batchQaCadence`）：
+已写 `batch_start` 时按其 `qa_cadence`（无该字段即 `legacy`：升级前开始的批次，或按 `legacy` 续跑时写下的）；尚未写时，只要有成员运行已初始化而未冻结 `feature-v1`（旧版本如查状态时建的），
+整批为 `legacy`，否则 `feature-v1`（只有空 store 不算旧成员）。推算复核、`batch_start`（仅 `feature-v1` 时写字段）与成员打开时传的 `batchQaCadence` 都用它，新建与空 store 恢复都按它冻结。
+每次操作取得 `batch.lock` 后、以及每次打开成员前（含锁外的控制目标预览）重读一次；与宿主启动时不同（另一个驾驶员其间建了成员或写了 `batch_start`）即以 `batch_qa_cadence_changed` 拒绝（附重启提示），
+重启批次宿主按新记录复核。新旧两版宿主同时驱动同一批次时，锁外打开成员仍有极短的时间差，属于不支持的用法。
+没有 `qaCadence` 的运行行为不变。
+
 正式 runner 的 `qaChangedFiles(packageDigest)` 只读返回审查包的 `changes` 路径；该清单来自编辑前基线与实际内容，
 不按 handoff 作者清单重建。状态和包摘要沿用原 entry 前后核对。日志字段 `changed_files_source` 与 reason 分离：
 `review_package` 为基线核对清单，`handoff_only` 为可信适配器仅有 handoff 的兼容输入，`unavailable` 为旧适配器未提供清单。
@@ -1445,13 +1458,14 @@ key 形如 `1.work/T-001`，与 `tasks` 的 `feature/taskId` 一致。省略该�
 N6 与串行任务相同、按固定检查点判定，触发时在该工作树里执行 QA，通过后才封存合并。批次没有 QA 修复出口，所以生成器只把
 不会在中途触发固定检查点的任务单独成组：范围（加 `AGENTS.md` 与 `applicableAgentFiles`）不命中工作流 `qa.criticalPaths`
 （`cm-ai-batch-plan.mjs --workflow-config` 传入），且按日志推算不会成为连续第 5 个未 QA 的任务。推算（`soloQaCounter`）沿批次顺序记下
-计数可能的取值：1 人组不触发，加一；留在主目录的任务计数到 5 时 QA 一定触发，回到保底数（从无 QA 记录的已完成任务，触发也不清零）；
+计数可能的取值：1 人组不触发，加一；留在主目录的任务计数到 5 时 QA 一定触发，回到保底数（从无 QA 记录的已完成任务，触发也不清零）。
+新批次成员冻结 `feature-v1`，推算只计本功能；升级前开始、或已有旧版本建的成员运行的批次整批沿用旧计数；
 范围命中关键路径的主目录任务可能触发也可能不触发（判定看实际改动文件），两种都保留；n 人组成员延后 QA 各加一，但被阻断的成员在组收尾前
 改回主目录重做、可能触发，所以组后还可能是保底数加 0 到 n-1。只有宿主策略判定 QA 时（工作流配置的 `qa` 不为 `null`，或有控制策略）才按
 这些规则推算，否则会话给的结论可能是任意一种。判断复用 `host-qa-policy.mjs` 的 `decideHostQaPolicy` 与同一份日志计数
 （`qaUnassessedTaskCounts`）。新批次宿主按实际 `workflows` 与控制策略、按批次顺序再核，不符报 `parallel_solo_qa_checkpoint`；
 有 1 人组时组员必须在批次顺序里相邻（被阻断的成员在它成为第一个未完成任务时才重做，隔开的成员会晚于中间的组外任务），否则报
-`parallel_solo_split_group`；批次含多个功能时不产生 1 人组（计数跨功能累计、功能收尾会改变保底数），报 `parallel_solo_multi_feature`。工作树从 HEAD 检出，所以主目录的项目配置文件（`.cm-workflow.yml` 等）必须与 HEAD 中该路径的 blob
+`parallel_solo_split_group`；批次含多个功能时不产生 1 人组（推算只按单个功能计数；旧计数还跨功能累计），报 `parallel_solo_multi_feature`。工作树从 HEAD 检出，所以主目录的项目配置文件（`.cm-workflow.yml` 等）必须与 HEAD 中该路径的 blob
 （`git cat-file blob HEAD:./<文件>`，不经过滤器）逐字节相同才产生 1 人组；只看「已跟踪且 `git status` 干净」不够，`skip-worktree`／
 `assume-unchanged` 下的本地改动不会显示。不在提交里报 `parallel_solo_config_untracked`，内容不同报 `parallel_solo_config_diverged`；
 生成器与新批次宿主（`validateGroups`）调用同一个函数 `soloWorktreeBlocker`。这只是预筛（Git 检出过滤器、或提交里有两份配置文件而

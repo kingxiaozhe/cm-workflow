@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {buildManifest} from './cm-spec-manifest.mjs';
-import {createCmAiBatch} from './cm-ai-batch-run.mjs';
+import {createCmAiBatch,batchTaskRunId} from './cm-ai-batch-run.mjs';
 import {main} from './cm-ai-batch-plan.mjs';
 import {planCmAiBatch,parallelSettings} from '../runtime/js/cm-ai/batch-plan.mjs';
+import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {createdByRecord} from '../runtime/js/executor-version.mjs';
 
 const scope=file=>`\n  - 范围: \`${file}\``;
 function project(t,tasks,{feature='1.work',emptyCode=false,caseKinds=null,taskGrammar=null}={}){
@@ -177,6 +179,41 @@ test('one-member groups stop before a task could be the fifth without QA',t=>{
   // Real groups defer their QA and are unaffected.
   assert.deepEqual(project(t,chainOf(7)).plan({enabled:true,max:2,worktree_all:false}).groups,[]);
 });
+// Review q4: the count is read again under batch.lock. An older host's status call (or a
+// legacy batch_start) written after this host was built refuses before anything runs.
+// An older host's row lacks created_by too; the QA count is checked first so its restart reason is kept.
+test('a batch QA count changed after the host was built refuses under the lock',async t=>{
+  const f=project(t,chainOf(7)),plan=f.plan(),batch=host(f,plan.config.batch);
+  const unchanged=await batch.handle({operation:'status',requestId:'s1'}).then(value=>value,error=>error);
+  assert.notEqual(unchanged?.code,'batch_qa_cadence_changed');
+  fs.appendFileSync(path.join(f.specsDir,'运行日志.jsonl'),JSON.stringify({schema_version:1,workflow:'cm-ai',event:'decision',
+    phase:'batch_start',run_id:plan.config.batch.batchId,repository_id:'r',plan_digest:digest(plan.config.batch),from_key:'1.work/T-001'})+'\n');
+  await assert.rejects(batch.handle({operation:'status',requestId:'s2'}),{code:'batch_qa_cadence_changed',reason:/重启|重新/});
+  // A newer release's row on the old count keeps its upgrade refusal, not the restart one.
+  const n=project(t,chainOf(7)),newer=n.plan(),late=host(n,newer.config.batch);
+  fs.appendFileSync(path.join(n.specsDir,'运行日志.jsonl'),JSON.stringify({schema_version:1,workflow:'cm-ai',event:'decision',
+    phase:'batch_start',run_id:newer.config.batch.batchId,repository_id:'r',plan_digest:digest(newer.config.batch),from_key:'1.work/T-001',
+    created_by:createdByRecord('99.0.0')})+'\n');
+  await assert.rejects(late.handle({operation:'status',requestId:'s3'}),{code:'run_created_by_newer_executor'});
+  // Review q5: every member open re-reads it, outside batch.lock too (controlTarget of a
+  // serial batch opens its current member).
+  const g=project(t,chainOf(3)),serial=g.plan(legacy),other=host(g,serial.config.batch);
+  assert.deepEqual(serial.groups,[]);
+  fs.appendFileSync(path.join(g.specsDir,'运行日志.jsonl'),JSON.stringify({schema_version:1,workflow:'cm-ai',event:'decision',
+    phase:'batch_start',run_id:serial.config.batch.batchId,repository_id:'r',plan_digest:digest({config:serial.config.batch,createdBy:createdByRecord()}),from_key:'1.work/T-001',created_by:createdByRecord()})+'\n');
+  await assert.rejects(other.controlTarget(),{code:'batch_qa_cadence_changed'});
+  // Outside the lock too: a member store a newer release opened on the old count after
+  // this host was built keeps its upgrade refusal (review r3).
+  const m=project(t,chainOf(3)),mplan=m.plan(legacy),built=host(m,mplan.config.batch);
+  const memberId={repositoryId:'r',runId:batchTaskRunId(mplan.config.batch.batchId,'1.work/T-001')};
+  const dir=path.join(m.specsDir,'.reviews','.execution',memberId.runId);fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  fs.chmodSync(path.join(m.specsDir,'.reviews','.execution'),0o700);
+  const record={version:1,seq:1,id:'init',kind:'intent',payload:{config:{}},previousDigest:null};
+  const state={version:2,identity:memberId,fingerprints:{workflow:'a'.repeat(64),config:'b'.repeat(64),inputs:'c'.repeat(64)},
+    createdBy:createdByRecord('99.0.0'),records:[{...record,digest:digest(record)}]};
+  fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify({...state,revision:digest(state)})+'\n',{mode:0o600});
+  await assert.rejects(built.controlTarget(),{code:'run_created_by_newer_executor'});
+});
 test('a fifth task kept in the main checkout resets the count when the host policy decides QA',t=>{
   // Ticket 05: T-005 stays in the main checkout as the fifth without QA, so its QA
   // triggers for certain and T-006 starts from zero again. That holds only where the
@@ -196,8 +233,11 @@ test('a fifth task kept in the main checkout resets the count when the host poli
   const auth={qa:{criticalPaths:{authentication:['f2.js']}},applicableAgentFiles:[]};
   assert.deepEqual(f.plan(undefined,auth).groups,keys([1,3,4,6,8]));
   assert.throws(()=>host(f,{...plan.config.batch,parallel:[1,3,4,6,7].map(id=>[`1.work/T-00${id}`])},every(auth)),{code:'parallel_solo_qa_checkpoint',reason:/T-007/});
-  // Tasks completed with no QA row at all stay counted after a triggered QA.
-  assert.deepEqual(project(t,chainOf(9,2)).plan(undefined,none).groups,keys([3,4,6,7]));
+  // Tasks completed with no QA row at all stay counted after a triggered QA (feature-v1
+  // member runs as well).
+  const done=project(t,chainOf(9,2)),walked=done.plan(undefined,none);
+  assert.deepEqual(walked.groups,keys([3,4,6,7]));
+  assert.ok(host(done,walked.config.batch,Object.fromEntries(walked.config.batch.tasks.map(task=>[`1.work/${task.taskId}`,none]))));
 });
 test('the count walk keeps every reset a group, qa:null or several features may hide',t=>{
   // Review r1 (ticket 05). Each case once let a one-member group reach five in its worktree.
@@ -233,8 +273,8 @@ test('the count walk keeps every reset a group, qa:null or several features may 
   // one-member group there is no count to protect.
   assert.ok(host(h,{...batch,parallel:[['1.work/T-002','1.work/T-001'],...solo([8])]},every(batch,none)));
   assert.ok(host(h,{...batch,parallel:[['1.work/T-001','1.work/T-005']]},every(batch,none)));
-  // 4. The count spans features and a closing feature leaves floor: no one-member group
-  // in a batch of several features.
+  // 4. The walk predicts one feature's count: no one-member group in a batch of several
+  // features.
   const more=path.join(h.specsDir,'2.more');fs.mkdirSync(more);
   for(const name of ['requirements.md','design.md'])fs.writeFileSync(path.join(more,name),'# Fixture\n');
   fs.writeFileSync(path.join(more,'tasks.md'),`- [ ] T-001: g1${scope('g1.js')}\n`);

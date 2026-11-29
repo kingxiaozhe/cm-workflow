@@ -464,6 +464,46 @@ function plannedExecutor(options) {
   return {...executor,...executor.prepare()};
 }
 
+// feature-v1 periodic QA (five_tasks_without_qa alone): browser cases wait for the
+// feature-completion QA; logic cases and commands still run mid-feature.
+test('periodic QA defers browser cases mid-feature, never at completion or when nothing else is left',async()=>{
+  const f=fixture();
+  try{
+    const tasks=path.join(f.configuration.specsDir,f.configuration.feature,'tasks.md');
+    fs.writeFileSync(tasks,'- [x] T-001: fixture\n- [ ] T-002: fixture\n');
+    const ids=executor=>executor.configuration.plan.cases.map(item=>item.id);
+    const full=createHostQaExecutor(f.configuration).prepare();
+    assert.deepEqual(ids(full),['TC-001','TC-002']);assert.equal(Object.hasOwn(full.configuration.plan,'periodic_deferred_cases'),false);
+    const seen=[];
+    const initial=createHostQaExecutor({...f.configuration,
+      logic:async request=>{seen.push(request.case.id);return {verdict:'SUPPORTED',evidence:['Synthetic source check']};},
+      browser:async request=>{seen.push(request.case.id);throw new Error('browser case must not run');}});
+    const periodic={...initial,...initial.prepare({periodic:true})};
+    assert.deepEqual(ids(periodic),['TC-001']);
+    assert.deepEqual(periodic.configuration.plan.periodic_deferred_cases,[{id:'TC-002'}]);
+    assert.equal(periodic.configuration.plan.modes.includes('browser'),false);
+    // begin() would prepare the default plan again; the entry prepares exactly once.
+    const input={...f.binding,mode:periodic.mode,caseCount:periodic.caseCount};
+    recordCmAiQaRun({...input,phase:'start',deferredCases:periodic.configuration.plan.deferred_cases,logHome:f.configuration.logHome});
+    const result=await periodic.run(input,new AbortController().signal);
+    assert.deepEqual(seen,['TC-001']);
+    assert.match(fs.readFileSync(result.report,'utf8'),/browser cases deferred to feature completion: TC-002/);
+    assert.deepEqual(reportSections(result.report).map(([name])=>name).filter(name=>name!=='deferred_cases').sort(),['TC-001','declared-test']);
+    assert.throws(()=>initial.prepare({periodic:false}),{code:'qa_plan_invalid'});
+    assert.throws(()=>initial.prepare({other:true}));
+    // Feature complete: the periodic choice changes nothing.
+    fs.writeFileSync(tasks,'- [x] T-001: fixture\n- [x] T-002: fixture\n');
+    const done=createHostQaExecutor(f.configuration);
+    assert.deepEqual(done.prepare({periodic:true}),done.prepare());assert.deepEqual(ids(done.prepare()),['TC-001','TC-002']);
+    fs.writeFileSync(tasks,'- [x] T-001: fixture\n- [ ] T-002: fixture\n');
+    // Nothing but browser cases left: the periodic plan keeps them rather than block.
+    const contract=path.join(f.configuration.specsDir,f.configuration.feature,'test-cases.json');
+    const cases=JSON.parse(fs.readFileSync(contract));cases.cases[0].kind='browser';fs.writeFileSync(contract,JSON.stringify(cases));
+    const browserOnly=createHostQaExecutor({...f.configuration,commands:[]}).prepare({periodic:true});
+    assert.deepEqual(ids(browserOnly),['TC-001','TC-002']);assert.equal(Object.hasOwn(browserOnly.configuration.plan,'periodic_deferred_cases'),false);
+  }finally{f.cleanup();}
+});
+
 function midFeature(f,{complete=false,empty=false}={}) {
   const root=path.join(f.configuration.specsDir,f.configuration.feature);
   fs.writeFileSync(path.join(root,'tasks.md'),Array.from({length:4},(_,i)=>

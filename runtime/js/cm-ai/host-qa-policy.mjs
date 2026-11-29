@@ -7,12 +7,19 @@ import {digest,freeze,hex,id,json,need,shape,validIdentity} from './effect-contr
 
 const key=(feature,task)=>`${feature}/${task}`;
 
+export const QA_CADENCES=Object.freeze(['feature-v1']);
 // unseen: completed tasks with no QA row at all; a triggered QA never clears them.
 // since: tasks whose QA was not triggered after the last triggered one.
-function unassessedParts(binding,context) {
-  const completed=new Set(context.completed.map(task=>key(task.feature,task.id)));
+// feature-v1 (new runs): only the binding's feature counts, because N6 executes
+// that feature's test-cases.json alone (wue dogfood: other features' rowless
+// history kept the count at five forever). Its rowless tasks stay counted as
+// before: when one was finished outside N6, relative to a QA, is unknown.
+function unassessedParts(binding,context,cadence=null) {
+  const scoped=cadence==='feature-v1';
+  const counted=task=>!scoped||task.feature===binding.feature;
+  const completed=new Set(context.completed.filter(counted).map(task=>key(task.feature,task.id)));
   const pendingFeatures=new Set(context.pendingFeatures);
-  const unseen=new Set(context.completed.filter(task=>pendingFeatures.has(task.feature))
+  const unseen=new Set(context.completed.filter(task=>pendingFeatures.has(task.feature)&&counted(task))
     .map(task=>key(task.feature,task.id))),since=new Set();
   const log=path.join(binding.specsDir,'运行日志.jsonl');
   if(fs.existsSync(log))scanRows(log,row=>{
@@ -26,22 +33,24 @@ function unassessedParts(binding,context) {
   });
   return {unseen,since};
 }
-function unassessed(binding,context) {
-  const {unseen,since}=unassessedParts(binding,context);
+function unassessed(binding,context,cadence) {
+  const {unseen,since}=unassessedParts(binding,context,cadence);
   return new Set([...unseen,...since]);
 }
-function history(binding,context) {
+function history(binding,context,cadence=null) {
   // Missing historical QA rows are unknown coverage, never evidence of a reset.
   // This callback only proposes a fresh decision. An older run/package for the
   // same task cannot cover the current work; exact recovery happens in entry.
-  return new Set([...unassessed(binding,context),key(binding.feature,binding.identity.taskId)]).size;
+  return new Set([...unassessed(binding,context,cadence),key(binding.feature,binding.identity.taskId)]).size;
 }
 // Completed tasks counted toward five_tasks_without_qa right now (count), by the same
 // log reading the decision uses, and how many of them a triggered QA leaves counted
-// (floor). batch-plan.mjs predicts one-member groups from both.
-export function qaUnassessedTaskCounts({specsDir,codeProject,feature,repositoryId}){
+// (floor). batch-plan.mjs predicts one-member groups from both, by the cadence the
+// batch's new member runs freeze.
+export function qaUnassessedTaskCounts({specsDir,codeProject,feature,repositoryId,cadence=null}){
+  need(cadence===null||QA_CADENCES.includes(cadence),'qa_policy_unavailable');
   const context=inspectCmAiQaTaskContext({specsDir,codeProject,feature});
-  const {unseen,since}=unassessedParts({specsDir,feature,identity:{repositoryId}},context);
+  const {unseen,since}=unassessedParts({specsDir,feature,identity:{repositoryId}},context,cadence);
   return {count:new Set([...unseen,...since]).size,floor:unseen.size};
 }
 
@@ -111,16 +120,17 @@ export function createHostQaDecisionProvider({assess,timeoutMs,criticalPaths={}}
   return Object.freeze({timeoutMs,async decide(raw,signal){
     const input=json(raw);
     shape(input,['specsDir','codeProject','feature','identity','packageDigest',...(Object.hasOwn(input,'previousDecisionId')?['previousDecisionId']:[]),
-      ...(Object.hasOwn(input,'changedFiles')?['changedFiles']:[])]);
+      ...(Object.hasOwn(input,'changedFiles')?['changedFiles']:[]),...(Object.hasOwn(input,'qaCadence')?['qaCadence']:[])]);
     // previousDecisionId names an older recorded decision that an explicit
     // recovery supersedes; it only derives a distinct id, never the assessment.
-    const {previousDecisionId=null,changedFiles:rawFiles={paths:[],source:'unavailable'},...binding}=input;
+    const {previousDecisionId=null,changedFiles:rawFiles={paths:[],source:'unavailable'},qaCadence=null,...binding}=input;
+    need(qaCadence===null||QA_CADENCES.includes(qaCadence),'qa_policy_unavailable');
     const changedFiles=readQaChangedFiles(rawFiles);
     need(changedFiles.source!=='unavailable'||!Object.values(registry).some(patterns=>patterns.length),'qa_policy_unavailable');
     if(previousDecisionId!==null)id(previousDecisionId);
     validIdentity(binding.identity);hex(binding.packageDigest);
     const context=inspectCmAiQaTaskContext({...binding,taskId:binding.identity.taskId});
-    const unassessedTasks=history(binding,context);
+    const unassessedTasks=history(binding,context,qaCadence);
     need(!signal.aborted,'cancelled');
     try{readQaAssessment(await assess(freeze({...binding,pending:context.pending,mergeEligible:context.mergeEligible,
       unassessedTasks,changedFiles,criticalPaths:registry}),signal));}
@@ -134,7 +144,7 @@ export function createHostQaDecisionProvider({assess,timeoutMs,criticalPaths={}}
     // Assessment is read-only. A task/log change while it was pending requires
     // another decision; do not bind an answer to different policy inputs.
     const current=inspectCmAiQaTaskContext({...binding,taskId:binding.identity.taskId});
-    need(digest(current)===digest(context)&&history(binding,current)===unassessedTasks,'stale_qa');
+    need(digest(current)===digest(context)&&history(binding,current,qaCadence)===unassessedTasks,'stale_qa');
     const result=decideHostQaPolicy({changedFiles:changedFiles.paths,criticalPaths:registry,pending:context.pending,mergeEligible:context.mergeEligible,unassessedTasks});
     const bound={identity:binding.identity,packageDigest:binding.packageDigest,...(previousDecisionId===null?{}:{previousDecisionId})};
     return freeze({...result,decisionId:`qa-${digest(bound).slice(0,48)}`,

@@ -582,6 +582,7 @@ test('new policy real driver reuses only declared checks and frozen resume keeps
   assert.equal(fs.readFileSync(path.join(f.root,'execution-count'),'utf8'),'x');
   const before=fs.readFileSync(f.store),snapshot=JSON.parse(before);assert.equal(snapshot.records[0].payload.config.executionPolicy.checkReuse,'declared-adjacent-v1');
   assert.equal(snapshot.records[0].payload.config.completionCheckReuse,'reviewed-unchanged-v1');
+  assert.equal(snapshot.records[0].payload.config.qaCadence,'feature-v1');
   const resume=f.plan({mode:'resume',checks});const status=f.drive(resume,'status');assert.equal(status.status,0,status.stderr);
   assert.equal(fs.readFileSync(path.join(f.root,'execution-count'),'utf8'),'x');assert.deepEqual(fs.readFileSync(f.store),before);
 });

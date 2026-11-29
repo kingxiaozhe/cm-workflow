@@ -342,6 +342,20 @@ test('duplicate paths reject before writes and a genuine empty initializer can r
     assert.equal(resumed.rows[0].result.state,'pending_review');
   }));
 
+// Reviews q1/q2: the N6 cadence a created runner freezes. A new batch's member keeps
+// feature-v1 even when it resumes an empty store; a pre-qa_cadence batch never gets it.
+test('runner QA cadence choice for created, empty-store and batch member runs',async()=>{
+  const {runnerQaCadence}=await import('./cm-ai-run.mjs');
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'create'}),{});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'resume'}),{qaCadence:false});
+  assert.deepEqual(runnerQaCadence({runnerMode:'resume',mode:'resume'}),{});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'resume',batchQaCadence:'feature-v1'}),{});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'create',batchQaCadence:'legacy'}),{qaCadence:false});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'resume',batchQaCadence:'legacy'}),{qaCadence:false});
+  assert.deepEqual(runnerQaCadence({runnerMode:'resume',mode:'resume',batchQaCadence:'legacy'}),{});
+  assert.throws(()=>runnerQaCadence({runnerMode:'create',mode:'create',batchQaCadence:'other'}),/batchQaCadence/);
+});
+
 test('configuration object key order does not change durable identity', {skip:!platform},()=>fixture(async f=>{
   assert.equal(f.invoke('create',[request('status')]).status,0);
   const reordered=Object.fromEntries(Object.entries(f.definition).reverse());

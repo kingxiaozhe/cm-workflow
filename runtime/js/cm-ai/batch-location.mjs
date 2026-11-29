@@ -33,6 +33,21 @@ function startRow(specsDir,batchId){
   return found;
 }
 
+// The batch's N6 count (task-runner QA_CADENCE), fixed once its batch_start is written:
+// a row without qa_cadence is a batch started before it. Before that, a member run
+// already initialized without the cadence (an older host created it) keeps the whole
+// batch on the historical count, so the solo prediction and every member agree.
+// readSnapshot(runId) returns the member's execution snapshot or null when none exists.
+export function batchQaCadence({specsDir,batchId,runIds,readSnapshot}){
+  const row=startRow(specsDir,batchId);
+  if(row!==null)return row.qa_cadence==='feature-v1'?'feature-v1':'legacy';
+  for(const runId of runIds){
+    const first=readSnapshot(runId)?.records?.[0];
+    if(first!==undefined&&first?.payload?.config?.qaCadence!=='feature-v1')return 'legacy';
+  }
+  return 'feature-v1';
+}
+
 // {dir, ref}: the directory segment and the ref segment. They differ only for a
 // legacy batch whose 8-character prefix contains a dot.
 export function batchSegments({specsDir,batchId}){

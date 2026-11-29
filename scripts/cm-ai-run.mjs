@@ -227,6 +227,14 @@ export function assertCreatableRunId(identity){
   if(!validRunId(identity?.runId))fail(`invalid_config: identity.runId must be ${RUN_ID_RULE} (run log requirement)`);
 }
 
+// The runner's qaCadence creation choice. An older empty store finished on resume keeps
+// the historical count; a batch member takes its batch's (batch-run open), empty store or not.
+export function runnerQaCadence({runnerMode,mode,batchQaCadence=null}){
+  if(![null,'legacy','feature-v1'].includes(batchQaCadence))fail('invalid_config: batchQaCadence');
+  if(runnerMode!=='create')return {};
+  return (batchQaCadence===null?mode!=='create':batchQaCadence==='legacy')?{qaCadence:false}:{};
+}
+
 // Definition is data, never an import path, command, grant or executable callback.
 // legacyQa rebuilds the historical QA executor form for stores created before
 // the built-in plan left the fingerprint; it is never used to create a store.
@@ -298,7 +306,7 @@ export async function openControlRun(definition,mode,execution=null,options={}){
     return {...result,close:()=>{try{close();}finally{guard?.close();}}};
   }catch(error){releaseHolds();guard?.close();throw error;}
 }
-async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewedIntegration=null,batchCompletion=null}={},acquireGuard=async()=>{}){
+async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewedIntegration=null,batchCompletion=null,batchQaCadence=null}={},acquireGuard=async()=>{}){
   // Check before importing node:sqlite: legacy Node users get a useful error.
   if(!isSupportedExecutionPlatform())fail('unsupported_runner_platform');
   if(batchCompletion!==null&&(execution===null||parallelSelection?.group?.length<2||!parallelSelection
@@ -307,6 +315,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
   if(batchCompletion!==null&&batchCompletionBinding===null)fail('invalid_input');
   const {conversationProtection,externalConversationDefinition}=await import('../runtime/js/cm-ai/host-conversation-execution.mjs');
   if(!['create','resume'].includes(mode))fail('invalid_mode');
+  runnerQaCadence({runnerMode:mode,mode,batchQaCadence});
   if(mode==='create')assertCreatableRunId(definition?.identity);
   // The developer adapter refuses these paths on every dispatch. Refuse the
   // run here, before any journal, intent or execution directory exists, so it
@@ -591,6 +600,8 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
           // services): a run created with this off always reruns checks at completion.
           // An older empty store finished on resume keeps the old default (no reuse).
           ...(runnerMode==='create'&&(mode!=='create'||process.env.CM_AI_COMPLETION_CHECK_REUSE==='off')?{completionCheckReuse:false}:{}),
+          // Same rule for the N6 cadence: an older empty store keeps the historical count.
+          ...runnerQaCadence({runnerMode,mode,batchQaCadence}),
           taskLearning:{feature,hostHandoff:true}})},
       // The entry validates the declaration (single line, with --rerun-blocked-qa) before any durable write.
       entry:{specsDir,codeProject,feature,identity,rerunUnknownQa,rerunBlockedQa,

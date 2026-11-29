@@ -272,6 +272,7 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'qaAllowsSymlinks'))runnerKeys.push('qaAllowsSymlinks');
   if(runner&&Object.hasOwn(runner,'qaChangedFiles'))runnerKeys.push('qaChangedFiles');
   if(runner&&Object.hasOwn(runner,'qaCompletionChecks'))runnerKeys.push('qaCompletionChecks');
+  if(runner&&Object.hasOwn(runner,'qaCadence'))runnerKeys.push('qaCadence');
   if(runner&&Object.hasOwn(runner,'verificationBlocks'))runnerKeys.push('verificationBlocks');
   if(runner&&Object.hasOwn(runner,'completionBlocks'))runnerKeys.push('completionBlocks');
   if(runner&&Object.hasOwn(runner,'reviewEffectIds'))runnerKeys.push('reviewEffectIds');
@@ -300,6 +301,9 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'qaAllowsSymlinks'))need(typeof runner.qaAllowsSymlinks==='function');
   if(Object.hasOwn(runner,'qaChangedFiles'))need(typeof runner.qaChangedFiles==='function');
   if(Object.hasOwn(runner,'qaCompletionChecks'))need(typeof runner.qaCompletionChecks==='function');
+  if(Object.hasOwn(runner,'qaCadence'))need(typeof runner.qaCadence==='function');
+  // The run's frozen N6 cadence; null keeps the historical decision and plan.
+  const qaCadence=()=>{const value=runner.qaCadence?.()??null;need(value===null||value==='feature-v1','invalid_input');return value;};
   for(const name of ['executeEffect','status','cancel','run'])need(typeof runner[name]==='function');
   if(Object.hasOwn(runner,'completionBlocks'))need(typeof runner.completionBlocks==='function');
   if(Object.hasOwn(runner,'reviewEffectIds'))need(typeof runner.reviewEffectIds==='function');
@@ -482,7 +486,11 @@ export function createCmAiConversationEntry(options) {
           // The host is constructed before N5 marks the task complete. Freeze the
           // execution plan only now, then retain it throughout this invocation.
           if(qaExecutor.prepare){
-            const prepared=json(qaExecutor.prepare());shape(prepared,['mode','caseCount','configuration']);
+            // A feature-v1 run whose QA was triggered only by five_tasks_without_qa
+            // runs a periodic plan; the recorded decision fixes it on every resume.
+            const triggeredBy=qaCadence()===null?null:findCmAiQaDecision({specsDir:options.specsDir,feature:options.feature,
+              identity:result.identity,packageDigest:result.packageDigest})?.reason??null;
+            const prepared=json(triggeredBy==='five_tasks_without_qa'?qaExecutor.prepare({periodic:true}):qaExecutor.prepare());shape(prepared,['mode','caseCount','configuration']);
             need(['commands','browser','all'].includes(prepared.mode)
               &&Number.isSafeInteger(prepared.caseCount)&&prepared.caseCount>0,'qa_plan_invalid');
             qaExecutor={...qaExecutor,...prepared};
@@ -567,6 +575,7 @@ export function createCmAiConversationEntry(options) {
               deferredCases:qaExecutor.configuration?.plan?.deferred_cases??[],
               ...(qaExecutor.configuration?.plan?.dropped_task_cases?{droppedTaskCases:qaExecutor.configuration.plan.dropped_task_cases}:{}),
               ...(qaExecutor.configuration?.plan?.dropped_task_commands?{droppedTaskCommands:qaExecutor.configuration.plan.dropped_task_commands}:{}),
+              ...(qaExecutor.configuration?.plan?.periodic_deferred_cases?{periodicDeferredCases:qaExecutor.configuration.plan.periodic_deferred_cases}:{}),
               ...(recovery?{previousTestRunId:recovery.testRunId}:{})});
             // Only an executor whose plan declares reuseCheck receives the task
             // checks; a package that no longer matches the code root yields null
@@ -771,6 +780,7 @@ export function createCmAiConversationEntry(options) {
               Promise.resolve().then(()=>{need(!controller.signal.aborted,'cancelled');
                 return decideQa(freeze({...binding,codeProject:options.codeProject,
                   changedFiles:runner.qaChangedFiles?.(operation.packageDigest)??{paths:[],source:'unavailable'},
+                  ...(qaCadence()===null?{}:{qaCadence:qaCadence()}),
                   ...(previousDecisionId===null?{}:{previousDecisionId})}),controller.signal);}),interrupted]));
             need(!controller.signal.aborted,'cancelled');
             const current=boundStatus(runner.status(),identity);

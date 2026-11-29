@@ -388,6 +388,21 @@ test('runs without the frozen reuse setting run fresh completion checks',()=>com
   assert.equal(Object.hasOwn(f.getStore().snapshot().records[0].payload.config,'completionCheckReuse'),false);
 }));
 
+// The N6 cadence is frozen the same way: only NEW V3 runs count QA per feature.
+test('the feature-v1 QA cadence is frozen at V3 creation and never gained on resume',async()=>{
+  await composedFixture(async f=>{
+    const runner=f.create();assert.equal(runner.qaCadence(),'feature-v1');
+    assert.equal(f.getStore().snapshot().records[0].payload.config.qaCadence,'feature-v1');
+    assert.equal(f.reopen().qaCadence(),'feature-v1');
+  },{version:3});
+  await composedFixture(async f=>{
+    f.options.qaCadence=false;const runner=f.create();delete f.options.qaCadence;
+    assert.equal(runner.qaCadence(),null);assert.equal(f.reopen().qaCadence(),null);
+    assert.equal(Object.hasOwn(f.getStore().snapshot().records[0].payload.config,'qaCadence'),false);
+  },{version:3});
+  await composedFixture(async f=>{assert.equal(f.create().qaCadence(),null);});
+});
+
 // A V3 run created without the frozen setting (an older run, or one created with
 // the escape hatch) never gains it on resume: completion still checks fresh.
 test('a V3 run created without reuse never gains it on resume',()=>composedFixture(async f=>{
