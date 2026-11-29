@@ -151,6 +151,25 @@ test('a journal path that is not a plain file is refused without reading it',{sk
   }
 });
 
+test('a journal is read only as the file that was checked, and only up to its checked size',t=>{
+  // Growth after the size check: the bytes appended later are not read (an unterminated
+  // tail would otherwise make the journal look incomplete).
+  const grown=path.join(temp(t,'cm-records-'),'run');start(openRefactorRecords,grown);
+  const target=path.join(grown,'execution.jsonl'),fstat=fs.fstatSync;let appended=false;
+  fs.fstatSync=(...args)=>{const stat=fstat.apply(fs,args);
+    if(!appended){appended=true;fs.fstatSync=fstat;fs.appendFileSync(target,'x'.repeat(64));}return stat;};
+  try{assert.equal(openRefactorRecords(grown).context.workflow,'fixture');}finally{fs.fstatSync=fstat;}
+  assert.ok(appended,'the growth was staged');
+  // A different, valid journal swapped in between the check and the open is refused.
+  const swapped=path.join(temp(t,'cm-records-'),'run'),other=path.join(temp(t,'cm-records-'),'run');
+  start(openRefactorRecords,swapped);start(openRefactorRecords,other,{workflow:'other'});
+  const journal=path.join(swapped,'execution.jsonl'),open=fs.openSync;let replaced=false;
+  fs.openSync=(file,...rest)=>{if(!replaced&&file===journal){replaced=true;fs.openSync=open;
+    fs.renameSync(path.join(other,'execution.jsonl'),journal);}return open.call(fs,file,...rest);};
+  try{assert.throws(()=>openRefactorRecords(swapped),{code:'refactor_journal_invalid'});}finally{fs.openSync=open;}
+  assert.ok(replaced,'the swap was staged');
+});
+
 const RELEASE_0_21_7='034d460';
 const release0217Available=spawnSync('git',['-C',repo,'cat-file','-e',`${RELEASE_0_21_7}^{commit}`]).status===0;
 test('the real 0.21.7 cm-test and cm-refactor code refuses a format-2 journal while reading',
