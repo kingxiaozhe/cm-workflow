@@ -519,6 +519,8 @@ await import(${JSON.stringify(reviewer)});
 }
 const batchLog=f=>{const file=path.join(f.specsDir,'运行日志.jsonl');return fs.existsSync(file)?fs.readFileSync(file,'utf8')
   .split('\n').filter(Boolean).map(JSON.parse).filter(row=>typeof row.phase==='string'&&row.phase.startsWith('batch_')):[];};
+// Raw log bytes: "nothing written" must also catch a reformatted row or an appended non-batch row.
+const logBytes=f=>{const file=path.join(f.specsDir,'运行日志.jsonl');return fs.existsSync(file)?fs.readFileSync(file):Buffer.alloc(0);};
 const until=async(check,ms=20000)=>{const end=Date.now()+ms;while(!check()&&Date.now()<end)await new Promise(r=>setTimeout(r,50));return check();};
 function driveAsync(f,file,operation,env){
   const child=spawn(process.execPath,[DRIVER,'--plan',file,operation],{env:{...process.env,PATH:path.join(f.root,'bin')+path.delimiter+process.env.PATH,
@@ -552,12 +554,12 @@ test('batch rate-limit retry is stale once another driver moved the batch on: no
   // Meanwhile the session advances the batch itself.
   const other=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a',permissions}),'advance');
   assert.equal(other.status,0,other.stderr);assert.equal(reviews(),2);
-  const tasks=path.join(f.specsDir,'1.work','tasks.md'),afterOther={tasks:fs.readFileSync(tasks,'utf8'),log:batchLog(f)};
+  const tasks=path.join(f.specsDir,'1.work','tasks.md'),afterOther={tasks:fs.readFileSync(tasks,'utf8'),log:logBytes(f)};
   const first=await waiting.done,result=JSON.parse(first.stdout).result;
   assert.equal(result.staleRetry,true,first.stdout);assert.equal(result.outcome,'rejected');
   assert.match(first.stderr,/状态已变，未自动重试/);
   assert.equal(reviews(),2,'no third review');
-  assert.deepEqual({tasks:fs.readFileSync(tasks,'utf8'),log:batchLog(f)},afterOther,'tasks.md and the batch log unchanged');
+  assert.deepEqual({tasks:fs.readFileSync(tasks,'utf8'),log:logBytes(f)},afterOther,'tasks.md and the run log unchanged byte for byte');
 });
 test('batch rate-limit retry stops at the round\'s second failure and does not retry again',async t=>{
   const f=fixture(t);prepared(f);f.write('develop-a2.json',develop);
