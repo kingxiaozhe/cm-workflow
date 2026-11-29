@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
@@ -57,8 +57,10 @@ function fixture(t){
   workflows:{'1.work/T-001':workflow,'1.work/T-002':workflow}};
   fs.writeFileSync(path.join(root,'run.json'),JSON.stringify(bundle));
   fs.writeFileSync(path.join(root,'control.json'),JSON.stringify(policy));
-  fs.writeFileSync(path.join(root,'review.json'),JSON.stringify({model:'fixture',preflight:{passed:true,cli_model:'fixture',
-    prompt_transport:'stdin',config_fingerprint:configFingerprint({cwd:codeProject,model:'fixture'})}}));
+  // Preflight receipt bound to a code version's reviewer arguments (default: the current code).
+  const writeReview=(fingerprint=configFingerprint)=>fs.writeFileSync(path.join(root,'review.json'),JSON.stringify({model:'fixture',
+    preflight:{passed:true,cli_model:'fixture',prompt_transport:'stdin',config_fingerprint:fingerprint({cwd:codeProject,model:'fixture'})}}));
+  writeReview();
   // Fixture Codex reviewer: approves, except T-002 while the reject marker exists.
   fs.writeFileSync(path.join(bin,'codex'),`#!${process.execPath}
 const fs=require('node:fs');let prompt='';process.stdin.on('data',part=>prompt+=part);process.stdin.on('end',()=>{
@@ -87,7 +89,7 @@ const fs=require('node:fs');let prompt='';process.stdin.on('data',part=>prompt+=
   const drive=(workflowRoot=repo)=>spawnSync(process.execPath,[path.join(workflowRoot,'scripts/cm-ai-batch-drive.mjs'),'--plan',plan,'advance'],
     {encoding:'utf8',timeout:120000,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,
       CM_WORKFLOW_HOME:path.join(root,'home'),CM_WORKFLOW_LOG_HOME:path.join(root,'logs')}});
-  return {root,specsDir,codeProject,bundle,reject,writePlan,drive,log:path.join(specsDir,'运行日志.jsonl')};
+  return {root,specsDir,codeProject,bundle,reject,writePlan,writeReview,drive,log:path.join(specsDir,'运行日志.jsonl')};
 }
 // The plan digest and worktree segment exactly as f73402d computed them.
 const legacyPlanDigest=bundle=>digest({...bundle.batch,controlPolicy:policy});
@@ -139,15 +141,18 @@ test('a batch whose pre-upgrade host wrote batch_start and stopped before its fi
 
 const legacyAvailable=spawnSync('git',['-C',repo,'cat-file','-e',`${LEGACY_COMMIT}^{commit}`]).status===0;
 test('a batch the f73402d code really ran to mid-member resumes on the new code with unchanged fingerprints to run_done',
-  {skip:legacyAvailable?false:`${LEGACY_COMMIT} 不在本地历史（浅克隆），跳过真实旧代码运行`,timeout:300000},t=>{
+  {skip:legacyAvailable?false:`${LEGACY_COMMIT} 不在本地历史（浅克隆），跳过真实旧代码运行`,timeout:300000},async t=>{
   const old=fs.mkdtempSync(path.join(os.tmpdir(),'cm-upgrade-old-'));t.after(()=>fs.rmSync(old,{recursive:true,force:true}));
   const archive=spawnSync('sh',['-c',`git -C "$1" archive ${LEGACY_COMMIT} | tar -x -C "$2"`,'archive',repo,old],{encoding:'utf8'});
   assert.equal(archive.status,0,archive.stderr);
   const f=fixture(t);fs.writeFileSync(f.reject,'');
+  // The pre-upgrade host only accepts a receipt for its own reviewer arguments; 813b9d0 later
+  // changed them, so the receipt is the one f73402d's preflight would have written.
+  f.writeReview((await import(pathToFileURL(path.join(old,'runtime/js/cm-ai/codex-config.mjs')).href)).configFingerprint);
   // Pre-upgrade run: T-001 done and handed off, T-002 stopped after a changes_requested review.
   const first=f.drive(old);assert.equal(first.status,0,first.stderr);
   const stopped=lastResult(first);
-  assert.deepEqual([stopped.state,stopped.code,stopped.identity.taskId],['changes_requested','revision_answer_required','T-002']);
+  assert.deepEqual([stopped.state,stopped.code,stopped.identity?.taskId],['changes_requested','revision_answer_required','T-002']);
   const before=batchRows(f),states=memberStates(f);
   assert.deepEqual(before.map(row=>row.phase),['batch_start','batch_task_committed','batch_handoff']);
   // The hand-written archive above matches the real one: same row keys, same digest formula.
@@ -158,6 +163,8 @@ test('a batch the f73402d code really ran to mid-member resumes on the new code 
   for(const state of Object.values(states))assert.deepEqual(Object.keys(state.fingerprints).sort(),['config','inputs','workflow']);
   // Upgrade: the T-002 author answers the review; the reviewer now approves.
   fs.rmSync(f.reject);
+  // Documented upgrade step (CHANGELOG, 813b9d0): re-run the preflight with the same config.
+  f.writeReview();
   const answers=path.join(f.root,'answers/1.work/T-002');
   fs.writeFileSync(path.join(answers,'develop-a2.json'),JSON.stringify({...develop,edits:{'other.mjs':'second.txt'}}));
   fs.writeFileSync(path.join(answers,'second.txt'),'export const other = 2;\n');
