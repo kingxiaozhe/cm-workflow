@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
@@ -58,8 +58,10 @@ function fixture(t){
   workflows:{'1.work/T-001':workflow,'1.work/T-002':workflow}};
   fs.writeFileSync(path.join(root,'run.json'),JSON.stringify(bundle));
   fs.writeFileSync(path.join(root,'control.json'),JSON.stringify(policy));
-  fs.writeFileSync(path.join(root,'review.json'),JSON.stringify({model:'fixture',preflight:{passed:true,cli_model:'fixture',
-    prompt_transport:'stdin',config_fingerprint:configFingerprint({cwd:codeProject,model:'fixture'})}}));
+  // Preflight receipt bound to a code version's reviewer arguments (default: the current code).
+  const writeReview=(fingerprint=configFingerprint)=>fs.writeFileSync(path.join(root,'review.json'),JSON.stringify({model:'fixture',
+    preflight:{passed:true,cli_model:'fixture',prompt_transport:'stdin',config_fingerprint:fingerprint({cwd:codeProject,model:'fixture'})}}));
+  writeReview();
   // Fixture Codex reviewer: approves, except T-002 while the reject marker exists.
   fs.writeFileSync(path.join(bin,'codex'),`#!${process.execPath}
 const fs=require('node:fs');let prompt='';process.stdin.on('data',part=>prompt+=part);process.stdin.on('end',()=>{
@@ -88,11 +90,19 @@ const fs=require('node:fs');let prompt='';process.stdin.on('data',part=>prompt+=
   const drive=(workflowRoot=repo)=>spawnSync(process.execPath,[path.join(workflowRoot,'scripts/cm-ai-batch-drive.mjs'),'--plan',plan,'advance'],
     {encoding:'utf8',timeout:120000,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,
       CM_WORKFLOW_HOME:path.join(root,'home'),CM_WORKFLOW_LOG_HOME:path.join(root,'logs')}});
-  return {root,specsDir,codeProject,bundle,reject,writePlan,drive,log:path.join(specsDir,'运行日志.jsonl')};
+  return {root,specsDir,codeProject,bundle,reject,writePlan,writeReview,drive,log:path.join(specsDir,'运行日志.jsonl')};
 }
 // The plan digest and worktree segment exactly as f73402d computed them.
 const legacyPlanDigest=bundle=>digest({...bundle.batch,controlPolicy:policy});
 const legacySegment=id=>`${id.slice(0,8).replace(/\./g,'-')}-${createHash('sha256').update(id).digest('hex').slice(0,12)}`;
+// The log is append-only: the pre-upgrade text must stay the exact prefix, byte for byte
+// (comparing parsed rows would miss a rewrite that only changes spacing or key order).
+// Raw bytes, not decoded text: decoding maps invalid UTF-8 and U+FFFD to the same character.
+const assertLogPrefix=(f,before,message)=>{
+  const bytes=fs.readFileSync(f.log);
+  assert.ok(bytes.length>before.length,'the upgraded run appended rows');
+  assert.deepEqual(bytes.subarray(0,before.length),before,message);
+};
 const batchRows=f=>fs.readFileSync(f.log,'utf8').trim().split('\n').map(line=>JSON.parse(line))
   .filter(row=>row.run_id===batchId&&row.event==='decision'&&row.phase.startsWith('batch_'));
 const memberStates=f=>{
@@ -135,21 +145,24 @@ test('a batch whose pre-upgrade host wrote batch_start and stopped before its fi
   const result=resumeToDone(f);
   assert.equal(result.state,'run_done',JSON.stringify(result).slice(0,800));
   assertLegacyCompletion(f,planDigest);
-  assert.equal(batchRows(f)[0].event_id,row.event_id,'the original batch_start row is kept, not rewritten');
+  assertLogPrefix(f,Buffer.from(JSON.stringify(row)+'\n'),'the original batch_start row is kept byte for byte, not rewritten');
 });
 
 const legacyAvailable=spawnSync('git',['-C',repo,'cat-file','-e',`${LEGACY_COMMIT}^{commit}`]).status===0;
 test('a batch the f73402d code really ran to mid-member resumes on the new code with unchanged fingerprints to run_done',
-  {skip:legacyAvailable?false:`${LEGACY_COMMIT} 不在本地历史（浅克隆），跳过真实旧代码运行`,timeout:300000},t=>{
+  {skip:legacyAvailable?false:`${LEGACY_COMMIT} 不在本地历史（浅克隆），跳过真实旧代码运行`,timeout:300000},async t=>{
   const old=fs.mkdtempSync(path.join(os.tmpdir(),'cm-upgrade-old-'));t.after(()=>fs.rmSync(old,{recursive:true,force:true}));
   const archive=spawnSync('sh',['-c',`git -C "$1" archive ${LEGACY_COMMIT} | tar -x -C "$2"`,'archive',repo,old],{encoding:'utf8'});
   assert.equal(archive.status,0,archive.stderr);
   const f=fixture(t);fs.writeFileSync(f.reject,'');
+  // The pre-upgrade host only accepts a receipt for its own reviewer arguments; 813b9d0 later
+  // changed them, so the receipt is the one f73402d's preflight would have written.
+  f.writeReview((await import(pathToFileURL(path.join(old,'runtime/js/cm-ai/codex-config.mjs')).href)).configFingerprint);
   // Pre-upgrade run: T-001 done and handed off, T-002 stopped after a changes_requested review.
   const first=f.drive(old);assert.equal(first.status,0,first.stderr);
   const stopped=lastResult(first);
-  assert.deepEqual([stopped.state,stopped.code,stopped.identity.taskId],['changes_requested','revision_answer_required','T-002']);
-  const before=batchRows(f),states=memberStates(f);
+  assert.deepEqual([stopped.state,stopped.code,stopped.identity?.taskId],['changes_requested','revision_answer_required','T-002']);
+  const before=batchRows(f),beforeLog=fs.readFileSync(f.log),states=memberStates(f);
   assert.deepEqual(before.map(row=>row.phase),['batch_start','batch_task_committed','batch_handoff']);
   // The hand-written archive above matches the real one: same row keys, same digest formula.
   assert.deepEqual(Object.keys(before[0]).sort(),LEGACY_START_KEYS);
@@ -159,13 +172,15 @@ test('a batch the f73402d code really ran to mid-member resumes on the new code 
   for(const state of Object.values(states))assert.deepEqual(Object.keys(state.fingerprints).sort(),['config','inputs','workflow']);
   // Upgrade: the T-002 author answers the review; the reviewer now approves.
   fs.rmSync(f.reject);
+  // Documented upgrade step (CHANGELOG, 813b9d0): re-run the preflight with the same config.
+  f.writeReview();
   const answers=path.join(f.root,'answers/1.work/T-002');
   fs.writeFileSync(path.join(answers,'develop-a2.json'),JSON.stringify({...develop,edits:{'other.mjs':'second.txt'}}));
   fs.writeFileSync(path.join(answers,'second.txt'),'export const other = 2;\n');
   const result=resumeToDone(f);
   assert.equal(result.state,'run_done',JSON.stringify(result).slice(0,800));
   assertLegacyCompletion(f,before[0].plan_digest);
-  assert.deepEqual(batchRows(f).slice(0,3),before,'the pre-upgrade rows are kept byte for byte');
+  assertLogPrefix(f,beforeLog,'the pre-upgrade log rows are kept byte for byte');
   const after=memberStates(f);
   for(const [runId,state] of Object.entries(states))
     assert.deepEqual(after[runId].fingerprints,state.fingerprints,`${runId} keeps its pre-upgrade fingerprints`);

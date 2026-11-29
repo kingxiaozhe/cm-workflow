@@ -540,6 +540,8 @@ await import(${JSON.stringify(reviewer)});
 }
 const batchLog=f=>{const file=path.join(f.specsDir,'运行日志.jsonl');return fs.existsSync(file)?fs.readFileSync(file,'utf8')
   .split('\n').filter(Boolean).map(JSON.parse).filter(row=>typeof row.phase==='string'&&row.phase.startsWith('batch_')):[];};
+// Raw log bytes: "nothing written" must also catch a reformatted row or an appended non-batch row.
+const logBytes=f=>{const file=path.join(f.specsDir,'运行日志.jsonl');return fs.existsSync(file)?fs.readFileSync(file):Buffer.alloc(0);};
 const until=async(check,ms=20000)=>{const end=Date.now()+ms;while(!check()&&Date.now()<end)await new Promise(r=>setTimeout(r,50));return check();};
 function driveAsync(f,file,operation,env){
   const child=spawn(process.execPath,[DRIVER,'--plan',file,operation],{env:{...process.env,PATH:path.join(f.root,'bin')+path.delimiter+process.env.PATH,
@@ -550,7 +552,7 @@ function driveAsync(f,file,operation,env){
 test('batch driver waits out a member review rate limit and redispatches only that review with retry_review',async t=>{
   const f=fixture(t);prepared(f);f.write('develop-a2.json',develop);
   const reviews=rateLimitedReviewer(f,1),permissions=['--allow-qa','--review-config','review.json'];
-  const tasks=path.join(f.specsDir,'1.work','tasks.md'),before=fs.readFileSync(tasks,'utf8');
+  const tasks=path.join(f.specsDir,'1.work','tasks.md'),before=fs.readFileSync(tasks);
   const run=await driveAsync(f,f.plan({permissions}),'advance',{CM_DRIVE_RATE_LIMIT_DELAYS_MS:'300,300,300'}).done;
   assert.equal(run.status,0,run.stderr);
   assert.match(run.stderr,/审查被限流（reviewer_rate_limited），1 秒后在原运行自动重派审查（第 1\/3 次）/);
@@ -559,7 +561,7 @@ test('batch driver waits out a member review rate limit and redispatches only th
   assert.equal(result.state,'approved',run.stdout);assert.equal(result.taskKey,key);assert.equal(result.operation,'decision');
   // The batch's next step, not the member's complete: send advance from the batch entry.
   assert.equal(result.pendingAction,'advance');assert.match(result.guidance.nextStep,/从批次入口发送 advance/);
-  assert.equal(reviews(),2);assert.equal(fs.readFileSync(tasks,'utf8'),before);
+  assert.equal(reviews(),2);assert.deepEqual(fs.readFileSync(tasks),before);
   assert.deepEqual(batchLog(f).map(row=>row.phase),['batch_start']);
   // The next advance continues the batch as usual.
   const next=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a',permissions}),'advance');
@@ -573,12 +575,12 @@ test('batch rate-limit retry is stale once another driver moved the batch on: no
   // Meanwhile the session advances the batch itself.
   const other=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a',permissions}),'advance');
   assert.equal(other.status,0,other.stderr);assert.equal(reviews(),2);
-  const tasks=path.join(f.specsDir,'1.work','tasks.md'),afterOther={tasks:fs.readFileSync(tasks,'utf8'),log:batchLog(f)};
+  const tasks=path.join(f.specsDir,'1.work','tasks.md'),afterOther={tasks:fs.readFileSync(tasks),log:logBytes(f)};
   const first=await waiting.done,result=JSON.parse(first.stdout).result;
   assert.equal(result.staleRetry,true,first.stdout);assert.equal(result.outcome,'rejected');
   assert.match(first.stderr,/状态已变，未自动重试/);
   assert.equal(reviews(),2,'no third review');
-  assert.deepEqual({tasks:fs.readFileSync(tasks,'utf8'),log:batchLog(f)},afterOther,'tasks.md and the batch log unchanged');
+  assert.deepEqual({tasks:fs.readFileSync(tasks),log:logBytes(f)},afterOther,'tasks.md and the run log unchanged byte for byte');
 });
 test('batch rate-limit retry stops at the round\'s second failure and does not retry again',async t=>{
   const f=fixture(t);prepared(f);f.write('develop-a2.json',develop);
