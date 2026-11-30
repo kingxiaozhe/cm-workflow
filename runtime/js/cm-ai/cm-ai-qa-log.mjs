@@ -290,11 +290,31 @@ const legacyEligible=(row,environment)=>!row.sourceChanged&&(
 
 // The executor's report format: one JSON row per `## {id}` section after the summary.
 // deferred_cases and not_applicable (cases bound only to dropped tasks) are lists, not rows.
+// Sections beside the case rows. The two notes sections (feature-v1 runs) carry a `/`,
+// which no case or command id can, so a command named like them stays a case row.
+export const QA_REPORT_NOTE_SECTIONS=Object.freeze({coverage:'notes/acceptance_coverage',needs:'notes/blocked_needs'});
+const REPORT_NOTES=['deferred_cases','not_applicable',...Object.values(QA_REPORT_NOTE_SECTIONS)];
+// What a BLOCKED round of a feature-v1 run is missing, read from the report its
+// complete row binds. An explanation only: any problem reading it yields [] and never
+// changes the verified result.
+export function readCmAiQaBlockedNeeds(input){
+  try{
+    const {status,report}=inspectQaResult(input,false,false,true);
+    if(status!=='blocked')return [];
+    need(fs.statSync(report).size<=1024*1024,'qa_report_invalid');
+    const head=`${QA_REPORT_NOTE_SECTIONS.needs}\n`;
+    const section=fs.readFileSync(report,'utf8').split(/^## /m).slice(1).find(item=>item.startsWith(head));
+    if(section===undefined)return [];
+    const value=JSON.parse(section.slice(head.length));
+    return Array.isArray(value)&&value.every(item=>item!==null&&typeof item==='object'&&typeof item.need==='string'
+      &&typeof item.detail==='string'&&Array.isArray(item.cases))?value:[];
+  }catch{return [];}
+}
 function readReportCases(text,code){
   return text.split(/^## /m).slice(1).flatMap(section=>{
     const split=section.indexOf('\n'),name=section.slice(0,split);
     const row=JSON.parse(section.slice(split+1));
-    if(['deferred_cases','not_applicable'].includes(name)&&Array.isArray(row))return [];
+    if(REPORT_NOTES.includes(name)&&Array.isArray(row))return [];
     need(row.id===name&&['commands','logic','browser'].includes(row.kind),code);id(row.id);return [row];
   });
 }
@@ -817,7 +837,7 @@ export function readCmAiQaFailureHistory(input) {
   return inspectQaResult(input,true,true);
 }
 
-function inspectQaResult(input,failureSource,historical=false) {
+function inspectQaResult(input,failureSource,historical=false,withReport=false) {
   shape(input,['specsDir','feature','identity','packageDigest','testRunId']);
   text(input.specsDir);text(input.feature);validIdentity(input.identity);hex(input.packageDigest);id(input.testRunId);
   const log=path.join(path.resolve(input.specsDir),'运行日志.jsonl');
@@ -879,5 +899,5 @@ function inspectQaResult(input,failureSource,historical=false) {
       qaDecisionId:decisionId,qaRound:start.attempt,report,
       counts:{total:complete.case_count,passed:complete.passed,failed:complete.failed,blocked:complete.blocked}});
   }
-  return Object.freeze({status});
+  return Object.freeze(withReport?{status,report}:{status});
 }

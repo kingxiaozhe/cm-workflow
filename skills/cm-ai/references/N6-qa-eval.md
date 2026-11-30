@@ -70,6 +70,7 @@ taskIds 全部是 `[DROPPED]` 任务的用例（blocking 与否）不适用：�
 并行成员（2 人及以上同组开发）沿用原 `parallel_member_deferred` 延后合同，新行同样为 `score: null`；合并后末任务触发 feature QA。
 单独在 worktree 开发的 1 人组成员不适用该延后，按上表固定必跑点判定，触发时在其 worktree 执行，通过后才合并。批次没有 QA 修复出口，
 生成器与宿主用本表规则预先把可能触发的任务留在主目录；预测落空且 QA 失败时批次停在 `batch_solo_qa_failed`（见 docs/js-workflow-control.md「1 人组」）。
+新运行（`feature-v1`）开工时列验收对照：每条 AC 标 planned/later/not_selected/dropped/no_case，只写进 QA 报告；结果 BLOCKED 时报告与返回值用中文列出缺什么及对应用例，只解释、不改结论（细节见 docs/js-workflow-control.md「QA 节奏」）。
 旧整数行继续按原 4–20 范围与状态约束读取；旧日志和旧 METRICS 不改写，已绑定决策不重新裁决。三种 status 的新行均可使用 null，不新增运行协议号。
 
 ## 触发格式

@@ -3,7 +3,7 @@ import {inspectCmAiAdmission,matchesCmAiTaskSelection,selectedFeature} from './c
 import {inspectCmAiContextRefresh,inspectCmAiTaskLearningInput} from './cm-ai-context-refresh.mjs';
 import {findCmAiQaDecision,inspectCmAiQaDecision,inspectCmAiQaResult,recordCmAiQaDecision,
   latestCmAiQaRun,recordCmAiQaRun,inspectCmAiQaRecovery,inspectCmAiQaConfigurationRecovery,timedOutQaDecision,
-  replacesTimedOutQaDecision,validEnvironmentFailureReason} from './cm-ai-qa-log.mjs';
+  replacesTimedOutQaDecision,validEnvironmentFailureReason,readCmAiQaBlockedNeeds} from './cm-ai-qa-log.mjs';
 import {recordCmAiRunDone} from './cm-ai-run-finalizer.mjs';
 import {releaseVerifiedQaResources} from './qa-resource-release.mjs';
 import {QA_MAX_ROUNDS} from './qa-round-budget.mjs';
@@ -490,7 +490,9 @@ export function createCmAiConversationEntry(options) {
             // runs a periodic plan; the recorded decision fixes it on every resume.
             const triggeredBy=qaCadence()===null?null:findCmAiQaDecision({specsDir:options.specsDir,feature:options.feature,
               identity:result.identity,packageDigest:result.packageDigest})?.reason??null;
-            const prepared=json(triggeredBy==='five_tasks_without_qa'?qaExecutor.prepare({periodic:true}):qaExecutor.prepare());shape(prepared,['mode','caseCount','configuration']);
+            // feature-v1 runs also note acceptance coverage and, when BLOCKED, what is missing.
+            const choice={...(triggeredBy==='five_tasks_without_qa'?{periodic:true}:{}),...(qaCadence()===null?{}:{coverage:true})};
+            const prepared=json(Object.keys(choice).length?qaExecutor.prepare(choice):qaExecutor.prepare());shape(prepared,['mode','caseCount','configuration']);
             need(['commands','browser','all'].includes(prepared.mode)
               &&Number.isSafeInteger(prepared.caseCount)&&prepared.caseCount>0,'qa_plan_invalid');
             qaExecutor={...qaExecutor,...prepared};
@@ -821,7 +823,12 @@ export function createCmAiConversationEntry(options) {
           pendingAction:fixHandoff.status==='authorization_required'?'fix_authorization':
             fixHandoff.status==='dispatch_required'?'fix_dispatch':'none'});
       }
+      // feature-v1: say in plain words what the BLOCKED round is missing.
+      const blockedNeeds=code==='qa_result_blocked'&&qaCadence()!==null
+        ?readCmAiQaBlockedNeeds({specsDir:options.specsDir,feature:options.feature,identity,
+          packageDigest:operation.packageDigest,testRunId:operation.testRunId}):[];
       return freeze({...summary(operation,{...status,code},'verified'),
+        ...(blockedNeeds.length?{qaBlockedNeeds:blockedNeeds}:{}),
         ...(code==='qa_result_blocked'&&rerunBlockedQa?{pendingAction:'qa'}:{})});
     }
     if(operation.operation==='context_refresh'){

@@ -1036,6 +1036,16 @@ QA 节奏 `feature-v1` 只对新运行生效：V3 任务运行新建时 journal 
 整批为 `legacy`，否则 `feature-v1`（只有空 store 不算旧成员）。推算复核、`batch_start`（仅 `feature-v1` 时写字段）与成员打开时传的 `batchQaCadence` 都用它，新建与空 store 恢复都按它冻结。
 每次操作取得 `batch.lock` 后、以及每次打开成员前（含锁外的控制目标预览）重读一次；与宿主启动时不同（另一个驾驶员其间建了成员或写了 `batch_start`）即以 `batch_qa_cadence_changed` 拒绝（附重启提示），
 重启批次宿主按新记录复核。新旧两版宿主同时驱动同一批次时，锁外打开成员仍有极短的时间差，属于不支持的用法。
+`feature-v1` 运行开工时入口还以 `prepare({coverage:true})` 算验收对照（`qa-plan-notes.mjs`）：requirements/design/tasks 声明的每条 AC
+（只有全部声明都写 `NOT_APPLICABLE` 才跳过，任一处普通声明即保留）标为 `planned`（本轮有用例跑）、`later`（适用用例在等未完成任务或定期延后）、
+`not_selected`（绑定的用例既非 blocking 也不在 tests 策略内）、`dropped`（用例只绑 [DROPPED] 任务，报告列为不适用）、`no_case`（没有用例）。
+本轮 BLOCKED 时另按缺口归类，每类一条中文说明及对应用例：缺测试命令、命令超时、逻辑用例没映射命令、[需确认]、没接入浏览器或设备执行方、
+执行方说环境不可用及原话、实际环境与登记不一致及应有的 kind/carrier/target、证据或清理缺失、超时、代码中途改动等；浏览器用例优先用执行器自己判的原因
+（只在旁路传给说明，不写进用例行）；宿主占位行按没有 `exitCode` 识别，同名的声明命令仍按命令归类。
+两者只进报告：开头各一行（「Acceptance coverage at QA start」「Blocked because」）及 `## notes/acceptance_coverage`、`## notes/blocked_needs` 两节，
+节名带 `/`，与任何用例或命令编号都不会重名；计划、start 行和用例行都不带它们，所以不占计划、日志行的大小预算，计划摘要也不变。
+说明会让报告超过 1 MiB 时整体省略，放得下时写一行「QA notes omitted」，连这一行也放不下就不写（`qaBlockedNeeds` 此时为空，结果照常登记）。`qa_result` 返回 `qaBlockedNeeds`，从本轮完成行绑定的报告读，读不出就是空，不影响结果。
+都只解释，不改任何用例结论；重跑读取跳过这两节，与 `deferred_cases` 相同；执行方原话压成一行。
 没有 `qaCadence` 的运行行为不变。
 
 正式 runner 的 `qaChangedFiles(packageDigest)` 只读返回审查包的 `changes` 路径；该清单来自编辑前基线与实际内容，
