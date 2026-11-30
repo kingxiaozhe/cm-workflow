@@ -8,6 +8,7 @@ const deliveryMessages={
   check_output_out_of_scope:['检查产生了任务范围外的改动。','核对并处理检查产物；保留用户改动，不擅自扩大范围'],
   develop_empty_changes:['交付没有产生可审查的实际改动。','核对任务要求并提供实际修改'],
   develop_unchanged_after_review:['交付没有处理上一轮审查要求。','处理原审查 findings 后提供本轮修改'],
+  develop_continuation_scope_mismatch:['第三次受控审查的补正改动了第 2 轮已审文件以外的文件，或漏掉了其中的改动。','只在第 2 轮已审的同一批文件内补正（reason 列出多出 + 与缺少 - 的路径）'],
   develop_requirement_missing:['交付后缺少要求保留的文件。','恢复 reason 指出的必要文件'],
   bootstrap_verification_failed:['项目规则验证未通过。','根据规则验证证据修正草稿或检查环境'],
   develop_answer_invalid:['开发应答未通过交付合同校验（如 application.note 过长），代码已保留、尚未进入审查。','按 reason 中的字段上限重新应答'],
@@ -103,6 +104,7 @@ export function projectOperatorGuidance(result,options={}){
   const guidance=operatorGuidance(result,{...context,...options});
   return guidance?{...result,guidance}:result;
 }
+const CONTINUATION_LAUNCH='只读 status，把 launchControlTarget 完整保存到文件，以原策略和配置 --mode resume 加 --expected-control FILE、--review-continuation 与单行 --review-continuation-reason 启动一次，追加授权后去掉这三项再 advance；snapshot_changed 时停止，不自动刷新。';
 const fixedTarget='先只读 status，展示并核对 controlTarget 与恢复动作，按当前对话的具体决定完整固定为 expectedControl；发送 version:2 和单行 reason；snapshot_changed 时停止，不自动刷新目标重试';
 function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',surface='single'}={}){
   const v2=protocol==='v2',batch=surface==='batch';
@@ -197,6 +199,15 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
   if(state==='blocked'&&action==='complete')return explain('完成前复核受阻，已有审查结论不能直接当作任务完成。',
     '核对 reason 中的检查或文件变化；满足原完成条件后，在原运行发送 complete，不重新开发。',
     'complete',['原 run 与已审交接、范围和包绑定不变','使用当前 packageDigest；由宿主重新核对完成条件']);
+  if(state==='blocked'&&code==='review_limit'){
+    const continuation=result.reviewLimitCard?.exits?.find(e=>e.id==='review_continuation')?.available===true;
+    return explain('第 2 轮独立审查仍要求修改，本运行两轮审查已用完，任务没有完成。',
+      `先读决策卡，对照两轮审查意见、检查实跑结果和改动清单再定出口；本卡不放行，也不增加审查轮次。${supersede}`
+      +(continuation&&v2&&!batch?`或者经用户批准使用本运行的第三次受控审查（每任务最多一次）：${CONTINUATION_LAUNCH}`:''),
+      null,supersedePrerequisites);
+  }
+  if(state==='blocked'&&code==='review_continuation_rejected')return explain('第三次受控审查仍未通过，本任务的续审额度已用完，任务没有完成。',
+    `先读决策卡，对照三次审查意见；本运行不再开发或审查。${supersede}`,null,supersedePrerequisites);
   if(code==='review_redispatch_limit')return explain('本轮独立审查已无结论重派 2 次，不再重派；这不计为审查轮次。',
     `先查清审查进程为何一直没有结论（登录、额度、网络或审查答复格式）；${supersede}`,
     null,supersedePrerequisites);
@@ -227,6 +238,12 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
 // Static instructions plus bounded host-formatted diagnostics; never raw
 // provider output. The structured explanation does not authorize an operation.
 export function guidanceText(result){
+  const text=baseGuidanceText(result);
+  if(text===null||!REVIEW_LIMIT_CARD_CODES.has(result.code)&&result.code!=='review_publication_required')return text;
+  const card=reviewLimitCardLines(result.reviewLimitCard);
+  return card.length?`${text}\n${card.join('\n')}`:text;
+}
+function baseGuidanceText(result){
   if(result?.workflow!=='cm-ai')return null;
   const guidance=result?.guidance;
   const bounded=value=>safeLine(value)&&Buffer.byteLength(value,'utf8')<=2000;
@@ -290,6 +307,81 @@ function renderBatchOperatorGuidance(result,{taskKey=null,protocol='legacy'}={})
   if(g.recoveryOperation)return explain(g.summary,
     '批次入口不支持此成员恢复操作；先核对原成员运行与 reason，不通过 advance 重派或新建运行绕过。');
   return g;
+}
+
+// review_limit decision card. Presentation of already replayed evidence only: it
+// grants nothing, keeps the two-round limit, and names every missing fact.
+export const REVIEW_LIMIT_CARD_CODES=new Set(['review_limit','review_continuation_rejected']);
+const CARD_FINDINGS=8,CARD_CHANGES=20,CARD_TEXT=240;
+const cardText=value=>{
+  const flat=String(value??'').replace(/[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]+/g,' ').trim();
+  let text='';for(const char of flat){if(text.length>=CARD_TEXT){text+='…';break;}text+=char;}
+  return text;
+};
+const HUMAN_CORRECTION_NA='人工补正（docs/human-correction.md）与兼容受控补正只适用于兼容任务门禁，不能完成 cm-ai 运行';
+export function reviewLimitCard(evidence,{continuation=null}={}){
+  const missing=[],valid=evidence&&typeof evidence==='object';
+  if(!valid)missing.push('运行回放证据（无法读取，以下各项均未确认）');
+  const receipts=valid&&Array.isArray(evidence.rounds)?evidence.rounds:[];
+  if(valid&&receipts.length<2)missing.push(`审查回执（只找到 ${receipts.length} 份，应有 2 份）`);
+  const round1Paths=new Set((receipts[0]?.findings??[]).map(f=>f.path));
+  const rounds=receipts.map((r,index)=>{
+    const findings=Array.isArray(r.findings)?r.findings:[];
+    return Object.freeze({round:index+1,attempt:r.attempt,verdict:r.verdict,summary:cardText(r.summary),
+      findingsTotal:findings.length,
+      findings:Object.freeze(findings.slice(0,CARD_FINDINGS).map(f=>Object.freeze({id:cardText(f.id),severity:f.severity,
+        path:cardText(f.path),message:cardText(f.message),...(index>0?{sameFileAsRound1:round1Paths.has(f.path)}:{})})))});
+  });
+  const checks=valid&&Array.isArray(evidence.checks)?evidence.checks:null;
+  const changes=valid&&Array.isArray(evidence.changes)?evidence.changes:null;
+  if(valid&&checks===null)missing.push('最后一轮审查包（检查实跑结果）');
+  if(valid&&changes===null)missing.push('最后一轮审查包（改动清单）');
+  const names={handoff:'交付记录 handoff',review:'审查报告',correction_record:'补正记录',receipt:'封存回执'};
+  for(const file of valid&&Array.isArray(evidence.files)?evidence.files:[])
+    if(!file.present)missing.push(file.round===3?`第三次受控审查的${names[file.kind]??file.kind}文件`
+      :`第 ${file.round} 轮${names[file.kind]??file.kind}文件`);
+  const exits=[
+    Object.freeze({id:'supersede',available:true,description:'保留本运行全部记录，经用户批准后以新 runId 重开同一任务；新运行从第 1 轮开始，第 2 轮意见只作参考带入'}),
+    Object.freeze({id:'review_continuation',available:continuation?.available===true,
+      description:continuation?.available===true?'第三次受控审查：原文件范围内补正一次、重跑检查、再做一次 fresh 独立审查；每任务最多一次'
+        :cardText(continuation?.reason??'当前运行未提供第三次受控审查（仅新版单任务运行）')}),
+    Object.freeze({id:'human_correction',available:false,description:HUMAN_CORRECTION_NA}),
+  ];
+  return Object.freeze({version:1,kind:'review_limit_decision',readOnly:true,authorizationGranted:false,dispatchedCalls:0,
+    rounds:Object.freeze(rounds),
+    // Which review saw this package: the third controlled review keeps attempt 2.
+    checks:checks===null?null:Object.freeze({fromAttempt:evidence.packageAttempt??null,
+      fromReview:(()=>{const index=receipts.findLastIndex(r=>r.packageDigest===evidence.packageDigest);return index<0?null:index+1;})(),
+      items:Object.freeze(checks.map(c=>Object.freeze({id:cardText(c.id),outcome:c.outcome})))}),
+    changes:changes===null?null:Object.freeze({total:changes.length,
+      items:Object.freeze(changes.slice(0,CARD_CHANGES).map(c=>Object.freeze({path:cardText(c.path),kind:c.kind})))}),
+    missing:Object.freeze(missing),exits:Object.freeze(exits)});
+}
+const OUTCOME={passed:'PASS',failed:'FAIL',unavailable:'UNAVAILABLE'},KIND={created:'新增',modified:'修改',deleted:'删除'};
+export function reviewLimitCardLines(card){
+  if(!card||card.version!==1||card.kind!=='review_limit_decision'||card.authorizationGranted!==false)return [];
+  const lines=['决策卡（只读，不放行，不改变两轮上限）：'];
+  // Missing facts and exits first: long reviewer text must never crowd them out.
+  if(card.missing.length)lines.push(`缺少：${card.missing.join('；')}`);
+  lines.push(`可用出口：${card.exits.filter(e=>e.available).map(e=>`${e.id}（${e.description}）`).join('；')||'无'}`);
+  lines.push(`不可用：${card.exits.filter(e=>!e.available).map(e=>`${e.id}（${e.description}）`).join('；')}`);
+  // Every round's one-line comparison before checks, changes and detail, so truncation only drops detail.
+  const title=r=>`第 ${r.round} 次审查${r.round===3?'（第三次受控审查）':''}`;
+  for(const r of card.rounds){
+    const repeated=r.findings.filter(f=>f.sameFileAsRound1).length;
+    lines.push(`${title(r)} ${r.verdict}，${r.findingsTotal} 条意见`+(r.round>1&&r.findings.length?`（${repeated}/${r.findings.length} 条落在第 1 次已指出的文件）`:'')+`：${r.summary}`);
+  }
+  lines.push(card.checks?`检查实跑（${card.checks.fromReview?`第 ${card.checks.fromReview} 次审查的审查包`:`第 ${card.checks.fromAttempt??'?'} 轮交付，未送审`}）：${card.checks.items.map(c=>`${c.id} ${OUTCOME[c.outcome]??'UNKNOWN'}`).join('；')||'无'}`
+    :'检查实跑：UNKNOWN');
+  lines.push(card.changes?`改动文件 ${card.changes.total} 个：${card.changes.items.map(c=>`${c.path}（${KIND[c.kind]??'未知'}）`).join('、')}${card.changes.total>card.changes.items.length?' 等':''}`
+    :'改动文件：UNKNOWN');
+  for(const r of card.rounds){
+    for(const f of r.findings)lines.push(`  - ${title(r)} ${f.severity} ${f.path}：${f.message}`);
+    if(r.findingsTotal>r.findings.length)lines.push(`  - ${title(r)}另有 ${r.findingsTotal-r.findings.length} 条，见原审查回执`);
+  }
+  let text='',out=[];
+  for(const line of lines){if(Buffer.byteLength(text+line,'utf8')>6000){out.push('…（其余见原运行记录）');break;}text+=line;out.push(line);}
+  return out;
 }
 
 // Pure formatting shared by all drivers, including partial check-only runtimes.

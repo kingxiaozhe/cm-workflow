@@ -664,3 +664,32 @@ test('after turning QA on, a wrong QA configuration is revised on the same run a
     permissions:['--review-config','review.json','--workflow-config','workflow.json']}));
   assert.equal(again.status,0,again.stderr);assert.equal(JSON.parse(again.stdout).result.state,'run_done');
 });
+
+test('third controlled review via the driver: no creation switch, grant once, answer from its own file (real CLI)',t=>withFreshCompletionChecks(()=>(t=>{
+  const f=fixture(t);
+  const write=(name,value)=>{fs.writeFileSync(path.join(f.answers,`${name}.txt`),`export const value = ${value};\n`);
+    return {...answer,edits:{'target.mjs':`${name}.txt`}};};
+  fs.writeFileSync(path.join(f.answers,'develop-a2.json'),JSON.stringify(write('round2',43)));
+  const base=['--review-config','review.json'];
+  const created=f.drive(f.plan({permissions:base}));
+  assert.equal(created.status,0,created.stderr);assert.equal(JSON.parse(created.stdout).result.code,'review_limit',created.stdout);
+  assert.match(created.stderr,/决策卡（只读/);
+  const status=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}),'status');
+  assert.equal(status.status,0,status.stderr);
+  fs.writeFileSync(path.join(f.root,'launch-target.json'),JSON.stringify(JSON.parse(status.stdout).result.launchControlTarget));
+  const grantPlan=f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:[...base,'--expected-control','launch-target.json',
+    '--review-continuation','--review-continuation-reason','Owner disputes round two; one bounded correction']});
+  const combined=f.drive(grantPlan);assert.equal(combined.status,2);assert.match(combined.stderr,/授权与推进分两次/);
+  const granted=f.drive(grantPlan,'status');
+  assert.equal(granted.status,0,granted.stderr);assert.equal(JSON.parse(granted.stdout).result.state,'changes_requested',granted.stdout);
+  // The continuation never reuses the round-2 answer the driver already applied.
+  const refused=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}));
+  assert.equal(refused.status,2,refused.stdout);assert.match(refused.stderr,/develop-a2-continuation\.json/);
+  fs.writeFileSync(path.join(f.answers,'develop-a2-continuation.json'),JSON.stringify(write('continuation',44)));
+  f.review('approved');
+  const done=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}));
+  assert.equal(done.status,0,done.stderr);
+  assert(['fixture_completed','run_done'].includes(JSON.parse(done.stdout).result.state),done.stdout);
+  assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 44;\n');
+  assert(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').includes('[x]'));
+})(t)));

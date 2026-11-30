@@ -66,6 +66,13 @@ export function verifyHostHandoff(raw){
 // of the same task forever. The receipt names the handoff it reviewed, so the two
 // cases are distinguishable without guessing from timestamps or run identity.
 export function reviewConsumedHandoff(parent,name,attempt){
+  // A third controlled review's correction handoff is sealed by the correction
+  // record that binds its digest; before that record it is a replaceable draft.
+  const correction='-controlled-correction-handoff.json';
+  if(attempt===2&&name.endsWith(correction)){
+    try{fs.lstatSync(path.join(parent,`${name.slice(0,-correction.length)}-controlled-correction.json`));return true;}
+    catch(error){if(error.code==='ENOENT')return false;throw error;}
+  }
   const suffix=`-a${attempt}-handoff.json`;
   if(!name.endsWith(suffix))return true;
   const receipt=path.join(parent,`${name.slice(0,-suffix.length)}-r${attempt}.md`);

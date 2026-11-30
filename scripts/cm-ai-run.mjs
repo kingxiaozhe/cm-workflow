@@ -306,7 +306,7 @@ export async function openControlRun(definition,mode,execution=null,options={}){
     return {...result,close:()=>{try{close();}finally{guard?.close();}}};
   }catch(error){releaseHolds();guard?.close();throw error;}
 }
-async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewedIntegration=null,batchCompletion=null,batchQaCadence=null}={},acquireGuard=async()=>{}){
+async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewContinuationReason=null,reviewedIntegration=null,batchCompletion=null,batchQaCadence=null}={},acquireGuard=async()=>{}){
   // Check before importing node:sqlite: legacy Node users get a useful error.
   if(!isSupportedExecutionPlatform())fail('unsupported_runner_platform');
   if(batchCompletion!==null&&(execution===null||parallelSelection?.group?.length<2||!parallelSelection
@@ -339,13 +339,13 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
     ||(rerunUnknownQa||rerunBlockedQa)&&(mode!=='resume'||!execution?.qaExecutor))fail('qa_recovery_authorization_required');
   const {openTaskExecutionStore}=await import('../runtime/js/cm-ai/task-owner.mjs');
   const controlPolicy=execution?.configuration?.controlPolicy??null;
-  const elevatedRecovery=scopeRevision!==null||developmentReworkReason!==null;
+  const elevatedRecovery=scopeRevision!==null||developmentReworkReason!==null||reviewContinuationReason!==null;
   const launchRecovery=qaConfigRevision!==null||rerunUnknownQa||rerunBlockedQa||specRebindReason!==null||elevatedRecovery||reviewedIntegration!==null;
   if(elevatedRecovery){
     if(!controlPolicy||mode!=='resume'||parallelSelection!==null||conversationProtection(execution)!==null
       ||protectedExecutions.has(execution)||execution.configuration.providerDevelopment)fail('recovery_launch_unavailable');
-    if([scopeRevision!==null,developmentReworkReason!==null,qaConfigRevision!==null,rerunUnknownQa,rerunBlockedQa,specRebindReason!==null].filter(Boolean).length!==1)fail('invalid_input');
-    const reason=scopeRevision?.reason??developmentReworkReason;
+    if([scopeRevision!==null,developmentReworkReason!==null,reviewContinuationReason!==null,qaConfigRevision!==null,rerunUnknownQa,rerunBlockedQa,specRebindReason!==null].filter(Boolean).length!==1)fail('invalid_input');
+    const reason=scopeRevision?.reason??developmentReworkReason??reviewContinuationReason;
     if(typeof reason!=='string'||!reason.trim()||Buffer.byteLength(reason,'utf8')>500||/[\r\n\0]/.test(reason))fail('invalid_input');
   }
   if(reviewedIntegration!==null){
@@ -615,6 +615,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
     if(elevatedRecovery||reviewedIntegration!==null){
       const result=reviewedIntegration!==null?host.acceptReviewedIntegration({allowed:true,...reviewedIntegration})
         :scopeRevision!==null?host.reviseScope({allowed:true,...scopeRevision})
+        :reviewContinuationReason!==null?host.authorizeReviewContinuation({allowed:true,reason:reviewContinuationReason})
         :host.reworkDevelopment({allowed:true,reason:developmentReworkReason});
       if(result.outcome==='rejected')fail(result.code);
     }

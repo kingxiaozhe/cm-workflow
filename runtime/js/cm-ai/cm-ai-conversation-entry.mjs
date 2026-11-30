@@ -9,7 +9,7 @@ import {releaseVerifiedQaResources} from './qa-resource-release.mjs';
 import {QA_MAX_ROUNDS} from './qa-round-budget.mjs';
 import {qaRoundDeadlineMs} from './host-qa-executor.mjs';
 import {projectHostResult} from './host-progress.mjs';
-import {operatorGuidance} from './operator-guidance.mjs';
+import {operatorGuidance,reviewLimitCard,REVIEW_LIMIT_CARD_CODES} from './operator-guidance.mjs';
 import {outstandingFeatureQa,describeOutstandingQa} from './project-qa-gate.mjs';
 import {REVIEWED_HANDOFF_HINT} from './host-handoff.mjs';
 import {readHostQaFixHandoff} from './host-qa-fix.mjs';
@@ -32,7 +32,7 @@ const retryReview=reviewRetryable;
 // batch driver decides retryability from the same predicate instead of keeping a
 // second copy of the code list that silently drifts.
 export const developmentRetryable=status=>status.state==='blocked'
-  &&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','develop_call_timeout','develop_answer_invalid',
+  &&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','develop_call_timeout','develop_answer_invalid',
     'check_answer_missing','check_answer_invalid','develop_out_of_scope','develop_answer_missing','develop_dispatch_failed','develop_interrupted',
     // Q16/Q17: only documentation_sync is asked again (durable-runner-state.mjs DOCUMENTATION_SYNC_CODES).
     'documentation_sync_answer_missing','documentation_sync_answer_invalid','documentation_sync_answer_blocked','documentation_sync_out_of_scope','documentation_sync_interrupted'].includes(status.code)
@@ -273,6 +273,9 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'qaChangedFiles'))runnerKeys.push('qaChangedFiles');
   if(runner&&Object.hasOwn(runner,'qaCompletionChecks'))runnerKeys.push('qaCompletionChecks');
   if(runner&&Object.hasOwn(runner,'qaCadence'))runnerKeys.push('qaCadence');
+  if(runner&&Object.hasOwn(runner,'reviewLimitEvidence'))runnerKeys.push('reviewLimitEvidence');
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
+    if(runner&&Object.hasOwn(runner,key))runnerKeys.push(key);
   if(runner&&Object.hasOwn(runner,'verificationBlocks'))runnerKeys.push('verificationBlocks');
   if(runner&&Object.hasOwn(runner,'completionBlocks'))runnerKeys.push('completionBlocks');
   if(runner&&Object.hasOwn(runner,'reviewEffectIds'))runnerKeys.push('reviewEffectIds');
@@ -302,6 +305,11 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'qaChangedFiles'))need(typeof runner.qaChangedFiles==='function');
   if(Object.hasOwn(runner,'qaCompletionChecks'))need(typeof runner.qaCompletionChecks==='function');
   if(Object.hasOwn(runner,'qaCadence'))need(typeof runner.qaCadence==='function');
+  if(Object.hasOwn(runner,'reviewLimitEvidence'))need(typeof runner.reviewLimitEvidence==='function');
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
+    if(Object.hasOwn(runner,key))need(typeof runner[key]==='function');
+  // Third controlled review deliveries keep attempt 2 under their own effect ids.
+  const round=identity=>`${identity.attempt}${runner.reviewContinuationActive?.()===true?'-continuation':''}`;
   // The run's frozen N6 cadence; null keeps the historical decision and plan.
   const qaCadence=()=>{const value=runner.qaCadence?.()??null;need(value===null||value==='feature-v1','invalid_input');return value;};
   for(const name of ['executeEffect','status','cancel','run'])need(typeof runner[name]==='function');
@@ -720,7 +728,7 @@ export function createCmAiConversationEntry(options) {
       if(!(status.state==='awaiting_review'&&status.code===null)&&!retryReview(status))return summary(operation,status,'reported');
       need(!status.cancellationRequested&&!status.cancelAfterCommit,'cancelled');
       const resumed=runner.interruptions?.('review')??0,roundIds=runner.reviewEffectIds?.();
-      const idFor=n=>`review-${identity.attempt}${n?`-retry-${n}`:''}${resumed?`-resume-${resumed}`:''}`;
+      const idFor=n=>`review-${round(identity)}${n?`-retry-${n}`:''}${resumed?`-resume-${resumed}`:''}`;
       let retries=0;
       if(retryReview(status)){
         retries=Math.max(Array.isArray(roundIds)?roundIds.length:0,
@@ -745,7 +753,7 @@ export function createCmAiConversationEntry(options) {
         return effectSummary(operation,recovered,runner,identity);
       }
       const retries=runner.completionBlocks?.()??0,resumed=runner.interruptions?.('complete')??0;
-      const effectId=`complete-${identity.attempt}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
+      const effectId=`complete-${round(identity)}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
       const result=await runner.executeEffect({version:1,id:effectId,identity,kind:'complete'});
       return effectSummary(operation,result,runner,identity);
     }
@@ -941,10 +949,21 @@ export function createCmAiConversationEntry(options) {
     // Both kinds of local rejection need a fresh effect id: an invalid developer
     // result, and one the host gate blocked before the review package existed.
     const retries=rejectedValues+(runner.verificationBlocks?.()??0),resumed=runner.interruptions?.('develop')??0;
-    const effectId=`develop-${identity.attempt}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
+    const effectId=`develop-${round(identity)}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
     const result=await runner.executeEffect({version:1,id:effectId,identity,kind:'develop',learningInput});
     return effectSummary(operation,result,runner,identity);
   }
+  // Read-only decision card after the review rounds are spent: replayed facts only.
+  // A read failure degrades to a card that names what is missing; never a permission.
+  const reviewLimitCardFor=routed=>{
+    if(routed?.state!=='blocked'||typeof runner.reviewLimitEvidence!=='function')return null;
+    // A pending review-file projection keeps the card: it lists the missing file.
+    const code=routed.code==='review_publication_required'?runner.status().publicationBlockedCode:routed.code;
+    if(!REVIEW_LIMIT_CARD_CODES.has(code))return null;
+    let evidence=null,continuation=null;try{evidence=runner.reviewLimitEvidence();}catch{evidence=null;}
+    try{continuation=runner.reviewContinuationAvailability?.()??null;}catch{continuation=null;}
+    return reviewLimitCard(evidence,{continuation});
+  };
   const handle=async raw=>{
     let token=null,operation=null;const epoch=cancellationEpoch;
     try{
@@ -952,8 +971,13 @@ export function createCmAiConversationEntry(options) {
       if(!['status','cancel','reconcile_review','abandon_review','abandon_effect','bootstrap_review_recover','develop_redo','completion_rework','development_rework','revise_scope'].includes(operation.operation)){
         token=Symbol(operation.operation);inFlightHandles.add(token);
       }
+      // Heal a missing review-file projection of a journaled receipt before
+      // acting; a failure stays visible as review_publication_required.
+      if(['advance','start','decision','complete'].includes(operation.operation))try{runner.repairReviewPublication?.();}catch{}
       const routed=await route(operation);
-      const projected={...routed,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed})};
+      const card=reviewLimitCardFor(routed);
+      const projected={...routed,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed}),
+        ...(card?{reviewLimitCard:card}:{})};
       const guidance=operatorGuidance(projected,{executionActive:inFlightHandles.size>(token===null?0:1)});
       const result=freeze({...projected,...(guidance?{guidance}:{})});
       if(!admissionReports.has(routed)&&(epoch===cancellationEpoch||operation.operation==='cancel'))projectHostResult({specsDir:options.specsDir,

@@ -22,6 +22,17 @@ export function writeImmutableWorkflowFile({reviewsDir,name,bytes,validate=()=>{
     need(fs.readFileSync(target).equals(bytes),'review_file_conflict');validate(target);
   };
   if(inspectOnly){verify();return {outcome:'published',path:target};}
+  // A crash between linking the target and unlinking its own temp leaves the
+  // target with a second link. Only that exact temp (same inode, our prefix) is
+  // removed; anything else keeps refusing as a conflict.
+  try{
+    const stat=fs.lstatSync(target);
+    if(stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===2)for(const name of fs.readdirSync(reviewsDir)){
+      if(!/^\.cm-review-[0-9a-f-]{36}$/.test(name))continue;
+      const peer=fs.lstatSync(path.join(reviewsDir,name));
+      if(peer.isFile()&&peer.dev===stat.dev&&peer.ino===stat.ino){fs.unlinkSync(path.join(reviewsDir,name));break;}
+    }
+  }catch(error){if(error.code!=='ENOENT')throw error;}
   const temp=path.join(reviewsDir,`.cm-review-${randomUUID()}`);let fd;
   try{
     fd=fs.openSync(temp,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);

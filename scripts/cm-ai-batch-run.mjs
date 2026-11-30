@@ -42,6 +42,10 @@ export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:task
 // member cannot be superseded afterwards and only the spec revert applies.
 export function batchMemberResult(result,{parallel=false,taskKey=null,protocol='legacy'}={}){
   const decorate=value=>{
+    // The batch entry has no third-review grant: a member's card never offers it.
+    if(value?.reviewLimitCard)value=Object.freeze({...value,reviewLimitCard:Object.freeze({...value.reviewLimitCard,
+      exits:Object.freeze(value.reviewLimitCard.exits.map(exit=>exit.id==='review_continuation'
+        ?Object.freeze({...exit,available:false,description:'批次成员不提供第三次受控审查（只在单任务入口可用）'}):exit))})});
     const guidance=batchOperatorGuidance(value,{taskKey,protocol});
     return guidance?Object.freeze({...value,guidance}):value;
   };

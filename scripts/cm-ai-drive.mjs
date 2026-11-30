@@ -94,13 +94,13 @@ const FIX_REASONED=['abandon_step','abandon_review','rediagnose','rerun_blocked_
 const FILES={develop:'develop.json',qa_assess:'qa-assess.json',documentation_inspect:'documentation-inspect.json',
   documentation_sync:'documentation-sync.json',fix_learning:'learning.json',fix_diagnose:'diagnosis.json',
   fix_test_author:'test-edits.json',fix_repair:'repair-edits.json',fix_retrospective:'retrospective.json'};
-const PAIR_FLAGS=new Set(['--integration-evidence','--accept-integration-digest','--expected-control','--revise-scope','--scope-revision-reason','--development-rework-reason','--external-models-config','--review-config','--workflow-config',
+const PAIR_FLAGS=new Set(['--integration-evidence','--accept-integration-digest','--expected-control','--revise-scope','--scope-revision-reason','--development-rework-reason','--review-continuation-reason','--external-models-config','--review-config','--workflow-config',
   '--input-limit','--call-timeout-minutes',
   '--protected-conversation-config','--protected-config','--revise-qa-config','--qa-config-revision-reason','--qa-environment-failure',
   '--qa-fix-owner-config','--qa-fix-template-config','--qa-fix-review-config','--browser-qa',
   '--bootstrap-config','--allow-provider-development-attempt','--supersede-reason','--supersede-target','--spec-rebind-reason',
   '--review-runtime','--feature','--qa-fix-final-review-recovery-invocation']);
-const FLAG_FLAGS=new Set(['--development-rework','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
+const FLAG_FLAGS=new Set(['--development-rework','--review-continuation','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
   '--verification-precheck',
   '--allow-bootstrap-write','--allow-abandon-review','--allow-abandon-effect','--allow-bootstrap-review-recovery','--allow-develop-redo','--rerun-unknown-qa','--rerun-blocked-qa','--failover',
   '--supersede-reviewed-evidence','--accept-superseded-code-drift','--rebind-spec-material',
@@ -178,6 +178,8 @@ function requireShape(ok,label){if(!ok)stop(2,`答案格式错误：${label}`);}
 function exact(value,allowed,label){requireShape(object(value)&&Object.keys(value).every(key=>allowed.includes(key)),label);}
 function answerPath(root,file){return path.join(root,file);}
 export const developFilename=(root,attempt)=>attemptAnswerName(root,'develop',attempt);
+// A third controlled review delivers attempt 2 again; it never reuses the round-2 answer.
+export const CONTINUATION_DEVELOP_FILE='develop-a2-continuation.json';
 // develop.json.edits maps an approved scope path to one of:
 //   "content-file"                 write these bytes (existing mode kept, new file 0644)
 //   {file:"content-file",mode}     write, then set mode
@@ -737,7 +739,7 @@ function load(){
       ||!permissions.includes('--expected-control')
       ||!/^[a-f0-9]{64}$/.test(permissions[permissions.indexOf('--accept-integration-digest')+1]))
       stop(2,'受控集成接纳只允许新版 resume 的 status；需要成对 --integration-evidence、--accept-integration-digest 和原 --expected-control 文件');
-    if(['--revise-scope','--scope-revision-reason','--development-rework','--development-rework-reason',
+    if(['--revise-scope','--scope-revision-reason','--development-rework','--development-rework-reason','--review-continuation','--review-continuation-reason',
       '--revise-qa-config','--qa-config-revision-reason','--rerun-unknown-qa','--rerun-blocked-qa','--qa-environment-failure',
       '--rebind-spec-material','--spec-rebind-reason','--supersede-reviewed-evidence','--supersede-reason',
       '--supersede-target','--accept-superseded-code-drift','--hold-revision'].some(flag=>permissions.includes(flag)))
@@ -806,7 +808,7 @@ function load(){
   const permissionFiles=[];
   for(let i=0;i<permissions.length;i++)if(PAIR_FLAGS.has(permissions[i])
     &&permissions[i]!=='--browser-qa'&&permissions[i]!=='--accept-integration-digest'
-    &&permissions[i]!=='--scope-revision-reason'&&permissions[i]!=='--development-rework-reason'&&permissions[i]!=='--qa-config-revision-reason'&&permissions[i]!=='--qa-environment-failure'&&permissions[i]!=='--allow-provider-development-attempt'
+    &&permissions[i]!=='--scope-revision-reason'&&permissions[i]!=='--development-rework-reason'&&permissions[i]!=='--review-continuation-reason'&&permissions[i]!=='--qa-config-revision-reason'&&permissions[i]!=='--qa-environment-failure'&&permissions[i]!=='--allow-provider-development-attempt'
     &&permissions[i]!=='--supersede-reason'&&permissions[i]!=='--spec-rebind-reason'&&permissions[i]!=='--input-limit'&&permissions[i]!=='--call-timeout-minutes'
     &&permissions[i]!=='--review-runtime'&&permissions[i]!=='--feature'&&permissions[i]!=='--qa-fix-final-review-recovery-invocation'){
     const file=path.resolve(base,permissions[i+1]);if(!fs.existsSync(file))stop(2,`${permissions[i]} 文件不存在: ${file}`);
@@ -888,8 +890,14 @@ function load(){
   const bootstrapAnswers=rules
     ?readBootstrapRulesAnswers({answers,operation,definition,plan,permissions,bootstrap,reachable,controlPolicy:control?.policy??null}):null;
   const developAnswers=new Map(),deliveries=[];let holdRevision=holdBootstrapRevision;
+  // The grant is its own launch: run it with status, then drop the flags and advance.
+  if(permissions.includes('--review-continuation')&&operation!=='status')
+    stop(2,'第三次受控审查的授权与推进分两次：先带 --review-continuation 等参数运行 status 追加授权，再去掉这些参数 advance');
+  const continuing=journal?.history?.reviewContinuation!=null;
   if(asks.includes('develop'))for(const attempt of reachable.attempts){
-    const file=answerPath(answers??'',developFilename(answers??'',attempt));
+    const file=answerPath(answers??'',attempt===2&&continuing?CONTINUATION_DEVELOP_FILE:developFilename(answers??'',attempt));
+    if(attempt===2&&continuing&&(!answers||!fs.existsSync(file)))
+      stop(2,`第三次受控审查的补正答案不存在: ${file}；读取第 2 轮审查 findings 后写 answers/${CONTINUATION_DEVELOP_FILE}（不复用 develop-a2.json）再 advance`);
     if(!answers||!fs.existsSync(file)){
       const reviewFile=`.reviews/${definition.feature.replace(/^\d+\./,'')}-${definition.identity.taskId}-r1.md`;
       // Resuming a retryable block: let the redo and its review run, then stop

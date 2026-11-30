@@ -308,6 +308,15 @@ done
 for consumer in runtime/js/cm-ai/task-runner.mjs runtime/js/cm-ai/durable-runner-state.mjs scripts/cm-ai-development-rework.test.mjs; do
   grep -q 'development-rework-authorized' "$ROOT/$consumer" || fail "missing development rework journal pairing: $consumer"
 done
+require_file "runtime/js/cm-ai/review-continuation.mjs"
+require_file "scripts/cm-ai-review-continuation.test.mjs"
+for consumer in scripts/cm-ai-host.mjs scripts/cm-ai-drive.mjs runtime/js/cm-ai/operator-guidance.mjs "$CONTROL_POLICY_DOC"; do
+  grep -q 'review-continuation-reason' "$ROOT/$consumer" || fail "missing review continuation launch consumer: $consumer"
+done
+for consumer in runtime/js/cm-ai/task-runner.mjs runtime/js/cm-ai/durable-runner-state.mjs scripts/cm-ai-review-continuation.test.mjs; do
+  grep -q 'review-continuation-authorized' "$ROOT/$consumer" || fail "missing review continuation journal pairing: $consumer"
+done
+grep -q 'REVIEW_CONTINUATION_MARKER_PROTOCOL' "$ROOT/scripts/cm-task-gate.mjs" || fail "missing runner-owned correction marker check"
 require_file "runtime/js/cm-ai/scope-revision.mjs"
 require_file "scripts/cm-ai-scope-revision.test.mjs"
 for consumer in runtime/js/cm-ai/control-policy.mjs runtime/js/cm-ai/host-session.mjs \

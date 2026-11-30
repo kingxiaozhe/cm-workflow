@@ -178,6 +178,18 @@ test(`trusted host execution uses the same entry and sole gate: ${mode} nested=$
     if(repaired)assert.equal(JSON.parse(stdout).result.identity.attempt,2);
     if(mode==='spec_drift')assert.equal(JSON.parse(stdout).result.code,'spec_drift');
     if(mode==='review_limit')assert.equal(JSON.parse(stdout).result.code,'review_limit');
+    if(mode==='review_limit'){
+      // Decision card built from the replayed journal: both rounds, the real check
+      // run and the changed files; read-only and with no third round offered.
+      const card=JSON.parse(stdout).result.reviewLimitCard;
+      assert.equal(card.authorizationGranted,false);assert.equal(card.dispatchedCalls,0);assert.deepEqual(card.missing,[]);
+      assert.deepEqual(card.rounds.map(r=>[r.attempt,r.verdict,r.findings[0].path]),[[1,'changes_requested','a.js'],[2,'changes_requested','a.js']]);
+      assert.equal(card.rounds[1].findings[0].sameFileAsRound1,true);
+      assert.deepEqual(card.checks,{fromAttempt:2,fromReview:2,items:[{id:'content',outcome:'passed'}]});
+      assert(card.changes.items.some(c=>c.path==='a.js'&&c.kind==='modified'));
+      assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['review_continuation',false],['human_correction',false]]);
+      assert.equal(JSON.parse(stdout).result.guidance.recoveryOperation,null);
+    }
     assert.equal(fs.readFileSync(path.join(f.specsDir,'1.login','tasks.md'),'utf8').includes('[x]'),completed);
     assert(fs.existsSync(path.join(f.specsDir,'.reviews','login-T-001-a1-handoff.json')));
     assert.equal(f.invoke('resume',[request('status')]).status,1);

@@ -64,7 +64,9 @@ function readFile(p) {
 }
 function nativeRevision(p,f) {return digest({path:p,stat:statFields(f.stat),sha256:sha(f.bytes)});}
 function completionSelectors(selectors,identity,projectRoot,baseline){
-  return {...selectors,task:identity.taskId,projectRoot,allowSymlinks:baseline.version===SYMLINK_BASELINE_VERSION};
+  // A correction selector exists only for a run's own third controlled review.
+  return {...selectors,task:identity.taskId,projectRoot,allowSymlinks:baseline.version===SYMLINK_BASELINE_VERSION,
+    ...(Object.hasOwn(selectors,'correction')?{runnerOwned:true}:{})};
 }
 function verifyProof(v) {
   verifyCompletionReviewPackage({root:v.root,baseline:v.baseline,checks:v.checks,reviewPackage:v.reviewPackage,expectedDigest:v.reviewPackage.packageDigest,
@@ -120,13 +122,14 @@ export function commitRunnerFixture(token,store,input,signal) {
 function commitCore(input,signal,owner,initial,guard,appendIntent,appendResult) {
   cancellation(signal);const v=json(input,16*MiB);
   shape(v,['selectors','root','identity','baseline','reviewPackage','checks','receipt','registered','execution']);
-  shape(v.selectors,['handoff','reviewsDir','tasksPath','feature']);validIdentity(v.identity);
+  shape(v.selectors,['handoff','reviewsDir','tasksPath','feature',...(Object.hasOwn(v.selectors??{},'correction')?['correction']:[])]);validIdentity(v.identity);
   need(equal(initial.identity,{repositoryId:v.identity.repositoryId,runId:v.identity.runId}),'identity_mismatch');
   const selectors=v.selectors;
   need(selectors.tasksPath===owner.tasksPath && selectors.feature===owner.feature,'task_owner_mismatch');
-  for(const p of [v.root,selectors.tasksPath,selectors.reviewsDir,selectors.handoff])canonicalPath(p);
+  for(const p of [v.root,selectors.tasksPath,selectors.reviewsDir,selectors.handoff,...(selectors.correction?[selectors.correction]:[])])canonicalPath(p);
   need([path.join(owner.specsRoot,'.reviews'),path.join(path.dirname(owner.tasksPath),'.reviews')].includes(selectors.reviewsDir)
-    && path.dirname(selectors.handoff)===selectors.reviewsDir,'unsupported_path');
+    && path.dirname(selectors.handoff)===selectors.reviewsDir
+    && (!Object.hasOwn(selectors,'correction')||path.dirname(selectors.correction)===selectors.reviewsDir),'unsupported_path');
   need((v.baseline.specsPath??null)===reviewSpecsPath(v.root,owner.specsRoot),'overlapping_roots');
   const parent=parentRevision(path.dirname(owner.tasksPath));
   let plan;

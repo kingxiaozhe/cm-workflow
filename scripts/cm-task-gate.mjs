@@ -11,8 +11,8 @@ import {inspectFixWalkthrough,readFixWalkthrough,fixWalkthroughBinding} from '..
 import {inspectFixRegressionFailure} from '../runtime/js/cm-fix/regression-evidence.mjs';
 import {taskDeclarations,approvedTaskGrammar,LEGACY_TASK_GRAMMAR} from '../runtime/js/spec-task-line.mjs';
 import {statesZeroBlockingFindings,ZERO_BLOCKING_PHRASES,REVIEWER_SOURCES} from '../runtime/js/review-findings.mjs';
-import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
+import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {readRunnerHistory} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {resolveCheckpointPackage} from '../runtime/js/cm-ai/checkpoint-package-material.mjs';
 import {publishHostReview} from '../runtime/js/cm-ai/host-review-file.mjs';
@@ -718,10 +718,14 @@ function correctionHistory({reviewsDir,feature,task,projectRoot}){
   return {payload,revisions,history:revisions.map(item=>({file:path.basename(item.path),
     sha256:createHash('sha256').update(item.bytes).digest('hex')}))};
 }
-function boundCorrectionHandoff(handoff,task,projectRoot){
+// A runner-owned correction handoff carries the runner's structured Learning,
+// which the owning runner verifies itself before its native completion.
+function boundCorrectionHandoff(handoff,task,projectRoot,{runnerOwned=false,allowSymlinks=false}={}){
   const payload=loadHandoff(handoff,{task,attempt:2});
   if(payload.status!=='ready_for_review')throw new GateError('human correction requires ready_for_review');
-  verifyLearningRecord(payload,projectRoot);verifyImplementationBinding(payload,{projectRoot});
+  if(runnerOwned!==true)verifyLearningRecord(payload,projectRoot);
+  // Only a runner-owned correction inherits the run's symlink-capable baseline.
+  verifyImplementationBinding(payload,{projectRoot,allowSymlinks:runnerOwned===true&&allowSymlinks===true});
   return payload;
 }
 export function prepareHumanCorrection(selectors){
@@ -818,6 +822,29 @@ function checkHumanCorrection(selectors,stage){
 
 // Provenance is a declaration of who selected this bounded continuation. It is
 // neither authenticated identity nor authorization, and never a review verdict.
+// Exclusive and all-or-nothing: bytes are written and synced to a private temp,
+// then hard-linked into place, so a crash never leaves a partial evidence file.
+function writeExclusiveAtomic(file,bytes){
+  const temp=path.join(path.dirname(file),`.cm-gate-${randomUUID()}`);
+  const fd=fs.openSync(temp,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+  try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  try{fs.linkSync(temp,file);}finally{fs.unlinkSync(temp);}
+}
+// A crash between the link and the temp unlink leaves the evidence with a second
+// link. Only the caller's own fixed evidence files are healed, and only a temp
+// named exactly like writeExclusiveAtomic's (random v4 UUID) sharing their inode.
+const ATOMIC_TEMP=/^\.cm-gate-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export function healAtomicTempLinks(dir,files){
+  const temps=fs.readdirSync(dir).filter(name=>ATOMIC_TEMP.test(name));
+  for(const file of files){
+    let target;try{target=fs.lstatSync(file);}catch(error){if(error.code==='ENOENT')continue;throw error;}
+    if(path.dirname(file)!==dir||!target.isFile()||target.nlink!==2)continue;
+    for(const name of temps){
+      const temp=fs.lstatSync(path.join(dir,name));
+      if(temp.isFile()&&temp.dev===target.dev&&temp.ino===target.ino){fs.unlinkSync(path.join(dir,name));break;}
+    }
+  }
+}
 function controlledCorrectionPaths(reviewsDir,feature,task){
   const root=path.dirname(correctionPaths(reviewsDir,feature,task).record);
   const prefix=path.join(root,`${feature}-${task}-controlled-correction`);
@@ -852,8 +879,8 @@ function withCorrectionPreparation(selectors,action){
     }finally{fs.closeSync(descriptor);}
   }
 }
-function controlledCorrectionPayload(handoff,task,projectRoot,original){
-  const payload=boundCorrectionHandoff(handoff,task,projectRoot);
+function controlledCorrectionPayload(handoff,task,projectRoot,original,runnerOwned=false,allowSymlinks=false){
+  const payload=boundCorrectionHandoff(handoff,task,projectRoot,{runnerOwned,allowSymlinks});
   if(!sameSet(new Set(original.payload.changed_files),new Set(payload.changed_files)))
     throw new GateError('controlled correction must retain the full original reviewed file scope');
   if(payload.implementation_sha256===original.payload.implementation_sha256)
@@ -912,6 +939,41 @@ function assertCompatibilityCorrectionOwner(reviewsDir){
     }
   }
 }
+// A cm-ai run that journaled its own third controlled review owns exactly this
+// one correction (library callers only; the CLI cannot set runnerOwned). It must
+// show the run's continuation marker instead of the compatibility writer.
+export const REVIEW_CONTINUATION_MARKER_PROTOCOL='cm-ai-review-continuation';
+export const reviewContinuationMarkerPath=(reviewsDir,feature,task)=>
+  path.join(path.dirname(correctionPaths(reviewsDir,feature,task).record),`${feature}-${task}-review-continuation.json`);
+function assertCorrectionOwner(selectors){
+  if(selectors.runnerOwned!==true)return assertCompatibilityCorrectionOwner(selectors.reviewsDir);
+  let marker,markerBytes;
+  try{markerBytes=fileRevision(reviewContinuationMarkerPath(selectors.reviewsDir,selectors.feature,selectors.task),16384).bytes;
+    marker=parseJsonStrict(new TextDecoder('utf8',{fatal:true}).decode(markerBytes));}
+  catch{throw new GateError('runner-owned correction requires a valid run continuation marker');}
+  exactFields(marker,['version','protocol','feature','task','repositoryId','runId','fromDigest','at'],'run continuation marker');
+  const safeId=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)&&!value.includes('..');
+  if(marker.version!==1n||marker.protocol!==REVIEW_CONTINUATION_MARKER_PROTOCOL||marker.feature!==selectors.feature||marker.task!==selectors.task
+    ||!safeId(marker.runId)||!safeId(marker.repositoryId)||!/^[0-9a-f]{64}$/.test(marker.fromDigest??'')||typeof marker.at!=='string')
+    throw new GateError('runner-owned correction requires the run continuation marker for this task');
+  // The named run's own journal is the authority: it must be this task's v2 run
+  // and hold the authorization bound to these exact marker bytes.
+  const reviews=fs.realpathSync(selectors.reviewsDir);
+  let snapshot;
+  try{snapshot=readExecutionSnapshot({specsRoot:path.dirname(reviews),identity:{repositoryId:marker.repositoryId,runId:marker.runId}});}
+  catch{throw new GateError('runner-owned correction requires the marker to name a retained JS run');}
+  const config=snapshot.records[0]?.payload?.config;
+  const markerSha=createHash('sha256').update(markerBytes).digest('hex');
+  // Replay the whole journal with the runner's own validator, so only an
+  // authorization that legally follows its recorded review_limit counts.
+  let history=null;
+  try{history=readRunnerHistory(snapshot.records,config,snapshot.records[0].payload.version);}catch{history=null;}
+  if(config?.controlPolicy?.version!==2||config.identity?.taskId!==selectors.task
+    ||config.completion?.owner?.feature!==selectors.feature||config.completion?.reviewsDir!==reviews
+    ||history?.reviewContinuation?.markerSha256!==markerSha||history.reviewContinuation.fromDigest!==marker.fromDigest
+    ||history.reviewContinuation.at!==marker.at)
+    throw new GateError('runner-owned correction requires the run journal to hold this continuation authorization');
+}
 export function prepareControlledCorrection(selectors){
   const {reviewsDir,feature,task,handoff,projectRoot,decisionSource,reason}=selectors;
   if(!['operator','model'].includes(decisionSource))
@@ -919,15 +981,15 @@ export function prepareControlledCorrection(selectors){
   if(typeof reason!=='string'||!reason.trim()||reason.length>2000)
     throw new GateError('controlled correction requires a concrete bounded reason');
   return withCorrectionPreparation(selectors,()=>{
-  assertCompatibilityCorrectionOwner(reviewsDir);
+  assertCorrectionOwner(selectors);
   const paths=controlledCorrectionPaths(reviewsDir,feature,task);
   noCorrectionEvidence(correctionPaths(reviewsDir,feature,task),{includeOrphan:false});
   absent(paths.record);absent(paths.review);absent(paths.receipt);
   const original=correctionHistory(selectors),draft=fileRevision(handoff,PREPARATION_FILE_LIMIT);
-  controlledCorrectionPayload(handoff,task,projectRoot,original);
+  controlledCorrectionPayload(handoff,task,projectRoot,original,selectors.runnerOwned===true,selectors.allowSymlinks===true);
   requireRevisions([...original.revisions,draft]);
   // The only recoverable orphan is the exact handoff written before the record.
-  try{absent(paths.handoff);fs.writeFileSync(paths.handoff,draft.bytes,{flag:'wx',mode:0o600});}
+  try{absent(paths.handoff);writeExclusiveAtomic(paths.handoff,draft.bytes);}
   catch(error){
     if(error instanceof GateError&&!fs.existsSync(paths.record)&&fileRevision(paths.handoff,PREPARATION_FILE_LIMIT).bytes.equals(draft.bytes)){}
     else throw error;
@@ -936,17 +998,17 @@ export function prepareControlledCorrection(selectors){
     decision_source:decisionSource,source_semantics:'provenance-only',at:new Date().toISOString(),reason:reason.trim(),
     history:original.history,handoff_sha256:sha256(paths.handoff)};
   requireRevisions(original.revisions);
-  controlledCorrectionPayload(paths.handoff,task,projectRoot,original);
-  assertCompatibilityCorrectionOwner(reviewsDir);
+  controlledCorrectionPayload(paths.handoff,task,projectRoot,original,selectors.runnerOwned===true,selectors.allowSymlinks===true);
+  assertCorrectionOwner(selectors);
   noCorrectionEvidence(correctionPaths(reviewsDir,feature,task),{includeOrphan:false});
-  fs.writeFileSync(paths.record,JSON.stringify(record,null,2)+'\n',{flag:'wx',mode:0o600});
+  writeExclusiveAtomic(paths.record,Buffer.from(JSON.stringify(record,null,2)+'\n'));
   return {outcome:'ready_for_correction_review',correction:paths.record,handoff:paths.handoff,
     review:paths.review,correction_sha256:sha256(paths.record),attempt:2,continuation:1};
   });
 }
 function inspectControlledCorrection(selectors){
   const {reviewsDir,feature,task,correction,handoff,projectRoot}=selectors;
-  assertCompatibilityCorrectionOwner(reviewsDir);
+  assertCorrectionOwner(selectors);
   const paths=controlledCorrectionPaths(reviewsDir,feature,task);
   if(typeof correction!=='string'||typeof handoff!=='string'||path.resolve(correction)!==paths.record||path.resolve(handoff)!==paths.handoff)
     throw new GateError('controlled correction must use its fixed evidence paths');
@@ -965,7 +1027,7 @@ function inspectControlledCorrection(selectors){
   const original=correctionHistory(selectors);
   if(canonical(record.history)!==canonical(original.history))throw new GateError('controlled correction history changed');
   const handoffRevision=fileRevision(paths.handoff,PREPARATION_FILE_LIMIT);
-  const payload=controlledCorrectionPayload(paths.handoff,task,projectRoot,original);
+  const payload=controlledCorrectionPayload(paths.handoff,task,projectRoot,original,selectors.runnerOwned===true,selectors.allowSymlinks===true);
   if(record.handoff_sha256!==createHash('sha256').update(handoffRevision.bytes).digest('hex'))
     throw new GateError('controlled correction handoff changed');
   requireRevisions([pinned,handoffRevision,...original.revisions]);
@@ -1010,7 +1072,7 @@ export function publishControlledCorrectionReview(selectors){
   inspectControlledCorrection(selectors);
   const receipt={version:2,protocol:'cm-controlled-correction-review',correction_sha256:correctionDigest,
     review_sha256:createHash('sha256').update(pinned.bytes).digest('hex'),verdict:header.verdict};
-  fs.writeFileSync(paths.receipt,JSON.stringify(receipt,null,2)+'\n',{flag:'wx',mode:0o600});
+  writeExclusiveAtomic(paths.receipt,Buffer.from(JSON.stringify(receipt,null,2)+'\n'));
   return {outcome:header.verdict,receipt:paths.receipt};
 }
 function checkControlledCorrection(selectors,stage){
@@ -1048,8 +1110,9 @@ function checkCorrection(selectors,stage){
 
 // Only compatibility CLI entries opt into inventory validation. Library callers
 // retain the original content-binding contract and exact result shape.
-export function checkN4({handoff,reviewsDir,feature,task,projectRoot=null,allowLegacyUnbound=false,requireLearning=false,correction=null,inventory=null,allowSymlinks=false}){
-  if(correction!==null)return checkCorrection({handoff,reviewsDir,feature,task,projectRoot,correction,allowLegacyUnbound,inventory},'n4');
+export function checkN4({handoff,reviewsDir,feature,task,projectRoot=null,allowLegacyUnbound=false,requireLearning=false,correction=null,inventory=null,allowSymlinks=false,runnerOwned=false}){
+  if(correction!==null)return checkCorrection({handoff,reviewsDir,feature,task,projectRoot,correction,allowLegacyUnbound,inventory,
+    ...(runnerOwned===true?{runnerOwned:true,allowSymlinks}:{})},'n4');
   requireTaskId(task,'task');
   const payload=loadHandoff(handoff,{task});
   if(payload.status!=='ready_for_review')throw new GateError('N4 requires a ready_for_review handoff');
@@ -1062,8 +1125,9 @@ export function checkN4({handoff,reviewsDir,feature,task,projectRoot=null,allowL
   return {gate:'n4',task,attempt,outcome:'ready_for_review',handoff_sha256:sha256(handoff),content_bound:contentBound,...inventoryResult};
 }
 
-export function checkN5({handoff,reviewsDir,feature,task,projectRoot=null,allowLegacyUnbound=false,requireLearning=false,correction=null,inventory=null,allowSymlinks=false}){
-  if(correction!==null)return checkCorrection({handoff,reviewsDir,feature,task,projectRoot,correction,allowLegacyUnbound,inventory},'n5');
+export function checkN5({handoff,reviewsDir,feature,task,projectRoot=null,allowLegacyUnbound=false,requireLearning=false,correction=null,inventory=null,allowSymlinks=false,runnerOwned=false}){
+  if(correction!==null)return checkCorrection({handoff,reviewsDir,feature,task,projectRoot,correction,allowLegacyUnbound,inventory,
+    ...(runnerOwned===true?{runnerOwned:true,allowSymlinks}:{})},'n5');
   requireTaskId(task,'task');
   const payload=loadHandoff(handoff,{task});
   if(payload.status!=='ready_for_review')throw new GateError('N5 requires a ready_for_review handoff');
