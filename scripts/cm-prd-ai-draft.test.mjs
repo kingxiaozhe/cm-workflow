@@ -429,6 +429,12 @@ test('the driver checks a correction against the whole batch, where a decision m
   const missing=correct('## 方案摘要\nB corrected'+AI_DRAFT_DESIGN_BASIS);
   assert.equal(missing.status,2);assert.match(missing.stderr,/已保存的同批规格缺少.*这份修正没有补上.*决定 PD-1.*prd_ai_draft_decision_not_recorded/);
   assert.doesNotMatch(missing.stderr,/correct\.json 删掉了/);
+  // Round 7: with A's saved decision still missing, a correction that also drops B's table
+  // reports both kinds at once, so no second run is needed to see the rest.
+  const both=correct('## 方案摘要\nB corrected');
+  assert.equal(both.status,2);
+  assert.match(both.stderr,/correct\.json 删掉了.*2\.b\/design\.md 技术决策.*prd_ai_draft_design_basis_missing/);
+  assert.match(both.stderr,/已保存的同批规格缺少.*这份修正没有补上.*决定 PD-1.*prd_ai_draft_decision_not_recorded/);
 
 });
 

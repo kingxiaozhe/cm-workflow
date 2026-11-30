@@ -346,8 +346,10 @@ function validate(kind,value,ctx){
         const {introduced,unrepaired}=prdAiDraftCorrectionGaps(batch(false),batch(true),progress?.result?.productDecisions??[],
           {asked:prdAiDraftAskedIds(history)});
         const list=items=>`${items.map(gap=>gap.key).join('、')}: ${[...new Set(items.map(gap=>gap.code))].join(', ')}`;
-        if(introduced.length)fail('correct.json 删掉了 AI 起草的决定行或技术决策表',list(introduced));
-        if(unrepaired.length)fail('已保存的同批规格缺少 AI 起草的决定行或技术决策表，这份修正没有补上（先核对磁盘上的规格）',list(unrepaired));
+        // Both kinds in one report, so a second run is never needed to see the rest.
+        const problems=[...(introduced.length?[`correct.json 删掉了 AI 起草的决定行或技术决策表: ${list(introduced)}`]:[]),
+          ...(unrepaired.length?[`已保存的同批规格缺少 AI 起草的决定行或技术决策表，这份修正没有补上（先核对磁盘上的规格）: ${list(unrepaired)}`]:[])];
+        if(problems.length)stop(2,problems.join('；'));
       }
     }
   }else if(kind==='prd_summary'){
