@@ -126,9 +126,11 @@ function section(content,name){
     }
     const heading=line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if(heading){
+      // Any heading boundary (nested, closing, or a sibling matching section)
+      // is a marker: lines of two sections never join into one table.
+      if(level!==null)lines.push(NOT_CONTENT);
       if(level!==null&&heading[1].length<=level)level=null;
-      if(level===null&&heading[2].includes(name))level=heading[1].length;
-      else if(level!==null)lines.push(NOT_CONTENT);
+      if(level===null&&heading[2].includes(name)){level=heading[1].length;lines.push(NOT_CONTENT);}
       continue;
     }
     if(level!==null)lines.push(line);
@@ -144,7 +146,8 @@ const row=line=>/^\s*\|.*\S.*\|\s*$/.test(line);
 // the decision text verbatim, and only a source note after it — the text the card
 // shows is the text the spec states.
 const decisionLine=(line,item)=>{
-  const match=line.match(/^\s*[-*+]\s+(.*?)（(?:来源|出处)[：:][^（）]*）\s*$/);
+  // Marker at column 0 and one space: not a sub-list item, not code inside a list.
+  const match=line.match(/^[-*+] (?=\S)(.*?)（(?:来源|出处)[：:]\s*[^（）\s][^（）]*）\s*$/);
   return match!==null&&match[1].trim()===`${item.id} ${item.decision.trim()}`;
 };
 export function inspectPrdAiDraftSpecs(features,decisions,{asked=[]}={}){
@@ -200,5 +203,8 @@ export const PRD_AI_DRAFT_ANALYZE_INSTRUCTIONS=' AI-DRAFT SESSION (references/ai
 export const PRD_AI_DRAFT_PLAN_INSTRUCTIONS=' AI-DRAFT SESSION (references/ai-draft.md): draft all technical details yourself; each design.md has a「技术决策」section (table 决策|选项|理由 or list, at least one decision, outside code fences) whose reasons cite the requirement, code path or map reference. In requirements.md「## 范围与覆盖核对」write one list item per product decision exactly as「- {id} {decision}（来源：{question ids/basis}）」(source note required, nothing after it), and cite every question id asked. Once the design is accepted, ask no new question. A question is only for a product tradeoff: {status:question,question,productDecisions:[{id,category}]} with product categories ('
   +PRD_PRODUCT_CATEGORIES.join(', ')+'); never ask about interfaces, data structures, task split, test cases or technology choices.';
 export const PRD_AI_DRAFT_CORRECT_INSTRUCTIONS=' AI-DRAFT SESSION (references/ai-draft.md): keep every product decision line in requirements.md「## 范围与覆盖核对」and the design.md「## 技术决策」table rows; a correction that changes a technical decision updates its row and basis.';
+// Appended after PRD_AI_DRAFT_PLAN_INSTRUCTIONS once the design is accepted: it
+// overrides the shared task-generation text that still says to ask when needed.
+export const PRD_AI_DRAFT_AFTER_DESIGN_INSTRUCTIONS=' The design is accepted: this overrides any earlier instruction to ask — do not return {status:question}; decide what the accepted requirements leave open and list remaining product tradeoffs under tasks.md「风险点」for human review.';
 export const PRD_AI_DRAFT_SUMMARY_INSTRUCTIONS=' AI-DRAFT SESSION (references/ai-draft.md): also return productDecisions (every analysed decision with id/category/decision/source unchanged plus later product decisions; every question asked is covered; each written exactly as「- {id} {decision}（来源：…）」in a current requirements.md「范围与覆盖核对」) and aiDraftSummary:[{area:'
   +PRD_TECHNICAL_AREAS.join('|')+',summary,basis:[specific references]}] including task_split, and test_cases when a test-cases.json exists.';

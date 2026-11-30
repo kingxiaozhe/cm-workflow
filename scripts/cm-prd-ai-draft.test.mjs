@@ -169,6 +169,16 @@ test('round 2: the card text is the spec text, fences close like Markdown, no ex
   // Round 3: a table stays contiguous in the source; fenced lines between separator and row break it.
   assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 选项 | 理由 |\n| --- | --- | --- |\n```\nx\n```\n| a | b | c |'),[csv]),code(/prd_ai_draft_design_basis_missing/));
   assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 选项 | 理由 |\n| --- | --- | --- |\n### 细节\n| a | b | c |'),[csv]),code(/prd_ai_draft_design_basis_missing/));
+  // Round 4: an empty source, or a line Markdown shows as an indented code block, is not a decision line.
+  for(const line of ['- PD-1 只导出 CSV（来源：）','- PD-1 只导出 CSV（来源：  ）'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(spec(line),[csv]),code(/prd_ai_draft_decision_not_recorded/),line);
+  assert.throws(()=>inspectPrdAiDraftSpecs(spec('\n    - PD-1 只导出 CSV（来源：R1-Q1）'),[csv]),code(/prd_ai_draft_decision_not_recorded/));
+  // Round 5: a sub-list item, or code inside a list item, is not a top-level decision line.
+  for(const line of ['- 示例\n  - PD-1 只导出 CSV（来源：R1-Q1）','-     PD-1 只导出 CSV（来源：R1-Q1）'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(spec(line),[csv]),code(/prd_ai_draft_decision_not_recorded/),line);
+  // Round 4: a sibling「技术决策」heading does not join two sections into one table.
+  assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 选项 | 理由 |\n## 第二组技术决策\n| --- | --- | --- |\n| a | b | c |'),[csv]),
+    code(/prd_ai_draft_design_basis_missing/));
   // An empty first table does not hide a later complete one.
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 理由 |\n| --- | --- |\n\n'+table),[csv]));
   // A quoted round number in a host-written question is still shown, so it needs a label.
@@ -358,12 +368,12 @@ test('the driver refuses a technical question for a new session before creating 
 });
 
 test('after the design is accepted, planning may not ask a new product question',async t=>{
-  const {dir:specs,entry}=project(t);
+  const {dir:specs,entry}=project(t),plans=[];
   const designReply={status:'design',summary:'Design',features:[{name:'guide',documents:withAiDraftSections([
     {path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'},{path:'design.md',content:'## 方案摘要\nGuide'}])}]};
   const host=createCmPrdAnalysis({input:entry,runtime:'codex',record:async()=>{},aiDraft:()=>PRD_AI_DRAFT_POLICY,
     analyze:(()=>{const r=[aiDraftQuestion('谁在用？'),aiDraftAnalyzed({status:'analyzed',summary:'x',sourcePaths:['docs/input.md'],openQuestions:[]})];return async()=>r.shift();})(),
-    generate:async payload=>payload.phase==='design'?designReply:aiDraftQuestion('导出要显示进度吗？','R2-Q1','experience_priority')});
+    generate:async payload=>{plans.push(payload);return payload.phase==='design'?designReply:aiDraftQuestion('导出要显示进度吗？','R2-Q1','experience_priority');}});
   await host.advance('Analyze');await host.advance('R1-Q1 开发者');await host.plan('Design',{designOnly:true});
   savePrdDesign({specs,writeEnabled:true,getDraft:()=>host.currentDesignForSave()});
   const prepare=()=>host.prepareReview('design','1.guide');
@@ -373,6 +383,8 @@ test('after the design is accepted, planning may not ask a new product question'
   const findings=inspectPrdFindings({specs,stage:'design',feature:'1.guide'});
   recordPrdHostDisposition({specs,stage:'design',feature:'1.guide',packageDigest:findings.packageDigest,decisions:[],artifacts:findings.reviewedArtifacts,writeEnabled:true});
   await assert.rejects(host.plan('Tasks'),code(/prd_ai_draft_question_after_design/));
+  assert.match(plans.at(-1).instructions,/The design is accepted: this overrides any earlier instruction to ask/);
+  assert.doesNotMatch(plans[0].instructions,/The design is accepted/);
 });
 test('the driver checks a correction against the whole batch, where a decision may live in another feature',t=>{
   const f=project(t),answers=path.join(f.dir,'answers');fs.mkdirSync(answers);fs.mkdirSync(path.join(f.dir,'.reviews'));
@@ -402,4 +414,15 @@ test('the driver checks a correction against the whole batch, where a decision m
   const kept=correct('## 方案摘要\nB corrected'+AI_DRAFT_DESIGN_BASIS);
   // Preflight passes (whatever the synthetic host then does with this hand-made session).
   assert.doesNotMatch(kept.stderr,/correct\.json/,kept.stderr);
+  // Round 5: a correction that repairs a saved gap in its own feature passes the preflight.
+  fs.writeFileSync(path.join(f.dir,'2.b/design.md'),'## 方案摘要\nB 表格被拆开\n## 技术决策\n| 决策 | 选项 | 理由 |',{mode:0o600});
+  const repaired=correct('## 方案摘要\nB corrected'+AI_DRAFT_DESIGN_BASIS);
+  assert.doesNotMatch(repaired.stderr,/已保存的同批规格缺少|correct\.json 删掉了/,repaired.stderr);
+  fs.writeFileSync(path.join(f.dir,'2.b/design.md'),b[1].content,{mode:0o600});
+  // Round 4: a missing saved file of feature A is read as empty (never the session snapshot) and
+  // reported as a saved-batch gap, not blamed on B's correct.json.
+  fs.rmSync(path.join(f.dir,'1.a/requirements.md'));
+  const missing=correct('## 方案摘要\nB corrected'+AI_DRAFT_DESIGN_BASIS);
+  assert.equal(missing.status,2);assert.match(missing.stderr,/已保存的同批规格缺少.*prd_ai_draft_decision_not_recorded/);
+  assert.doesNotMatch(missing.stderr,/correct\.json 删掉了/);
 });

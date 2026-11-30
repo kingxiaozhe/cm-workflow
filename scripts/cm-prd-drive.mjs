@@ -331,16 +331,23 @@ function validate(kind,value,ctx){
     // cannot discard a recorded prd_correct answer, so the driver refuses it before launch.
     // The whole current batch: decisions may be recorded in another feature; this
     // feature's corrected documents replace its saved ones.
-    if(ctx.aiDraft&&!ctx.change)try{
+    // Saved bytes only (a missing file is empty, never the session snapshot); the saved
+    // batch is checked first so a gap elsewhere is not blamed on correct.json.
+    if(ctx.aiDraft&&!ctx.change){
       const feature=ctx.request.feature,current=(progress?.draft??progress?.designDraft)?.features??[];
       const corrected=Object.fromEntries(value.documents.map(doc=>[doc.path,doc.content]));
-      const features=current.map(item=>({directory:item.directory,documents:['requirements.md','design.md'].map(name=>{
-        const file=`${item.directory}/${name}`;
-        return {path:name,content:corrected[file]??readCmInitSource(ctx.specs,file)?.toString('utf8')
-          ??item.documents.find(doc=>doc.path===name)?.content??''};})}));
-      if(features.some(item=>item.directory===feature))
-        inspectPrdAiDraftSpecs(features,progress?.result?.productDecisions??[],{asked:prdAiDraftAskedIds(history)});
-    }catch(e){fail('correct.json 删掉了 AI 起草的决定行或技术决策表',e.code??e.message);}
+      // One disk snapshot for both checks; a correction that repairs a saved gap passes.
+      const saved=Object.fromEntries(current.flatMap(item=>['requirements.md','design.md'].map(name=>{
+        const file=`${item.directory}/${name}`;return [file,readCmInitSource(ctx.specs,file)?.toString('utf8')??''];})));
+      const batch=withCorrection=>current.map(item=>({directory:item.directory,documents:['requirements.md','design.md'].map(name=>{
+        const file=`${item.directory}/${name}`;return {path:name,content:(withCorrection?corrected[file]:undefined)??saved[file]};})}));
+      const check=withCorrection=>inspectPrdAiDraftSpecs(batch(withCorrection),progress?.result?.productDecisions??[],{asked:prdAiDraftAskedIds(history)});
+      if(current.some(item=>item.directory===feature))try{check(true);}catch(e){
+        let savedGap=false;try{check(false);}catch{savedGap=true;}
+        fail(savedGap?'已保存的同批规格缺少 AI 起草的决定行或技术决策表，这份修正也没有补上（先核对磁盘上的规格）'
+          :'correct.json 删掉了 AI 起草的决定行或技术决策表',e.code??e.message);
+      }
+    }
   }else if(kind==='prd_summary'){
     exact(value,['deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline','designRisk',
       ...(ctx.aiDraft?['productDecisions','aiDraftSummary']:[])],'summary.json');
