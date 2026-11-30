@@ -18,7 +18,7 @@ import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
   readSpecificationRebind} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
+import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
   JOURNAL_PAYLOAD_LIMIT,JOURNAL_REASON_LIMIT,developCheckpointReserve,taskReviewScope,boundedReason } from './effect-contract.mjs';
 import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review-runner.mjs';
@@ -47,7 +47,7 @@ import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revi
 import {readProcessStartTime,inspectWorkerGroup} from './worker-process-identity.mjs';
 import {recoverRunnerCommitImage} from './task-commit.mjs';
 import {commitRunnerFixture} from './task-commit.mjs';
-import {inspectProviderReview,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
+import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
 import {attachCmAiTaskLearningApplicationEvidence,attachCmAiTaskLearningEvidence,
   readCmAiTaskLearningApplication} from './cm-ai-context-refresh.mjs';
 import {readCmAiProjectLearningWriteback,writeCmAiProjectLearning} from './cm-ai-learning-writer.mjs';
@@ -783,10 +783,7 @@ export function createTaskRunner(options) {
     if(!pkg||!Object.hasOwn(pkg,'handoff'))return;
     const {handoffPath}=handoffBinding(pkg);
     if(!handoffPath)return;
-    const stat=fs.lstatSync(handoffPath);
-    if(!stat.isFile()||stat.isSymbolicLink())throw new Error('handoff_invalid');
-    const raw=fs.readFileSync(handoffPath);
-    if(createHash('sha256').update(raw).digest('hex')!==pkg.handoff.sha256)throw new Error('handoff_changed');
+    need(readHandoffSnapshot(handoffPath).sha256===pkg.handoff.sha256,'handoff_changed');
   }
   function assertDiskEditsPrecheck(){
     const originalFiles=new Map((original.files??[]).map(file=>[file.path,file]));
@@ -798,7 +795,7 @@ export function createTaskRunner(options) {
         }
       }
     }
-    const diffs=compareReviewInventoryToBaseline(config.root,original,{withMode:true});
+    const diffs=compareReviewInventoryToBaseline(config.root,original,{withMode:true,protectScope:true});
     for(const row of diffs){
       if(allowedAgents.has(row.path)){
         const expected=allowedAgents.get(row.path);
@@ -1022,8 +1019,8 @@ export function createTaskRunner(options) {
       return {request,response,call};
     } catch(error){call.terminal=state==='cancelled'?'cancelled':'unknown';throw error;}
   }
-  function acceptReview(request,call,rawResult,fallbackReasons=[]) {
-    const result=reviewResult(rawResult,reviewPackage,{strictBlocked:true});
+  function acceptReview(request,call,rawResult,fallbackReasons=[],{strictBlocked=true}={}) {
+    const result=reviewResult(rawResult,reviewPackage,{strictBlocked});
     let drift=null;
     try{verifyReviewPackage({root:config.root,baseline:base,checks:currentChecks,
       reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});}
@@ -1210,7 +1207,7 @@ export function createTaskRunner(options) {
         providerResult=json({status:'succeeded',value:bounded});
       }
       let recorded,inspection;
-      try{recorded=observation(providerResult);inspection=inspectProviderReview(JSON.stringify(recorded),JSON.stringify(expectation));}
+      try{recorded=observation(providerResult);inspection=inspectProviderReviewLive(JSON.stringify(recorded),JSON.stringify(expectation));}
       catch{
         const failure=recorded===undefined?null:inspectProviderReviewFailure(JSON.stringify(recorded),JSON.stringify(expectation));
         if(failure){reviewerFailed(recorded,failure);return;}
@@ -2507,7 +2504,7 @@ export function createTaskRunner(options) {
       resultDigest:digest(result.inspection.review),providerThreadId:observed.started};
     sequence++;calls.push(call);
     reviewInvocation=json({registration:observed.registration,started:observed.started,result});
-    acceptReview(request,call,result.inspection.review);
+    acceptReview(request,call,result.inspection.review,[],{strictBlocked:false});
     const effect=restored.pending,response=privateStatus();
     cache.set(effect.id,{effect,digest:digest(effect),result:response});
     persist('effect-checkpoint',{effectId:effect.id,checkpoint:frame()});

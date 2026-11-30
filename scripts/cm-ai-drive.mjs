@@ -939,6 +939,14 @@ function load(){
       if(!definition.scope.includes(target))stop(2,`${path.basename(file)}.edits 越过批准 scope: ${target}`);
     developAnswers.set(attempt,value);deliveries.push({file,value,attempt});
   }
+  if(asks.includes('develop')&&!protectedMode&&plan.mode==='resume'&&RECHECK_CODES.includes(journal?.history?.state?.code)
+    &&!permissions.includes('--disk-edits')&&answers){
+    const currentAttempt=journal.history.state.attempt;
+    const recheckFile=answerPath(answers,currentAttempt===2&&continuing?CONTINUATION_DEVELOP_FILE:developFilename(answers,currentAttempt));
+    if(fs.existsSync(recheckFile)){
+      try{if(readJson(recheckFile,'develop')?.edits==='disk')permissions.push('--disk-edits');}catch{}
+    }
+  }
   if(deliveries.length)preflightDevelopDeliveries({deliveries,answersRoot:answers,codeProject:definition.codeProject,
     scope:definition.scope,requirements:definition.requirements,
     baseline:plan.mode==='create'?'disk':baselineScope(journal.baseline,definition.scope),
