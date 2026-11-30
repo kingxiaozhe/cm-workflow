@@ -1190,12 +1190,15 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     if(controlPolicy)need(request.version===2,'fingerprint_mismatch');
     need(['advance','status','cancel','reconcile_review','retry_review',...Object.keys(BATCH_MEMBER_ACTIONS)].includes(request.operation));
     if(request.operation==='cancel'&&busy){
+      // A first row this cancel would write is built (and its QA count re-read) before
+      // anything is marked cancelled, so a refused re-read leaves no cancel behind (review reg5).
+      const start=active&&!members.size&&progress().rows.length===0?batchStart():null;
       cancelled=true;integrationCheckController?.abort();
       if(members.size){record('batch_cancel',{from_key:liveKey});
         await Promise.all([...members].map(([key,run])=>run.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(key).identity})));
         return {outcome:'cancelled',code:'cancelled',batchId:config.batchId};}
       if(active){
-        if(progress().rows.length===0)record('batch_start',batchStart());
+        if(start!==null)record('batch_start',start);
         record('batch_cancel',{from_key:liveKey});
         return active.host.handle({version:1,operation:'cancel',requestId:request.requestId,identity:plans.get(liveKey).identity});
       }
