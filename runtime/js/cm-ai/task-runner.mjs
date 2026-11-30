@@ -168,6 +168,7 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'externalModels'))optionKeys.push('externalModels');
   if(options && Object.hasOwn(options,'controlPolicy'))optionKeys.push('controlPolicy');
   if(options && Object.hasOwn(options,'parallelSelection'))optionKeys.push('parallelSelection');
+  if(options && Object.hasOwn(options,'batchCompletionGate'))optionKeys.push('batchCompletionGate');
   if(invocationMode)optionKeys.push('reviewInvocation');
   shape(options,optionKeys);
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
@@ -183,6 +184,11 @@ export function createTaskRunner(options) {
   let requirementEvidence=null,hostReplayEvidence=null,acceptanceEvidence=null;
   need(verificationGate===null||typeof verificationGate==='function');
   if(taskMode)need(Object.hasOwn(options,'persistence'),'runner_completion');
+  const batchCompletionGate=options.batchCompletionGate;
+  need(batchCompletionGate===undefined||taskMode&&typeof batchCompletionGate==='function','invalid_input');
+  const requireBatchMerge=()=>{
+    if(batchCompletionGate)need(batchCompletionGate({...config.identity,attempt},reviewPackage?.packageDigest)===true,'batch_merge_not_verified');
+  };
   const config=json({root:options.root,identity:options.identity,scope:options.scope,requirements:options.requirements,
     ...(Object.hasOwn(options,'codeProjectPaths')?{codeProjectPaths:validateCodeProjectPaths(options.codeProjectPaths)}:{}),
     excludedContexts:options.excludedContexts,timeoutMs:Object.hasOwn(options,'timeoutMs')?options.timeoutMs:1000});
@@ -1329,6 +1335,44 @@ export function createTaskRunner(options) {
     if(raw==='out_of_scope')return {code:'documentation_sync_out_of_scope',detail:safeReason(error)};
     return {code:'documentation_sync_answer_missing',detail:typeof raw==='string'&&/^[a-z_]{1,64}$/.test(raw)?raw:'execution_error'};
   }
+  function verifyCompletion(checks){
+    try {
+      verifyCompletionReviewPackage({root:config.root,baseline:base,checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
+    } catch(error){
+      const duringCheck=error.code==='out_of_scope'&&Array.isArray(error.violations)
+        &&error.violations.length>0&&error.violations.every(item=>item.newFile);
+      const blockedCode=duringCheck?'completion_package_changed':failureCode(error);
+      return {code:blockedCode,reason:blockedCode==='completion_checks_changed'&&failedChecks(checks).length
+        ?checkFailureReason(checks):safeReason(error)};
+    }
+    if(taskLearning!==null)try {
+      const learningInput=currentLearningInput();
+      verifyCmAiTaskLearningHandoff({handoffPath:completion.handoffs[attempt-1],feature:taskLearning.feature,
+        identity:{...config.identity,attempt},learningInput,
+        ...(Object.hasOwn(learningResult,'application')?{application:learningResult.application}:{}),
+        retrospective:learningResult.retrospective,
+        writeback:learningResult.writeback});
+    } catch {return {code:'package_mismatch',reason:'package_mismatch: 完成前核对 Learning handoff 与已审交付不一致（handoff 文件或 Learning 记录被改动）；保留现场核对 .reviews 下的 handoff，不能直接重试。'};}
+    try {
+      checkCompletion({receipt,registered:registered.get(receipt?.id),execution:calls.find(c=>c.invocationId===receipt?.id),
+        reviewPackage,identity:{...config.identity,attempt}});
+    } catch(error){return {code:failureCode(error)};}
+    return null;
+  }
+  async function preflightBatchCompletion(identity,packageDigest){
+    need(batchCompletionGate&&!busy&&!poisoned&&state==='approved'&&code===null,'completion_not_ready');
+    same(identity,{...config.identity,attempt},'identity_mismatch');
+    need(reviewPackage?.packageDigest===packageDigest,'stale_completion');
+    busy=true;
+    try{
+      active();
+      // Before sealing, verify the reviewed delivery using its frozen checks.
+      // The native completion effect collects fresh checks after the merge.
+      const block=verifyCompletion(reviewPackage.checks);
+      return block?freeze({outcome:'blocked',...block}):freeze({outcome:'passed',changes:reviewPackage.changes});
+    }catch(error){return freeze({outcome:'blocked',code:failureCode(error),reason:safeReason(error)});}
+    finally{busy=false;}
+  }
   async function perform(v) {
     if(v.kind==='develop') {
       need(stageAllowed('develop',state,code,priorReview?.verdict),'stage_mismatch');
@@ -1446,28 +1490,9 @@ export function createTaskRunner(options) {
     }
     if(v.kind==='complete') {
       const fresh=await collectChecks();active();
-      try {
-        verifyCompletionReviewPackage({root:config.root,baseline:base,checks:fresh,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
-      } catch(error){
-        const duringCheck=error.code==='out_of_scope'&&Array.isArray(error.violations)
-          &&error.violations.length>0&&error.violations.every(item=>item.newFile);
-        const blockedCode=duringCheck?'completion_package_changed':failureCode(error);
-        halt('blocked',blockedCode,blockedCode==='completion_checks_changed'&&failedChecks(fresh).length
-          ?checkFailureReason(fresh):safeReason(error));return;
-      }
-      if(taskLearning!==null)try {
-        const learningInput=currentLearningInput();
-        verifyCmAiTaskLearningHandoff({handoffPath:completion.handoffs[attempt-1],feature:taskLearning.feature,
-          identity:{...config.identity,attempt},learningInput,
-          ...(Object.hasOwn(learningResult,'application')?{application:learningResult.application}:{}),
-          retrospective:learningResult.retrospective,
-          writeback:learningResult.writeback});
-      } catch {halt('blocked','package_mismatch','package_mismatch: 完成前核对 Learning handoff 与已审交付不一致（handoff 文件或 Learning 记录被改动）；保留现场核对 .reviews 下的 handoff，不能直接重试。');return;}
-      try {
-        checkCompletion({receipt,registered:registered.get(receipt?.id),execution:calls.find(c=>c.invocationId===receipt?.id),
-          reviewPackage,identity:{...config.identity,attempt}});
-      } catch(error){halt('blocked',failureCode(error));return;}
-      active();state='committing';
+      const block=verifyCompletion(fresh);
+      if(block){halt('blocked',block.code,block.reason);return;}
+      active();requireBatchMerge();state='committing';
       if(taskMode){nativeCompletion(fresh);state='fixture_completed';return;}
       const returned=commit(json({identity:{...config.identity,attempt},packageDigest:reviewPackage.packageDigest,receiptDigest:receipt.receiptDigest}));
       if(types.isPromise(returned)) {
@@ -1506,6 +1531,7 @@ export function createTaskRunner(options) {
       if(Object.hasOwn(v,'learningInput')){need(v.kind==='develop'&&taskLearning!==null,'runner_learning');
         validTaskLearningInput(v.learningInput,v.identity,taskLearning.feature);}
       for(const k of ['repositoryId','runId','taskId'])need(v.identity[k]===config.identity[k],'identity_mismatch');
+      if(v.kind==='complete')requireBatchMerge();
       // Publication is retryable local projection, never a provider redispatch.
       // Recovered/cached reviews can repair a missing file from the same receipt.
       try{publishRegisteredReview();}catch(error){
@@ -2009,6 +2035,7 @@ export function createTaskRunner(options) {
   const recoverCommit=()=>{
     try{
       const transaction=commitRecoveryTransaction();need(transaction!==null,'commit_recovery_unavailable');
+      requireBatchMerge();
       const effect=restored.pending,intent=transaction.intentRecord.payload.commit;
       // tasks.md is never touched again and no second result is appended once
       // the journal holds the commit result; only the checkpoint is missing.
@@ -2199,7 +2226,7 @@ export function createTaskRunner(options) {
       checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
     return freeze(structuredClone(reviewPackage.checks));
   };
-  const api={qaChangedFiles,qaCompletionChecks,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
+  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),qaChangedFiles,qaCompletionChecks,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
   if(bootstrap!==null)api.inspectBootstrapAdmission=()=>bootstrap.inspectAdmission(original);
   if(taskLearning!==null)api.attachLearningEvidence=attachLearningEvidence;
   // A terminal reviewer observation is durable even if the host died before

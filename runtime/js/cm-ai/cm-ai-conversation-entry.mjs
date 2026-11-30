@@ -293,6 +293,7 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'reviseScope'))runnerKeys.push('reviseScope');
   if(runner&&Object.hasOwn(runner,'redoDevelop'))runnerKeys.push('redoDevelop');
   if(runner&&Object.hasOwn(runner,'recoverCommit'))runnerKeys.push('recoverCommit');
+  if(runner&&Object.hasOwn(runner,'preflightBatchCompletion'))runnerKeys.push('preflightBatchCompletion');
   if(runner&&Object.hasOwn(runner,'interruptions'))runnerKeys.push('interruptions');
   if(runner&&Object.hasOwn(runner,'inspectBootstrapAdmission'))runnerKeys.push('inspectBootstrapAdmission');
   shape(runner,runnerKeys);
@@ -314,6 +315,7 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'recoverBootstrapReview'))need(typeof runner.recoverBootstrapReview==='function');
   if(Object.hasOwn(runner,'redoDevelop'))need(typeof runner.redoDevelop==='function');
   if(Object.hasOwn(runner,'recoverCommit'))need(typeof runner.recoverCommit==='function');
+  if(Object.hasOwn(runner,'preflightBatchCompletion'))need(typeof runner.preflightBatchCompletion==='function');
   if(Object.hasOwn(runner,'interruptions'))need(typeof runner.interruptions==='function');
   if(Object.hasOwn(runner,'inspectBootstrapAdmission'))need(typeof runner.inspectBootstrapAdmission==='function');
   need(options.allowAbandonReview===undefined||typeof options.allowAbandonReview==='boolean','invalid_input');

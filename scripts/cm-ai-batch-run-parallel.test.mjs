@@ -3,6 +3,8 @@ import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
 
 for(const mode of ['parallel','parallel-retry','parallel-conflict','parallel-resume','parallel-old-merge'])
 test(`parallel batch runs real isolated members: ${mode}`,()=>batchFixture(mode));
+test('parallel members keep the established number of actual project checks',
+  ()=>batchFixture('parallel',{mergeChecks:'count'}));
 test('A4 parallel member retries changed completion checks in its original run',()=>batchFixture('parallel-completion-retry'));
 test('D1 parallel member retries failed develop checks before review',()=>batchFixture('parallel-develop-check-retry'));
 // Worktree for every task: a chain that cannot pair still develops each task before the
@@ -32,3 +34,22 @@ test('a leftover member branch with its own commit stops the batch and is kept',
   ()=>batchFixture('worktree-each',{configDivergence:'smudge',cleanup:'unique-commit'}));
 test('a diverged one-member worktree with a change hidden by assume-unchanged is kept',
   ()=>batchFixture('worktree-each',{configDivergence:'smudge',cleanup:'hidden'}));
+
+test('a new batch keeps both tasks open after the first merge conflicts',()=>batchFixture('parallel-new-conflict'));
+test('a new batch marks only the first member if the second merge check fails',
+  ()=>batchFixture('parallel-post-merge-failed',{mergeChecks:'fail-second'}));
+test('a new batch stops before merging when N5 preflight fails',()=>batchFixture('parallel-preflight-failed'));
+for(const phase of ['batch_member_sealing','batch_merge_started','git-merged','batch_merge_verified'])
+  test(`a new batch resumes at ${phase} without a second merge or development`,
+    ()=>batchFixture('parallel',{integrationCrash:phase,...(phase==='git-merged'?{mergeChecks:'pass'}:{})}));
+for(const drift of ['head','member','config','forged'])
+  test(`a new batch refuses ${drift} drift or unverifiable completion evidence`,
+    ()=>batchFixture('parallel',{integrationCrash:'batch_merge_started',drift}));
+test('a new batch verifies a staged Git merge and restores its temporary attributes on resume',
+  ()=>batchFixture('parallel',{integrationCrash:'batch_merge_started',pendingMerge:true}));
+test('a new batch keeps both reviewed Learning entries through the AGENTS.md union merge',
+  ()=>batchFixture('parallel',{learningUnion:true}));
+test('a new batch finishes the interrupted native task-commit plan on the verified merge',
+  ()=>batchFixture('parallel',{interruptedComplete:'commit'}));
+test('a new batch requires the original recovery grant for an interrupted completion check',
+  ()=>batchFixture('parallel',{interruptedComplete:'check'}));

@@ -230,9 +230,10 @@ export function assertCreatableRunId(identity){
 // Definition is data, never an import path, command, grant or executable callback.
 // legacyQa rebuilds the historical QA executor form for stores created before
 // the built-in plan left the fingerprint; it is never used to create a store.
-export function runConfigMaterial(definition,execution,{parallelSelection=null,bootstrapConfig=null,legacyQa=false,knowledgeCloseout=null}={}){
+export function runConfigMaterial(definition,execution,{parallelSelection=null,bootstrapConfig=null,legacyQa=false,knowledgeCloseout=null,batchCompletion=null}={}){
   if(execution===null)return parallelSelection===null?definition:{definition,parallelSelection};
   return {definition,...(parallelSelection===null?{}:{parallelSelection}),execution:execution.configuration,
+    ...(batchCompletion===null?{}:{batchCompletion}),
     ...(knowledgeCloseout===null?{}:{knowledgeCloseout}),
     ...(bootstrapConfig?{bootstrap:bootstrapConfig}:{}),
     ...(Object.hasOwn(execution,'developmentAttempt')?{developmentAuthorization:'per-attempt-v1'}:{}),
@@ -297,9 +298,13 @@ export async function openControlRun(definition,mode,execution=null,options={}){
     return {...result,close:()=>{try{close();}finally{guard?.close();}}};
   }catch(error){releaseHolds();guard?.close();throw error;}
 }
-async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewedIntegration=null}={},acquireGuard=async()=>{}){
+async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewedIntegration=null,batchCompletion=null}={},acquireGuard=async()=>{}){
   // Check before importing node:sqlite: legacy Node users get a useful error.
   if(!isSupportedExecutionPlatform())fail('unsupported_runner_platform');
+  if(batchCompletion!==null&&(execution===null||parallelSelection?.group?.length<2||!parallelSelection
+    ||typeof batchCompletion.verify!=='function'))fail('invalid_input');
+  const batchCompletionBinding=batchCompletion?.binding??null;
+  if(batchCompletion!==null&&batchCompletionBinding===null)fail('invalid_input');
   const {conversationProtection,externalConversationDefinition}=await import('../runtime/js/cm-ai/host-conversation-execution.mjs');
   if(!['create','resume'].includes(mode))fail('invalid_mode');
   if(mode==='create')assertCreatableRunId(definition?.identity);
@@ -514,7 +519,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
     ?readExecutionSnapshot({specsRoot:specsDir,identity:storeIdentity}):null;
   let opened,lastMismatch;
   for(const knowledgeCloseout of closeoutPolicyCandidates(execution,mode,snapshot)){
-    const materialOptions={parallelSelection,bootstrapConfig,knowledgeCloseout};
+    const materialOptions={parallelSelection,bootstrapConfig,knowledgeCloseout,batchCompletion:batchCompletionBinding};
     try{opened=openFor(runConfigMaterial(definition,execution,materialOptions));break;}
     catch(error){
       if(mode!=='resume'||error.code!=='fingerprint_mismatch')throw error;
@@ -534,7 +539,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
   if(!opened&&mode==='resume'&&isImplicitQaDecision(execution?.qaDecisionProvider)){
     const {qaDecisionProvider,...original}=execution;
     for(const knowledgeCloseout of closeoutPolicyCandidates(original,mode,snapshot)){
-      try{opened=openFor(runConfigMaterial(definition,original,{parallelSelection,bootstrapConfig,knowledgeCloseout}));implicitQaSuppressed=true;break;}
+      try{opened=openFor(runConfigMaterial(definition,original,{parallelSelection,bootstrapConfig,knowledgeCloseout,batchCompletion:batchCompletionBinding}));implicitQaSuppressed=true;break;}
       catch(error){if(error.code!=='fingerprint_mismatch')throw error;}
     }
   }
@@ -570,6 +575,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
         ...(execution?.configuration.externalModels?{externalModels:execution.configuration.externalModels}:{}),excludedContexts:['control-host'],
         ...(controlPolicy?{controlPolicy:savedPolicy??controlPolicy}:{}),
         ...(parallelSelection===null?{}:{parallelSelection}),
+        ...(batchCompletion===null?{}:{batchCompletionGate:batchCompletion.verify}),
         developer:{provider:'codex',requestedModel:'unconfigured',contextId:'control-developer',run:unavailable},
         reviewers:[],check:unavailable,taskCompletion:{reviewsDir,handoffs},taskLearning:{feature},
         persistence:{store,mode:runnerMode,version:execution===null?2:3},
@@ -661,7 +667,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
       return result;
     }};
     const controlHost=controlPolicy?withControlPolicyHost(legacyHost,{identity,snapshot:()=>store.snapshot(),launchTarget:controlLaunchTarget}):null;
-    return {host:legacyHost,...(controlHost?{controlHost}:{}),inspectFixAssociation:host.inspectFixAssociation,acceptCompletedFix:host.acceptCompletedFix,acceptReviewedIntegration:host.acceptReviewedIntegration,
+    return {host:legacyHost,...(host.preflightBatchCompletion?{preflightBatchCompletion:host.preflightBatchCompletion}:{}),...(controlHost?{controlHost}:{}),inspectFixAssociation:host.inspectFixAssociation,acceptCompletedFix:host.acceptCompletedFix,acceptReviewedIntegration:host.acceptReviewedIntegration,
       checkpoint:()=>store.snapshot().revision,close:()=>store.close()};
   }catch(error){store.close();throw error;}
 }
