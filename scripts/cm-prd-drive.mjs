@@ -46,7 +46,7 @@ import {readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {inspectPrdSummaryEvidence} from '../runtime/js/cm-prd/summary.mjs';
 import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
-import {prdAiDraftPolicy,prdAiDraftAskedIds,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
+import {prdAiDraftPolicy,prdAiDraftAskedIds,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 import {assertPrdNarrowDispositionReady,narrowCorrectionReview} from '../runtime/js/cm-prd/review-correction.mjs';
@@ -341,11 +341,13 @@ function validate(kind,value,ctx){
         const file=`${item.directory}/${name}`;return [file,readCmInitSource(ctx.specs,file)?.toString('utf8')??''];})));
       const batch=withCorrection=>current.map(item=>({directory:item.directory,documents:['requirements.md','design.md'].map(name=>{
         const file=`${item.directory}/${name}`;return {path:name,content:(withCorrection?corrected[file]:undefined)??saved[file]};})}));
-      const check=withCorrection=>inspectPrdAiDraftSpecs(batch(withCorrection),progress?.result?.productDecisions??[],{asked:prdAiDraftAskedIds(history)});
-      if(current.some(item=>item.directory===feature))try{check(true);}catch(e){
-        let savedGap=false;try{check(false);}catch{savedGap=true;}
-        fail(savedGap?'已保存的同批规格缺少 AI 起草的决定行或技术决策表，这份修正也没有补上（先核对磁盘上的规格）'
-          :'correct.json 删掉了 AI 起草的决定行或技术决策表',e.code??e.message);
+      if(current.some(item=>item.directory===feature)){
+        // Attributed gap by gap against the same saved snapshot.
+        const {introduced,unrepaired}=prdAiDraftCorrectionGaps(batch(false),batch(true),progress?.result?.productDecisions??[],
+          {asked:prdAiDraftAskedIds(history)});
+        const list=items=>`${items.map(gap=>gap.key).join('、')}: ${[...new Set(items.map(gap=>gap.code))].join(', ')}`;
+        if(introduced.length)fail('correct.json 删掉了 AI 起草的决定行或技术决策表',list(introduced));
+        if(unrepaired.length)fail('已保存的同批规格缺少 AI 起草的决定行或技术决策表，这份修正没有补上（先核对磁盘上的规格）',list(unrepaired));
       }
     }
   }else if(kind==='prd_summary'){

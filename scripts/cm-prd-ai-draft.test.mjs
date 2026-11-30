@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {inspectPrdAiDraftQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSummary,PRD_AI_DRAFT_POLICY,
-  PRD_AI_DRAFT_CHECKLIST,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftSpecs,prdAiDraftDeadZoneQuestion} from '../runtime/js/cm-prd/ai-draft.mjs';
+  PRD_AI_DRAFT_CHECKLIST,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftSpecs,prdAiDraftDeadZoneQuestion} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {openPrdSession} from '../runtime/js/cm-prd/session.mjs';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
 import {createPrdSummaryOwner} from '../runtime/js/cm-prd/summary.mjs';
@@ -173,6 +173,9 @@ test('round 2: the card text is the spec text, fences close like Markdown, no ex
   for(const line of ['- PD-1 只导出 CSV（来源：）','- PD-1 只导出 CSV（来源：  ）'])
     assert.throws(()=>inspectPrdAiDraftSpecs(spec(line),[csv]),code(/prd_ai_draft_decision_not_recorded/),line);
   assert.throws(()=>inspectPrdAiDraftSpecs(spec('\n    - PD-1 只导出 CSV（来源：R1-Q1）'),[csv]),code(/prd_ai_draft_decision_not_recorded/));
+  // Round 6: the three list markers -, * and + are all accepted.
+  for(const marker of ['-','*','+'])
+    assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(spec(`${marker} PD-1 只导出 CSV（来源：R1-Q1）`),[csv]),marker);
   // Round 5: a sub-list item, or code inside a list item, is not a top-level decision line.
   for(const line of ['- 示例\n  - PD-1 只导出 CSV（来源：R1-Q1）','-     PD-1 只导出 CSV（来源：R1-Q1）'])
     assert.throws(()=>inspectPrdAiDraftSpecs(spec(line),[csv]),code(/prd_ai_draft_decision_not_recorded/),line);
@@ -403,8 +406,9 @@ test('the driver checks a correction against the whole batch, where a decision m
   const session=openPrdSession({specs:f.dir,sessionId:'prd-batch',identity:{entry:f.entry,runtime:'codex'},specDrafting:PRD_AI_DRAFT_POLICY});
   session.commit({analysis:{stage:'design_ready',result:aiDraftAnalyzed({status:'analyzed',summary:'x',sourcePaths:['docs/input.md'],openQuestions:[]}),
     messages:[],planning:[],designDraft,draft:null},change:null,started:true,routeTurn:0,reviewState:null,summaryState:null,publishedSummary:false});session.close();
-  const correct=design=>{fs.writeFileSync(path.join(answers,'correct.json'),JSON.stringify({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:['2.b/design.md']}],
-    documents:[{path:'2.b/requirements.md',content:b[0].content},{path:'2.b/design.md',content:design}]}));
+  const correct=(design,requirements=b[0].content)=>{fs.writeFileSync(path.join(answers,'correct.json'),JSON.stringify({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],
+    changedPaths:['2.b/design.md',...(requirements===b[0].content?[]:['2.b/requirements.md'])]}],
+    documents:[{path:'2.b/requirements.md',content:requirements},{path:'2.b/design.md',content:design}]}));
     fs.writeFileSync(path.join(f.dir,'plan.json'),JSON.stringify({project:f.dir,specs:f.dir,answers:'answers',session:'prd-batch',hostContext:'author',
       permissions:['--allow-spec-write','--allow-review-write'],request:{stage:'design',feature:'2.b'}}));
     return spawnSync(process.execPath,[path.join(root,'scripts/cm-prd-drive.mjs'),'--plan',path.join(f.dir,'plan.json'),'correct_findings'],
@@ -423,6 +427,21 @@ test('the driver checks a correction against the whole batch, where a decision m
   // reported as a saved-batch gap, not blamed on B's correct.json.
   fs.rmSync(path.join(f.dir,'1.a/requirements.md'));
   const missing=correct('## 方案摘要\nB corrected'+AI_DRAFT_DESIGN_BASIS);
-  assert.equal(missing.status,2);assert.match(missing.stderr,/已保存的同批规格缺少.*prd_ai_draft_decision_not_recorded/);
+  assert.equal(missing.status,2);assert.match(missing.stderr,/已保存的同批规格缺少.*这份修正没有补上.*决定 PD-1.*prd_ai_draft_decision_not_recorded/);
   assert.doesNotMatch(missing.stderr,/correct\.json 删掉了/);
+
+});
+
+test('round 6: a split correction is attributed gap by gap against the saved batch',()=>{
+  const feature=(requirements,design)=>[{directory:'1.guide',documents:[{path:'requirements.md',content:requirements},{path:'design.md',content:design}]}];
+  const withDecision='## 范围与覆盖核对\n\n- PD-1 按需求文档范围交付（来源：R1-Q1）',withTable='## 技术决策'+AI_DRAFT_DESIGN_BASIS.replace('\n## 技术决策','');
+  const saved=feature('## 范围与覆盖核对\n',withTable);
+  // Repairs the saved decision gap, drops the table: only the new gap counts, as the correction's.
+  const mixed=prdAiDraftCorrectionGaps(saved,feature(withDecision,'## 方案摘要\nB'),[AI_DRAFT_DECISION]);
+  assert.deepEqual(mixed.introduced.map(gap=>gap.code),['prd_ai_draft_design_basis_missing']);assert.deepEqual(mixed.unrepaired,[]);
+  // Leaves the saved gap open: not repaired, nothing introduced.
+  const open=prdAiDraftCorrectionGaps(saved,feature('## 范围与覆盖核对\n',withTable),[AI_DRAFT_DECISION]);
+  assert.deepEqual(open.introduced,[]);assert.deepEqual(open.unrepaired.map(gap=>gap.key),['决定 PD-1']);
+  // Repairs it: both empty.
+  assert.deepEqual(prdAiDraftCorrectionGaps(saved,feature(withDecision,withTable),[AI_DRAFT_DECISION]),{introduced:[],unrepaired:[]});
 });

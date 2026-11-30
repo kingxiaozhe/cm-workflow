@@ -150,7 +150,11 @@ const decisionLine=(line,item)=>{
   const match=line.match(/^[-*+] (?=\S)(.*?)（(?:来源|出处)[：:]\s*[^（）\s][^（）]*）\s*$/);
   return match!==null&&match[1].trim()===`${item.id} ${item.decision.trim()}`;
 };
-export function inspectPrdAiDraftSpecs(features,decisions,{asked=[]}={}){
+// Every gap, in check order: {key,code}. key names what is missing (a feature's
+// technical-decision section, a decision line, an asked question id), so two
+// batches can be compared gap by gap.
+export function prdAiDraftSpecGaps(features,decisions,{asked=[]}={}){
+  const gaps=[];
   for(const feature of features){
     const lines=section(read(feature,'design.md'),'技术决策');
     // The section states at least one decision: a table (header, separator and a
@@ -158,12 +162,27 @@ export function inspectPrdAiDraftSpecs(features,decisions,{asked=[]}={}){
     // Any table counts (an empty one first does not hide a later complete one).
     const table=lines.some((line,index)=>index>0&&/^\s*\|(\s*:?-{3,}:?\s*\|)+\s*$/.test(line)
       &&row(lines[index-1])&&row(lines[index+1]??''));
-    need(table||lines.some(line=>/^\s*([-*+]|\d+[.)])\s+\S/.test(line)),'prd_ai_draft_design_basis_missing');
+    if(!(table||lines.some(line=>/^\s*([-*+]|\d+[.)])\s+\S/.test(line))))
+      gaps.push({key:`${feature.directory}/design.md 技术决策`,code:'prd_ai_draft_design_basis_missing'});
   }
   const recorded=features.flatMap(feature=>section(read(feature,'requirements.md'),'范围与覆盖核对'));
-  for(const item of decisions)need(recorded.some(line=>decisionLine(line,item)),'prd_ai_draft_decision_not_recorded');
+  for(const item of decisions)if(!recorded.some(line=>decisionLine(line,item)))
+    gaps.push({key:`决定 ${item.id}`,code:'prd_ai_draft_decision_not_recorded'});
   // Every question asked (analysis or planning) is cited where the decisions are written.
-  for(const id of asked)need(recorded.some(line=>mentions(line,id)),'prd_ai_draft_decision_not_recorded');
+  for(const id of asked)if(!recorded.some(line=>mentions(line,id)))
+    gaps.push({key:`题号 ${id}`,code:'prd_ai_draft_decision_not_recorded'});
+  return gaps;
+}
+// A correction compared with the saved batch, gap by gap: a gap the saved batch
+// did not have was introduced by the correction; a saved gap still open was not
+// repaired by it. Both empty means the corrected batch passes.
+export function prdAiDraftCorrectionGaps(saved,corrected,decisions,options={}){
+  const after=prdAiDraftSpecGaps(corrected,decisions,options),before=new Set(prdAiDraftSpecGaps(saved,decisions,options).map(gap=>gap.key));
+  return {introduced:after.filter(gap=>!before.has(gap.key)),unrepaired:after.filter(gap=>before.has(gap.key))};
+}
+export function inspectPrdAiDraftSpecs(features,decisions,options={}){
+  const [first]=prdAiDraftSpecGaps(features,decisions,options);
+  need(first===undefined,first?.code);
 }
 // Core fields only (user decision 2026-11-29): topic and basis wording may be
 // refined in the summary; what was decided, by whom, and its category may not.
