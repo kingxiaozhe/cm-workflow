@@ -165,7 +165,8 @@ for(const runtime of ['codex','claude'])for(const initialWorkflow of ['absent','
     assert(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8').includes('[ ] T-001'));
     f.operation='advance';
     const completed=await runCli(f,'authorized-review','resume');assert.equal(completed.code,0,completed.stderr);
-    assert.deepEqual(completed.calls,workflow?['check','qa_assess','documentation_inspect']:['check']);
+    // A new run completes on its reviewed command checks (completionCheckReuse): no fresh check call.
+    assert.deepEqual(completed.calls,workflow?['qa_assess','documentation_inspect']:[]);
     const result=completed.rows.find(row=>row.requestId==='advance').result;
     assert.equal(result.state,workflow?'run_done':'fixture_completed');assert.equal(result.code,workflow?'run_done':'qa_decision_required');
     assert(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8').includes('[x] T-001'));
