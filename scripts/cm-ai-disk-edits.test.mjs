@@ -130,21 +130,58 @@ test('diskEdits rejects out-of-scope edits and unauthorized AGENTS.md edits BEFO
   }
 });
 
-test('diskEdits rejects mode changes outside 0644/0755 on modified files',async()=>{
+test('diskEdits rejects mode changes outside 0644/0755 including special bits (01755) on modified files',async()=>{
+  for(const badMode of [0o777,0o1755]){
+    const {tmp,code,specs}=makeProject();
+    try{
+      const created=makeRunner({code,specs,mode:'create',diskEdits:false});
+      created.store.close();
+      const target=path.join(code,'src','app.mjs');
+      fs.writeFileSync(target,'export const v=2;\n');
+      fs.chmodSync(target,badMode);
+      let checkCalled=false;
+      const resumed=makeRunner({code,specs,mode:'resume',diskEdits:true,onCheck:()=>{checkCalled=true;}});
+      const res=await resumed.runner.executeEffect({version:1,id:'eff-mode',identity:{repositoryId:'repo-1',runId:RUN_ID,taskId:'T-001',attempt:1},kind:'develop'});
+      assert.equal(res.outcome,'rejected',`expected rejection for mode ${badMode.toString(8)}`);
+      assert.equal(res.code,'unsupported_file',`expected unsupported_file for mode ${badMode.toString(8)}`);
+      assert.equal(checkCalled,false);
+      resumed.store.close();
+    }finally{
+      fs.rmSync(tmp,{recursive:true,force:true});
+    }
+  }
+});
+
+test('diskEdits also enforces scope precheck on retryable blocked develop retries',async()=>{
   const {tmp,code,specs}=makeProject();
   try{
     const created=makeRunner({code,specs,mode:'create',diskEdits:false});
     created.store.close();
-    const target=path.join(code,'src','app.mjs');
-    fs.writeFileSync(target,'export const v=2;\n');
-    fs.chmodSync(target,0o777);
+    fs.writeFileSync(path.join(code,'src','app.mjs'),'export const v=2;\n');
+    // Force a retryable blocked/develop_checks_not_passed on attempt 1.
+    const identity={repositoryId:'repo-1',runId:RUN_ID,taskId:'T-001',attempt:1};
+    const store1=openExecutionStore({specsRoot:specs,identity:{repositoryId:'repo-1',runId:RUN_ID},fingerprints:FINGERPRINTS,create:false});
+    const failRunner=createTaskRunner({
+      root:code,identity,scope:['src/app.mjs'],requirements:['src/req.md'],excludedContexts:['ctx-host'],
+      developer:{provider:'codex',requestedModel:'current-session',contextId:'ctx-dev',run:async req=>terminal(req,{outcome:'implemented'})},
+      reviewers:[{id:'rev-1',provider:'codex',requestedModel:'gpt-test',allowed:true,available:true,contexts:['ctx-r1','ctx-r2'],run:async()=>({})}],
+      check:async()=>[{id:'ok',command:['node','--check','src/app.mjs'],outcome:'failed',exitCode:1,evidence:'failed'}],
+      commit:()=>({outcome:'fixture_completed'}),persistence:{store:store1,mode:'resume'},diskEdits:true,
+    });
+    const b1=await failRunner.executeEffect({version:1,id:'eff-b1',identity,kind:'develop'});
+    assert.equal(b1.state,'blocked');
+    assert.equal(b1.code,'develop_checks_not_passed');
+    store1.close();
+
+    // Now edit an out-of-scope file before retrying the blocked develop.
+    fs.writeFileSync(path.join(code,'src','other.mjs'),'// out of scope on retry\n');
     let checkCalled=false;
-    const resumed=makeRunner({code,specs,mode:'resume',diskEdits:true,onCheck:()=>{checkCalled=true;}});
-    const res=await resumed.runner.executeEffect({version:1,id:'eff-mode',identity:{repositoryId:'repo-1',runId:RUN_ID,taskId:'T-001',attempt:1},kind:'develop'});
+    const retryHost=makeRunner({code,specs,mode:'resume',diskEdits:true,onCheck:()=>{checkCalled=true;}});
+    const res=await retryHost.runner.executeEffect({version:1,id:'eff-b2',identity,kind:'develop'});
     assert.equal(res.outcome,'rejected');
-    assert.equal(res.code,'unsupported_file');
+    assert.equal(res.code,'out_of_scope');
     assert.equal(checkCalled,false);
-    resumed.store.close();
+    retryHost.store.close();
   }finally{
     fs.rmSync(tmp,{recursive:true,force:true});
   }
@@ -169,17 +206,21 @@ test('diskEdits is refused with both protectedDevelopment and providerDevelopmen
   }
 });
 
-test('reviewResultForPaths rejects blocked verdict with P3-only findings while allowing blocked with empty findings',()=>{
+test('reviewResultForPaths rejects live blocked verdict with P3-only findings while preserving legacy replay and empty-findings blocked',()=>{
   const pkg={packageDigest:'a'.repeat(64),changes:[{path:'src/app.mjs'}],requirements:[]};
   const paths=['src/app.mjs'];
-  assert.throws(()=>reviewResultForPaths({
+  const p3Blocked={
     verdict:'blocked',packageDigest:pkg.packageDigest,examinedPaths:paths,summary:'nit only',
     findings:[{id:'F-1',severity:'P3',path:'src/app.mjs',message:'rename var',evidence:'style nit'}],
-  },pkg,paths),/contradictory_verdict/);
+  };
+  assert.throws(()=>reviewResultForPaths(p3Blocked,pkg,paths,{strictBlocked:true}),/contradictory_verdict/);
+  // Default (replay) preserves historical blocked + P3 records.
+  assert.doesNotThrow(()=>reviewResultForPaths(p3Blocked,pkg,paths));
+  // Empty-findings blocked (e.g. missing runtime evidence) remains valid under strictBlocked.
   assert.doesNotThrow(()=>reviewResultForPaths({
     verdict:'blocked',packageDigest:pkg.packageDigest,examinedPaths:paths,summary:'missing runtime evidence',
     findings:[],
-  },pkg,paths));
+  },pkg,paths,{strictBlocked:true}));
 });
 
 test('VERDICT_RULES explicitly requires concrete reachable failure for blocking severities',()=>{

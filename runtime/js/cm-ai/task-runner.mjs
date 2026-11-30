@@ -18,7 +18,7 @@ import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
   readSpecificationRebind} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
+import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
   JOURNAL_PAYLOAD_LIMIT,JOURNAL_REASON_LIMIT,developCheckpointReserve,taskReviewScope,boundedReason } from './effect-contract.mjs';
 import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review-runner.mjs';
@@ -714,13 +714,8 @@ export function createTaskRunner(options) {
     if(current.state==='blocked'&&current.code==='spec_drift'&&!current.reason)
       return freeze({...current,reason:HALTED_SPEC_DRIFT});
     if(!busy&&reviewPackage&&current.state==='changes_requested'&&diskEdits){
-      const hb=handoffBinding();
-      if(hb.handoffPath){
-        try{
-          const raw=fs.readFileSync(hb.handoffPath);
-          if(createHash('sha256').update(raw).digest('hex')!==hb.handoffSha256)throw new Error('handoff_changed');
-        }catch(error){return freeze({...current,state:'blocked',code:'review_package_changed',reason:error.message});}
-      }
+      try{assertReviewPackageHandoff();}
+      catch(error){return freeze({...current,state:'blocked',code:'review_package_changed',reason:error.message});}
     }
     if(!busy&&reviewPackage&&(['awaiting_review','approved'].includes(current.state)
       ||current.state==='changes_requested'&&!diskEdits
@@ -784,32 +779,38 @@ export function createTaskRunner(options) {
     }
   };
   const halt=(next,why,detail=null)=>{state=next;code=why;reason=detail;};
+  function assertReviewPackageHandoff(pkg=reviewPackage){
+    if(!pkg||!Object.hasOwn(pkg,'handoff'))return;
+    const {handoffPath}=handoffBinding(pkg);
+    if(!handoffPath)return;
+    const stat=fs.lstatSync(handoffPath);
+    if(!stat.isFile()||stat.isSymbolicLink())throw new Error('handoff_invalid');
+    const raw=fs.readFileSync(handoffPath);
+    if(createHash('sha256').update(raw).digest('hex')!==pkg.handoff.sha256)throw new Error('handoff_changed');
+  }
   function assertDiskEditsPrecheck(){
-    const expected=new Map((original.files??[]).map(file=>[file.path,file]));
+    const originalFiles=new Map((original.files??[]).map(file=>[file.path,file]));
+    const allowedAgents=new Map();
     if(attempt>1&&reviewPackage?.changes){
       for(const change of reviewPackage.changes){
         if(!effectiveScope.includes(change.path)&&(change.path==='AGENTS.md'||change.path.endsWith('/AGENTS.md'))){
-          if(change.after===null)expected.delete(change.path);
-          else if(change.after)expected.set(change.path,{path:change.path,type:change.after.type??'file',
-            ...(change.after.type==='symlink'?{target:change.after.target}:{mode:change.after.mode,sha256:change.after.sha256})});
+          allowedAgents.set(change.path,change.after);
         }
       }
     }
-    const current=new Map(captureReviewInventory(config.root,original,{withMode:true}).map(file=>[file.path,file]));
-    const allPaths=new Set([...expected.keys(),...current.keys()]);
-    const sameEntry=(a,b)=>{
-      if(!a&&!b)return true;
-      if(!a||!b)return false;
-      if((a.type??'file')!==(b.type??'file'))return false;
-      if(a.type==='symlink')return a.target===b.target;
-      return a.sha256===b.sha256&&a.mode===b.mode;
-    };
-    for(const p of allPaths){
-      const before=expected.get(p)??null,after=current.get(p)??null;
-      if(sameEntry(before,after))continue;
-      need(effectiveScope.includes(p),'out_of_scope');
-      if(after&&(after.type??'file')!=='symlink'&&(!before||before.mode!==after.mode)){
-        need([0o644,0o755].includes(after.mode&0o777),'unsupported_file');
+    const diffs=compareReviewInventoryToBaseline(config.root,original,{withMode:true});
+    for(const row of diffs){
+      if(allowedAgents.has(row.path)){
+        const expected=allowedAgents.get(row.path);
+        const matches=expected===null?row.sha256===null:row.sha256===expected.sha256&&row.mode===expected.mode;
+        if(matches)continue;
+      }
+      need(effectiveScope.includes(row.path),'out_of_scope');
+      if(row.sha256!==null&&row.mode!==null){
+        const before=originalFiles.get(row.path)??null;
+        if(!before||before.mode!==row.mode){
+          need([0o644,0o755].includes(row.mode),'unsupported_file');
+        }
       }
     }
   }
@@ -1022,7 +1023,7 @@ export function createTaskRunner(options) {
     } catch(error){call.terminal=state==='cancelled'?'cancelled':'unknown';throw error;}
   }
   function acceptReview(request,call,rawResult,fallbackReasons=[]) {
-    const result=reviewResult(rawResult,reviewPackage);
+    const result=reviewResult(rawResult,reviewPackage,{strictBlocked:true});
     let drift=null;
     try{verifyReviewPackage({root:config.root,baseline:base,checks:currentChecks,
       reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});}
@@ -1777,9 +1778,12 @@ export function createTaskRunner(options) {
     if(v.kind==='complete'&&completionLimitDue()){try{return Promise.resolve(recordCompletionLimit());}catch{return Promise.resolve(poison());}}
     if(store) {
       try {
-        const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested');
-        if(allowPreEditedDisk)assertDiskEditsPrecheck();
-        else if(state==='ready')assertReadyBaseline();
+        const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested'
+          ||(state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)&&stageAllowed('develop',state,code,priorReview?.verdict)));
+        if(allowPreEditedDisk){
+          if(reviewPackage!==null)assertReviewPackageHandoff();
+          assertDiskEditsPrecheck();
+        }else if(state==='ready')assertReadyBaseline();
         // A rejected first delivery has no review package yet. Every later
         // developer effect must recheck the reviewed tree before dispatch,
         // except one that redoes a delivery this attempt already made: that

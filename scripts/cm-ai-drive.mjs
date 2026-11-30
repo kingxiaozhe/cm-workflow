@@ -532,8 +532,8 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
       for(const target of scope){
         const before=base.get(target)??null,after=next.get(target)??null;
         if(after&&!after.unsupported&&after.type!=='symlink'&&(!before||before.mode!==after.mode)){
-          if(![0o644,0o755].includes(after.mode&0o777))
-            stop(2,`${label}: 磁盘文件 ${target} 的权限位为 ${(after.mode&0o777).toString(8)}，新增或变更权限的文件仅允许 0644 或 0755`);
+          if(![0o644,0o755].includes(after.mode))
+            stop(2,`${label}: 磁盘文件 ${target} 的权限位为 ${after.mode.toString(8)}，新增或变更权限的文件仅允许 0644 或 0755`);
         }
       }
     }
