@@ -1707,6 +1707,8 @@ node scripts/cm-ai-drive.mjs --plan abandon-effect.json abandon_effect
 
 ## cm-prd：规格生成、需求变更与恢复
 
+新建模式的新会话在创建时记下 `specDrafting: "ai-draft-v1"`：AI 直接起草接口、数据结构、任务拆分和测试合同并写明依据，只向用户问产品取舍（问题须带产品类别标签，技术类别以 `prd_technical_question_forbidden` 拒绝）；摘要多出产品取舍决策清单与 AI 起草摘要（`decisionCard`）。审批门禁、manifest 与审批位不变。之前开的会话、`--change` 与受控修订沿原行为。合同见 `skills/cm-prd/references/ai-draft.md`。
+
 原材料在审查中途真正改变时，可经用户明确授权执行 `replace_inputs`，保留不可覆盖的旧批次记录并终止它；以 `--predecessor` 关联独立的新 specs 目录，从分析开始全量重审。旧批次只读，不继承旧批准；具体参数、恢复方式和限制见 `skills/cm-prd/references/js-change-recovery.md` 的“原材料改变”章节。
 
 当前同一宿主支持新建、原C1–C8变更和已审整稿受控修订。操作及返回合同以

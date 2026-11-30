@@ -46,6 +46,7 @@ import {readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {inspectPrdSummaryEvidence} from '../runtime/js/cm-prd/summary.mjs';
 import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
+import {prdAiDraftPolicy,prdAiDraftAskedIds,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 import {assertPrdNarrowDispositionReady,narrowCorrectionReview} from '../runtime/js/cm-prd/review-correction.mjs';
@@ -212,7 +213,9 @@ function load(){
   const answers=preflightAnswers([...new Set(asks.filter(k=>FILES[k]))],kind=>{
     const file=path.join(answersRoot??base,FILES[kind]);const value=readJson(file,kind);
     if(value===undefined)stop(2,`步骤 ${operation} 会反问 ${kind}，但答案文件不存在: ${file}`);
-    validate(kind,value,{stage,change,sources,config,specs,state,request,operation,admission,hostContext:plan.hostContext});return value;
+    // Same rule as the host: a stored session keeps its own contract; a new one in new mode drafts.
+    const aiDraft=state?prdAiDraftPolicy(state)!==null:admission.mode==='new';
+    validate(kind,value,{stage,change,sources,config,specs,state,request,operation,admission,hostContext:plan.hostContext,aiDraft});return value;
   });
   if(asks.includes('prd_self_check')){
     if(!Array.isArray(plan.contextChecks)||plan.contextChecks.length===0)
@@ -242,18 +245,28 @@ function load(){
   return {operation,plan,base,project,specs,runtime,entry,admission,config,sources,state,request,asks,answers,answersRoot,live};
 }
 function validate(kind,value,ctx){
+  const progress=ctx.state?.checkpoint?.analysis;
+  const history=[...progress?.messages??[],...progress?.planning??[]];
+  // A design accepted (or about to be, at design_ready) cannot record a new answer.
+  const designAccepted=kind==='prd_generate'&&(ctx.stage==='design_ready'||progress?.acceptedDesign!=null);
+  const aiDraftQuestion=(label)=>{try{inspectPrdAiDraftNewQuestion(value,history,{designAccepted});}
+    catch(e){fail(`${label} 不是合规的产品取舍问题（每题标产品类别，题面出现的轮次编号要有标签，题号不复用，设计通过后不再提问）`,e.code??e.message);}};
   if(kind==='prd_analyze'){
-    if(value.status==='question'){exact(value,['status','question'],'analyze.json');check(nonempty(value.question),'analyze.json.question');}
+    if(value.status==='question'&&ctx.aiDraft&&!ctx.change)aiDraftQuestion('analyze.json');
+    else if(value.status==='question'){exact(value,['status','question'],'analyze.json');check(nonempty(value.question),'analyze.json.question');}
     else if(value.status==='blocked'){exact(value,['status','reason'],'analyze.json');check(nonempty(value.reason),'analyze.json.reason');}
     else if(value.status==='analyzed'){
-      exact(value,ctx.change?['status','summary','openQuestions']:['status','summary','sourcePaths','openQuestions'],'analyze.json');
+      exact(value,ctx.change?['status','summary','openQuestions']:['status','summary','sourcePaths','openQuestions',...(ctx.aiDraft?['productDecisions']:[])],'analyze.json');
+      if(ctx.aiDraft&&!ctx.change)try{inspectPrdAiDraftAnalysis(value,{asked:prdAiDraftAskedIds(ctx.state?.checkpoint?.analysis?.messages??[])});}
+      catch(e){fail('analyze.json.productDecisions 无效（AI 起草会话：openQuestions 须为空，已问的题都要有对应决定）',e.code??e.message);}
       check(nonempty(value.summary)&&Array.isArray(value.openQuestions)&&value.openQuestions.every(nonempty),'analyze.json');
       if(!ctx.change){const paths=[...ctx.sources.sourceInspection.sources.map(s=>s.path),
         ...(ctx.sources.sourceInspection.userCases?[ctx.sources.sourceInspection.userCases.path]:[])].sort();
         check(Array.isArray(value.sourcePaths)&&JSON.stringify([...value.sourcePaths].sort())===JSON.stringify(paths),'analyze.json.sourcePaths');}
     }else check(false,'analyze.json.status');
   }else if(kind==='prd_generate'){
-    if(value.status==='question'){exact(value,['status','question'],'generate.json');check(nonempty(value.question),'generate.json.question');}
+    if(value.status==='question'&&ctx.aiDraft&&!ctx.change)aiDraftQuestion('generate.json');
+    else if(value.status==='question'){exact(value,['status','question'],'generate.json');check(nonempty(value.question),'generate.json.question');}
     else if(value.status==='blocked'){exact(value,['status','reason'],'generate.json');check(nonempty(value.reason),'generate.json.reason');}
     else if(ctx.change){
       exact(value,['status','summary','features','removed'],'generate.json');
@@ -274,11 +287,17 @@ function validate(kind,value,ctx){
       const nextIndex=Number(ctx.state?.checkpoint?.analysis?.acceptedDesign?.features?.[0]?.directory?.split('.')[0]
         ??ctx.state?.checkpoint?.analysis?.draft?.features?.[0]?.directory?.split('.')[0]
         ??nextPrdFeatureIndex(prdFeatureInventory(ctx.specs)));
-      try{if(value.status==='design')inspectPrdDesignDraft(value,{nextIndex});
+      let inspected;
+      try{if(value.status==='design')inspected=inspectPrdDesignDraft(value,{nextIndex});
         // Same order as the host; requirements/design left out are restored from the accepted design.
-        else inspectPrdDraftReply(value,acceptedPrdDesignForPlanning(ctx.specs,ctx.state?.checkpoint?.analysis),
+        else inspected=inspectPrdDraftReply(value,acceptedPrdDesignForPlanning(ctx.specs,ctx.state?.checkpoint?.analysis),
           {nextIndex,generateCases:ctx.config.policies.generate_cases,userCasesProvided:ctx.sources.sourceInspection.userCases!==null});}
       catch(e){fail('generate.json 不符合草稿 schema',e.code??e.message);}
+      const accepted=value.status==='design'?null:acceptedPrdDesignForPlanning(ctx.specs,ctx.state?.checkpoint?.analysis);
+      const rewritten=accepted!=null&&accepted.features.some(feature=>feature.documents.some(doc=>
+        inspected.features.find(item=>item.directory===feature.directory)?.documents.find(item=>item.path===doc.path)?.content!==doc.content));
+      if(ctx.aiDraft&&(accepted==null||rewritten))try{inspectPrdAiDraftSpecs(inspected.features,progress?.result?.productDecisions??[],{asked:prdAiDraftAskedIds(history)});}
+      catch(e){fail('generate.json 缺少 AI 起草的决定或技术依据（requirements.md「范围与覆盖核对」逐条写决定，design.md「## 技术决策」至少一行）',e.code??e.message);}
     }
   }else if(kind==='prd_review'){
     exact(value,['reviewer','contextId','independent','at','result','degradedReason'],'review.json');
@@ -308,8 +327,23 @@ function validate(kind,value,ctx){
     const artifacts=value.documents.map(doc=>({path:doc.path,sha256:createHash('sha256').update(doc.content).digest('hex')}));
     try{inspectPrdDispositionPlan(review,value.decisions,artifacts);}
     catch(e){fail('correct.json 决定或修改范围无效',e.code??e.message);}
+    // AI-draft: a correction keeps the decision lines and the technical-decision table. The host
+    // cannot discard a recorded prd_correct answer, so the driver refuses it before launch.
+    // The whole current batch: decisions may be recorded in another feature; this
+    // feature's corrected documents replace its saved ones.
+    if(ctx.aiDraft&&!ctx.change)try{
+      const feature=ctx.request.feature,current=(progress?.draft??progress?.designDraft)?.features??[];
+      const corrected=Object.fromEntries(value.documents.map(doc=>[doc.path,doc.content]));
+      const features=current.map(item=>({directory:item.directory,documents:['requirements.md','design.md'].map(name=>{
+        const file=`${item.directory}/${name}`;
+        return {path:name,content:corrected[file]??readCmInitSource(ctx.specs,file)?.toString('utf8')
+          ??item.documents.find(doc=>doc.path===name)?.content??''};})}));
+      if(features.some(item=>item.directory===feature))
+        inspectPrdAiDraftSpecs(features,progress?.result?.productDecisions??[],{asked:prdAiDraftAskedIds(history)});
+    }catch(e){fail('correct.json 删掉了 AI 起草的决定行或技术决策表',e.code??e.message);}
   }else if(kind==='prd_summary'){
-    exact(value,['deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline','designRisk'],'summary.json');
+    exact(value,['deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline','designRisk',
+      ...(ctx.aiDraft?['productDecisions','aiDraftSummary']:[])],'summary.json');
     for(const k of ['deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline'])check(nonempty(value[k]),`summary.json.${k}`);
     check(Array.isArray(value.designRisk),'summary.json.designRisk');
     for(const r of value.designRisk){exact(r,['feature','signals','evidence'],'summary.json.designRisk');
@@ -318,7 +352,10 @@ function validate(kind,value,ctx){
     try{const currentFeatures=ctx.state?.checkpoint?.analysis?.draft?.features.map(f=>f.directory);
       const evidence=inspectPrdSummaryEvidence(ctx.specs,{currentFeatures});
       const names=evidence.features.filter(f=>!f.historical).map(f=>f.directory).sort();
-      check(JSON.stringify(value.designRisk.map(r=>r.feature).sort())===JSON.stringify(names),'summary.json.designRisk 范围');}
+      check(JSON.stringify(value.designRisk.map(r=>r.feature).sort())===JSON.stringify(names),'summary.json.designRisk 范围');
+      if(ctx.aiDraft)inspectPrdAiDraftSummary(value,{analysisDecisions:progress?.result?.productDecisions??[],
+        asked:prdAiDraftAskedIds([...progress?.messages??[],...progress?.planning??[]]),
+        documents:evidence.documents.filter(d=>names.includes(d.directory))});}
     catch(e){fail('summary.json 或摘要输入无效',e.code??e.message);}
   }
 }

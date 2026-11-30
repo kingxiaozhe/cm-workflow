@@ -16,6 +16,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {inspectPrdReview} from './cm-prd-review-gate.mjs';
 import {openPrdSession} from '../runtime/js/cm-prd/session.mjs';
+import {aiDraftAnalyzed,withAiDraftSections} from './cm-prd-ai-draft-fixture.mjs';
 
 const isolatedWorkflowHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-gaps-home-'));
 process.env.CM_WORKFLOW_HOME=path.join(isolatedWorkflowHome,'user');
@@ -99,8 +100,8 @@ test('O02: a recorded prd_generate answer the host refused is discarded and aske
 test('O05/O06: an unpublishable recorded split review is abandoned with --allow-review-abandon, then reviewed afresh',{timeout:40000},async t=>{
   const dir=fixture(t);let reviews=0,degraded=true,conflict=false;
   const respond=({kind,payload})=>{
-    if(kind==='prd_analyze')return {status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]};
-    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:docs().map(doc=>({
+    if(kind==='prd_analyze')return aiDraftAnalyzed({status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]});
+    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:withAiDraftSections(docs()).map(doc=>({
       ...doc,content:doc.content.replace('[x]','[ ]')})),testCasesReason:'no_observable_behavior'}]};
     if(kind==='prd_self_check')return {draftDigest:payload.draft.draftDigest,features:payload.draft.features.map(f=>({directory:f.directory,
       checks:payload.draft.mechanicalSelfCheck.pending.map(id=>({id,status:'passed',evidence:['Synthetic original context check']}))}))};
@@ -146,8 +147,8 @@ test('O05/O06: an unpublishable recorded split review is abandoned with --allow-
 test('O05/O06: a recorded review that would publish is never abandoned',{timeout:40000},async t=>{
   const dir=fixture(t);let conflicted=false;
   const respond=({kind,payload})=>{
-    if(kind==='prd_analyze')return {status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]};
-    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:docs().map(doc=>({
+    if(kind==='prd_analyze')return aiDraftAnalyzed({status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]});
+    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:withAiDraftSections(docs()).map(doc=>({
       ...doc,content:doc.content.replace('[x]','[ ]')})),testCasesReason:'no_observable_behavior'}]};
     if(kind==='prd_self_check')return {draftDigest:payload.draft.draftDigest,features:payload.draft.features.map(f=>({directory:f.directory,
       checks:payload.draft.mechanicalSelfCheck.pending.map(id=>({id,status:'passed',evidence:['Synthetic original context check']}))}))};

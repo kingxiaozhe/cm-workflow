@@ -10,6 +10,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {EXECUTION_POLICY_V1} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {aiDraftAnalyzed} from './cm-prd-ai-draft-fixture.mjs';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const sessionId='prd-executor-version',identity={entry:{project:'/p',specs:'/s'},runtime:'codex'};
@@ -110,7 +111,7 @@ function prdProject(t){
   const base=temp(t,'cm-prd-entry-'),project=path.join(base,'project'),answers=path.join(base,'answers');
   fs.mkdirSync(path.join(project,'docs'),{recursive:true});fs.mkdirSync(answers);
   fs.writeFileSync(path.join(project,'docs/input.md'),'Synthetic requirement');
-  fs.writeFileSync(path.join(answers,'analyze.json'),JSON.stringify({status:'analyzed',summary:'Developer need',sourcePaths:['docs/input.md'],openQuestions:[]}));
+  fs.writeFileSync(path.join(answers,'analyze.json'),JSON.stringify(aiDraftAnalyzed({status:'analyzed',summary:'Developer need',sourcePaths:['docs/input.md'],openQuestions:[]})));
   const env={...process.env,CM_WORKFLOW_LOG_HOME:path.join(base,'mirror')};
   const drive=(operation,patch={})=>{fs.writeFileSync(path.join(base,'plan.json'),JSON.stringify({project,specs:project,answers,request:{text:'Analyze'},...patch}));
     return spawnSync(process.execPath,[path.join(repo,'scripts/cm-prd-drive.mjs'),'--plan',path.join(base,'plan.json'),operation],{encoding:'utf8',env,timeout:60000});};

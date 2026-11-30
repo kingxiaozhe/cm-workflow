@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {analyzeRunRows} from '../runtime/js/run-analysis.mjs';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
 import {openPrdSession} from '../runtime/js/cm-prd/session.mjs';
+import {aiDraftAnalyzed,aiDraftQuestion,aiDraftSummaryFields,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
 const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 for(const mode of ['codex','claude','cancel','cases','materials','draft','self-check'])test(`PRD actual CLI and original log adapter: ${mode}`,{timeout:FIXTURE_TIMEOUT_MS},async()=>{
@@ -43,12 +44,12 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
               openQuestions:'None in synthetic fixture',risks:'Synthetic responses, not live verification',contextScope:'Targeted',
               platformReadiness:'Not applicable',uiBaseline:'None',designRisk:[{feature:'1.guide',
                 signals:{greenfieldAdr:false,architectureOrDataFlow:false,newRuntimeDependencyOrToolchain:false,
-                  publicContractDataOrSecurity:false,fiveOrMoreFunctions:false},evidence:['Synthetic documentation-only fixture']}]}});continue;
+                  publicContractDataOrSecurity:false,fiveOrMoreFunctions:false},evidence:['Synthetic documentation-only fixture']}],...aiDraftSummaryFields()}});continue;
         }
         if(message.kind==='prd_correct'){
           send({type:'host_result',sessionId,callId:message.callId,requestDigest:message.requestDigest,
             result:{documents:message.payload.documents.map(item=>({path:item.path,
-              content:item.path==='1.guide/design.md'?'## 方案摘要\nCorrected synthetic design':item.content})),
+              content:item.path==='1.guide/design.md'?'## 方案摘要\nCorrected synthetic design'+AI_DRAFT_DESIGN_BASIS:item.content})),
             decisions:[{id:'R1',status:'applied',evidence:['Synthetic clarification'],changedPaths:['1.guide/design.md']}]}});continue;
         }
         if(message.kind==='prd_review'){
@@ -74,7 +75,7 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
           send({type:'host_result',sessionId,callId:message.callId,requestDigest:message.requestDigest,
             result:{status:'draft',summary:'Synthetic documentation draft',features:[{name:'guide',testCasesReason:'no_observable_behavior',
               documents:['requirements.md','design.md','tasks.md'].map(file=>({path:file,
-                content:file==='requirements.md'?'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.':file==='tasks.md'?'- [ ] T-001: Update guide\n  - 范围: `README.md`':'## 方案摘要\nUnreviewed synthetic design'}))}]}});continue;
+                content:file==='requirements.md'?'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'+AI_DRAFT_REQUIREMENTS_NOTE:file==='tasks.md'?'- [ ] T-001: Update guide\n  - 范围: `README.md`':'## 方案摘要\nUnreviewed synthetic design'+AI_DRAFT_DESIGN_BASIS}))}]}});continue;
         }
         if(message.kind==='prd_materials'){
           assert.equal(mode,'materials');const source=message.payload.sources[0];
@@ -91,9 +92,9 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
         assert.ok(fs.existsSync(path.join(dir,'运行日志.jsonl')));
         if(mode==='cancel'){send({requestId:'cancel',operation:'cancel'});continue;}
         send({type:'host_result',sessionId,callId:message.callId,requestDigest:message.requestDigest,
-          result:calls===1?{status:'question',question:'Who uses it?'}:
-            {status:'analyzed',summary:'Developer need',sourcePaths:['docs/input.md',
-              ...(mode==='cases'?[path.join(dir,'cases.md')]:[]),...(mode==='materials'?['docs/extra.pdf']:[])],openQuestions:[]}});
+          result:calls===1?aiDraftQuestion('Who uses it?'):
+            aiDraftAnalyzed({status:'analyzed',summary:'Developer need',sourcePaths:['docs/input.md',
+              ...(mode==='cases'?[path.join(dir,'cases.md')]:[]),...(mode==='materials'?['docs/extra.pdf']:[])],openQuestions:[]})});
       }else if(message.requestId==='turn'){
         assert.ok(message.result||mode==='cancel');
         if(mode!=='cancel'&&calls===1)send({requestId:'turn',operation:'advance',text:'Developers'});

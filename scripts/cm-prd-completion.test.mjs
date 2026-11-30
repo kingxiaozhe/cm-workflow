@@ -12,6 +12,7 @@ import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,applyPrdChange,assertP
 import {loadConfig} from './cm-workflow-config.mjs';
 import {recordPrdReview} from './cm-prd-review-gate.mjs';
 import {parseFeatureTaskText} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
+import {aiDraftAnalyzed,withAiDraftSections} from './cm-prd-ai-draft-fixture.mjs';
 
 // Keep runtime declarations and log mirrors independent of the invoking user's home.
 const isolatedWorkflowHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-completion-home-'));
@@ -306,8 +307,8 @@ for(const recoveryMode of ['process-loss','mode-mismatch','publication-conflict'
     result:{verdict:'approved',packageDigest:payload.package.packageDigest,examinedPaths:payload.examinedPaths,findings:[],summary:'Synthetic no findings'}});
   const respond=message=>{
     calls++;const {kind,payload}=message;
-    if(kind==='prd_analyze')return {status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]};
-    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:docs().map(doc=>({
+    if(kind==='prd_analyze')return aiDraftAnalyzed({status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]});
+    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:withAiDraftSections(docs()).map(doc=>({
       ...doc,content:doc.content.replace('[x]','[ ]')})),testCasesReason:'no_observable_behavior'}]};
     if(kind==='prd_self_check')return {draftDigest:payload.draft.draftDigest,features:payload.draft.features.map(f=>({directory:f.directory,
       checks:payload.draft.mechanicalSelfCheck.pending.map(id=>({id,status:'passed',evidence:['Synthetic original context check']}))}))};

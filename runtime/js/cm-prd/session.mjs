@@ -10,6 +10,7 @@ import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {readSpecsStatus} from '../specs-status.mjs';
 import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,ruleReadsGrammar3} from './self-check.mjs';
 import {executorRelease,createdByRecord,checkCreatedBy,assertResumable} from '../executor-version.mjs';
+import {PRD_AI_DRAFT_POLICY,prdAiDraftPolicy} from './ai-draft.mjs';
 
 export function readPrdSessionFile(root,relative){
   if(!['state.json','inputs-replaced.json'].includes(relative))return readCmInitSource(root,relative)?.toString('utf8')??null;
@@ -76,7 +77,10 @@ export function prdSessionVersions(state,specs=null){
   }
   return Object.hasOwn(state,'selfCheckRules')?{taskGrammar:state.taskGrammar,selfCheckRules:state.selfCheckRules}:{...PRD_SESSION_LEGACY_VERSIONS};
 }
-export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
+// specDrafting: a NEW new-mode session binds the AI-draft contract (ai-draft.mjs);
+// an existing state keeps what it was created with, absent = original behaviour.
+export function openPrdSession({specs,sessionId,identity,executionPolicy=null,specDrafting=null}){
+  need(specDrafting===null||specDrafting===PRD_AI_DRAFT_POLICY,'prd_session_versions_invalid');
   assertPrdSessionExecutor({specs,sessionId});
   for(const relative of ['.reviews','.reviews/prd-sessions',`.reviews/prd-sessions/${sessionId}`]){
     const dir=path.join(specs,relative);try{fs.mkdirSync(dir,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}
@@ -94,7 +98,7 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
   const fd=fs.openSync(lock,'wx',0o600);try{fs.writeFileSync(fd,lockBytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   let bytes,state;
   try{bytes=read();state=bytes===null?{version:PRD_SESSION_VERSION,identity,createdBy:createdByRecord(),checkpoint:null,active:null,segments:{},
-    ...prdSessionVersions(null,specs),
+    ...prdSessionVersions(null,specs),...(specDrafting===null?{}:{specDrafting}),
     ...(executionPolicy===null?{}:{executionPolicy:readExecutionPolicy(executionPolicy),responseRepairs:[]})}:JSON.parse(bytes);
     checkPrdSessionCreator(state);
     need([1,2,PRD_SESSION_VERSION].includes(state.version)&&digest(state.identity)===digest(identity),'prd_session_identity_changed');
@@ -104,6 +108,7 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
       // A grammar-3 rule only with grammar 3, and rule 6 (grammar-2 exemption) only with grammar 2.
       &&(!ruleReadsGrammar3(state.selfCheckRules)||state.taskGrammar===TASK_GRAMMAR)
       &&(state.selfCheckRules!==PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES||state.taskGrammar===2)),'prd_session_versions_invalid');
+    need(!Object.hasOwn(state,'specDrafting')||state.version===PRD_SESSION_VERSION&&state.specDrafting===PRD_AI_DRAFT_POLICY,'prd_session_versions_invalid');
     if(prdSessionHasPolicy(state)){readExecutionPolicy(state.executionPolicy);need(Array.isArray(state.responseRepairs),'prd_recovery_binding');}
     else need(executionPolicy===null,'execution_policy_legacy_run');}
   catch(e){fs.unlinkSync(lock);throw e;}
@@ -159,6 +164,7 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null}){
       state.active={request,before,calls:[],...(selfCheckRules===null?{}:{selfCheckRules})};cursor=0;save();},
     selfCheckRules(){return state.active?.selfCheckRules??1;},
     versions(){return prdSessionVersions(state);},
+    aiDraftPolicy(){return prdAiDraftPolicy(state);},
     replay(){need(state.active!==null,'prd_nothing_to_resume');cursor=0;return json(state.active,12*1024*1024);},
     commit(checkpoint){state.checkpoint=checkpoint;state.active=null;save();},
     checkpoint(checkpoint){state.checkpoint=checkpoint;save();},

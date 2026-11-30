@@ -16,6 +16,7 @@ import {createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition
 import {savePrdDraft,savePrdDesign,savePrdPromotedDraft} from '../runtime/js/cm-prd/draft-save.mjs';
 import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
+import {PRD_AI_DRAFT_POLICY,PRD_AI_DRAFT_REFUSALS,PRD_AI_DRAFT_CORRECT_INSTRUCTIONS,prdAiDraftAskedIds} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.mjs';
 import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
@@ -81,7 +82,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     // Before the predecessor link or any session directory is written.
     assertPrdSessionExecutor({specs:admission.specs,sessionId:runId});
     const predecessor=bindPrdPredecessor({entry,runtime,sessionId:runId,predecessor:options['--predecessor']});
-    session=openPrdSession({specs:admission.specs,sessionId:runId,identity:{entry,runtime,...(predecessor?{predecessor}:{})},executionPolicy:argv.includes('--execution-optimizations')?EXECUTION_POLICY_V1:null});
+    session=openPrdSession({specs:admission.specs,sessionId:runId,identity:{entry,runtime,...(predecessor?{predecessor}:{})},executionPolicy:argv.includes('--execution-optimizations')?EXECUTION_POLICY_V1:null,
+      // Only a session created now in new mode drafts technical details itself; a stored session keeps its own.
+      specDrafting:admission.mode==='new'?PRD_AI_DRAFT_POLICY:null});
     if(!ended&&admission.status!=='ready')need(session.state.checkpoint?.change?.stage==='awaiting_review'
       ||session.state.active?.request.operation==='save_draft','prd_admission_blocked');
     record=({event,phase='analysis',data={},at=null})=>{
@@ -111,7 +114,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       checkContext:(payload,signal)=>call('prd_self_check',payload,signal),
       generate:(payload,signal)=>call('prd_generate',payload,signal),
       processMaterials:(payload,signal)=>call('prd_materials',payload,signal),
-      analyze:(payload,signal)=>call('prd_analyze',payload,signal),selfCheckRules:()=>session.selfCheckRules()}):null;
+      analyze:(payload,signal)=>call('prd_analyze',payload,signal),selfCheckRules:()=>session.selfCheckRules(),
+      aiDraft:()=>session.aiDraftPolicy()}):null;
     const restoreChange=(restored=null,selected,reason)=>createPrdChange({admission,runtime,call,restored,
       selfCheckRules:()=>session.selfCheckRules(),...(selected?{selected,reason}:{})});
     let reviewState=null;const reviewController=new AbortController();
@@ -120,7 +124,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       ...payload,project:admission.project,analysis:analysis.status(),
       reference:path.join(admission.workflowRoot,'skills/cm-prd/SKILL.md')},signal)});
     const makeCorrect=()=>createPrdCorrectionOwner({correct:(payload,signal)=>call('prd_correct',{
-      ...payload,project:admission.project,specs:admission.specs,
+      ...payload,...(session.aiDraftPolicy()?{instructions:payload.instructions+PRD_AI_DRAFT_CORRECT_INSTRUCTIONS}:{}),
+      project:admission.project,specs:admission.specs,
       reference:path.join(admission.workflowRoot,'skills/cm-prd/SKILL.md')},signal)});
     let correct=makeCorrect();
     const dispose=createPrdDispositionOwner({validateCurrent:input=>{if(input.stage==='split')analysis.validateCurrent(input);},canRecoverRecorded:()=>replaying&&session.state.active.calls.some(call=>call.kind==='prd_self_check'&&Object.hasOwn(call,'result')),
@@ -191,7 +196,11 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         summaryState=null;
         try{
           need(Array.isArray(currentFeatures)&&currentFeatures.length>0,'prd_summary_scope_unknown');
-          summaryState=await summarize(admission.specs,{currentFeatures,taskGrammar:session.versions().taskGrammar},reviewController.signal);return summaryState;
+          const progress=analysis.checkpoint();
+          const aiDraft=session.aiDraftPolicy()?{analysisDecisions:progress.result?.productDecisions??[],
+            asked:prdAiDraftAskedIds([...progress.messages,...progress.planning])}:null;
+          summaryState=await summarize(admission.specs,{currentFeatures,taskGrammar:session.versions().taskGrammar,
+            ...(aiDraft?{aiDraft}:{})},reviewController.signal);return summaryState;
         }catch(cause){
           // The shared transport redacts thrown errors. Keep this recoverable
           // scope failure visible without changing that transport contract.
@@ -390,7 +399,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const host={handle:async request=>{
       try{return await dispatch(request);}
       catch(cause){
-        if(sessionFailureCodes.has(cause?.code))return {status:'blocked',reason:cause.code,
+        if(sessionFailureCodes.has(cause?.code)||PRD_AI_DRAFT_REFUSALS.includes(cause?.code))return {status:'blocked',reason:cause.code,
           recovery:status().recovery,completionAuthorized:false};
         throw cause;
       }
