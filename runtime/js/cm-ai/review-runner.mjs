@@ -32,7 +32,8 @@ export function reviewResultForPaths(raw,pkg,paths) {
   }
   const blocking=r.findings.filter(f=>f.severity!=='P3').length;
   need(r.verdict!=='approved'||blocking===0,'contradictory_verdict');
-  need(r.verdict!=='changes_requested'||blocking>0,'contradictory_verdict');return r;
+  need(r.verdict!=='changes_requested'||blocking>0,'contradictory_verdict');
+  need(r.verdict!=='blocked'||r.findings.length===0||blocking>0,'contradictory_verdict');return r;
 }
 // A reviewer result is journaled many times (see developCheckpointReserve), so its
 // text is bounded before any record is written. Rule, applied only when the result

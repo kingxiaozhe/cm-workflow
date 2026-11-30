@@ -361,6 +361,8 @@ function preflight(){
             :`任务 ${key} 已在第 ${attempt} 轮等待修订，但答案文件不存在: ${file}；读取 .reviews/${task.feature.replace(/^\d+\./,'')}-${task.taskId}-r${attempt-1}.md 的 findings 后写入再 advance`);
         }
         const value=readJson(file,'develop');validateCmAiAnswer('develop',value,taskRoot);
+        if(value.status==='succeeded'&&value.edits==='disk')
+          stop(2,`任务 ${key} ${path.basename(file)}: 批次驱动暂不支持 edits:"disk"，请使用 answers 文件`);
         if(value.status==='succeeded')for(const target of Object.keys(value.edits))
           if(!definition.scope.includes(target))stop(2,`任务 ${key} ${path.basename(file)}.edits 越过批准 scope: ${target}`);
         perAttempt.set(attempt,value);deliveries.push({file,value,attempt});

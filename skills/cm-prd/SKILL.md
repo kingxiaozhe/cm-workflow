@@ -94,8 +94,9 @@ node {CM_WORKFLOW_ROOT}/scripts/cm-workflow-config.mjs \
 
 ## 模式判断
 
-如果 `用户本轮输入` 以 `--change` 开头 → **读取 `references/change-mode.md`** 执行变更模式（C1–C8）
-否则 → 进入新建模式
+- 如果 `用户本轮输入` 以 `--change` 开头 → **读取 `references/change-mode.md`** 执行变更模式（C1–C8）
+- 如果 `用户本轮输入` 含 `--light`（或属于符合条件的小需求轻量模式）→ **读取 `references/light-mode.md`**，仅缩短追问与文档篇幅，仍走标准规格自检、审查、摘要发布并停在人审
+- 否则 → 进入新建模式
 
 ---
 

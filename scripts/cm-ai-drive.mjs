@@ -100,7 +100,7 @@ const PAIR_FLAGS=new Set(['--integration-evidence','--accept-integration-digest'
   '--qa-fix-owner-config','--qa-fix-template-config','--qa-fix-review-config','--browser-qa',
   '--bootstrap-config','--allow-provider-development-attempt','--supersede-reason','--supersede-target','--spec-rebind-reason',
   '--review-runtime','--feature','--qa-fix-final-review-recovery-invocation']);
-const FLAG_FLAGS=new Set(['--development-rework','--review-continuation','--disk-edits','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
+const FLAG_FLAGS=new Set(['--development-rework','--review-continuation','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
   '--verification-precheck',
   '--allow-bootstrap-write','--allow-abandon-review','--allow-abandon-effect','--allow-bootstrap-review-recovery','--allow-develop-redo','--rerun-unknown-qa','--rerun-blocked-qa','--failover',
   '--supersede-reviewed-evidence','--accept-superseded-code-drift','--rebind-spec-material',
@@ -528,6 +528,15 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
     // The develop checkpoint journals the review package as one record. Build the
     // package this delivery would produce with the runner's own assembly code and
     // check it, plus the rest of the checkpoint, against the same budget.
+    if(isDisk&&next&&base){
+      for(const target of scope){
+        const before=base.get(target)??null,after=next.get(target)??null;
+        if(after&&!after.unsupported&&after.type!=='symlink'&&(!before||before.mode!==after.mode)){
+          if(![0o644,0o755].includes(after.mode&0o777))
+            stop(2,`${label}: 磁盘文件 ${target} 的权限位为 ${(after.mode&0o777).toString(8)}，新增或变更权限的文件仅允许 0644 或 0755`);
+        }
+      }
+    }
     const projectedTargets=isDisk
       ?scope.filter(target=>{
         const a=base?.get(target)??null,b=next.get(target)??null;

@@ -713,7 +713,17 @@ export function createTaskRunner(options) {
     }
     if(current.state==='blocked'&&current.code==='spec_drift'&&!current.reason)
       return freeze({...current,reason:HALTED_SPEC_DRIFT});
-    if(!busy&&reviewPackage&&(['awaiting_review','approved','changes_requested'].includes(current.state)
+    if(!busy&&reviewPackage&&current.state==='changes_requested'&&diskEdits){
+      const hb=handoffBinding();
+      if(hb.handoffPath){
+        try{
+          const raw=fs.readFileSync(hb.handoffPath);
+          if(createHash('sha256').update(raw).digest('hex')!==hb.handoffSha256)throw new Error('handoff_changed');
+        }catch(error){return freeze({...current,state:'blocked',code:'review_package_changed',reason:error.message});}
+      }
+    }
+    if(!busy&&reviewPackage&&(['awaiting_review','approved'].includes(current.state)
+      ||current.state==='changes_requested'&&!diskEdits
       ||current.state==='blocked'&&['review_package_changed','completion_package_changed'].includes(current.code))){
       try{
         verifyReviewPackage({root:config.root,baseline:attemptBaseline(original,reviewPackage.identity.attempt),
@@ -774,6 +784,35 @@ export function createTaskRunner(options) {
     }
   };
   const halt=(next,why,detail=null)=>{state=next;code=why;reason=detail;};
+  function assertDiskEditsPrecheck(){
+    const expected=new Map((original.files??[]).map(file=>[file.path,file]));
+    if(attempt>1&&reviewPackage?.changes){
+      for(const change of reviewPackage.changes){
+        if(!effectiveScope.includes(change.path)&&(change.path==='AGENTS.md'||change.path.endsWith('/AGENTS.md'))){
+          if(change.after===null)expected.delete(change.path);
+          else if(change.after)expected.set(change.path,{path:change.path,type:change.after.type??'file',
+            ...(change.after.type==='symlink'?{target:change.after.target}:{mode:change.after.mode,sha256:change.after.sha256})});
+        }
+      }
+    }
+    const current=new Map(captureReviewInventory(config.root,original,{withMode:true}).map(file=>[file.path,file]));
+    const allPaths=new Set([...expected.keys(),...current.keys()]);
+    const sameEntry=(a,b)=>{
+      if(!a&&!b)return true;
+      if(!a||!b)return false;
+      if((a.type??'file')!==(b.type??'file'))return false;
+      if(a.type==='symlink')return a.target===b.target;
+      return a.sha256===b.sha256&&a.mode===b.mode;
+    };
+    for(const p of allPaths){
+      const before=expected.get(p)??null,after=current.get(p)??null;
+      if(sameEntry(before,after))continue;
+      need(effectiveScope.includes(p),'out_of_scope');
+      if(after&&(after.type??'file')!=='symlink'&&(!before||before.mode!==after.mode)){
+        need([0o644,0o755].includes(after.mode&0o777),'unsupported_file');
+      }
+    }
+  }
   function assertReadyBaseline(){
     compareReviewBaseline(withBoundSpecification(captureReviewBaseline({...configToBaseline(effectiveMetadata()),version:original.version,
       ...(Object.hasOwn(original,'specification')?{specification:{specsRoot:original.specificationRoot,feature:original.specification.feature}}:{})},
@@ -1739,14 +1778,15 @@ export function createTaskRunner(options) {
     if(store) {
       try {
         const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested');
-        if(state==='ready'){if(!allowPreEditedDisk)assertReadyBaseline();}
+        if(allowPreEditedDisk)assertDiskEditsPrecheck();
+        else if(state==='ready')assertReadyBaseline();
         // A rejected first delivery has no review package yet. Every later
         // developer effect must recheck the reviewed tree before dispatch,
         // except one that redoes a delivery this attempt already made: that
         // delivery changed the tree on purpose and never became a package, so
         // it is compared against the baseline when the new package is built,
         // exactly as a redo at attempt 1 is.
-        else if(!allowPreEditedDisk&&reviewPackage!==null&&!(v.kind==='develop'&&state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)
+        else if(reviewPackage!==null&&!(v.kind==='develop'&&state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)
           &&stageAllowed('develop',state,code,priorReview?.verdict)))verifyReviewPackage({root:config.root,baseline:reviewPackage.identity.attempt===attempt?base:attemptBaseline(original,reviewPackage.identity.attempt),
           checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
       } catch(error){return Promise.resolve(freeze({outcome:'rejected',code:failureCode(error),
