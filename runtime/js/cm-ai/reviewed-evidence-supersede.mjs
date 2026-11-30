@@ -319,7 +319,8 @@ export function recordEvidenceSupersession({specsDir,codeProject,identity,record
   const args=[writer,'--workflow','cm-ai','--event','supersede','--runtime','codex',
     '--project-root',codeProject,'--specs-dir',specsDir,'--run-id',identity.runId,
     '--at',record.authorizedAt,'--detail','显式归档旧任务证据','--data-json',JSON.stringify(data)];
-  const result=spawnSync('python3',args,{timeout:10000,maxBuffer:1024*1024,
+  // Same interpreter choice as the diagnostic row below (only-`python` platforms).
+  const result=spawnPythonLogWriter(args,{timeout:10000,maxBuffer:1024*1024,
     ...(logHome?{env:{...process.env,CM_WORKFLOW_LOG_HOME:logHome}}:{})});
   need(!result.error&&result.status===0,'supersede_log_failed');
   // Separate, best-effort diagnostic row: the restart event above keeps its exact

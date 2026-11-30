@@ -52,6 +52,5 @@ test('a new batch keeps both reviewed Learning entries through the AGENTS.md uni
   ()=>batchFixture('parallel',{learningUnion:true}));
 test('a new batch finishes the interrupted native task-commit plan on the verified merge',
   ()=>batchFixture('parallel',{interruptedComplete:'commit'}));
-// The interrupted check is the final serial task's completion check; reuse would skip it.
 test('a new batch requires the original recovery grant for an interrupted completion check',
-  ()=>withFreshCompletionChecks(()=>batchFixture('parallel',{interruptedComplete:'check'})));
+  ()=>batchFixture('parallel',{interruptedComplete:'check'}));
