@@ -228,6 +228,26 @@ test('an unreadable member store leaves the batch QA count unknown and refuses',
   fs.rmSync(dir,{recursive:true,force:true});
   await assert.rejects(batch.handle({operation:'status',requestId:'u2'}),{code:'batch_qa_cadence_changed'});
 });
+// Review reg4: every member is read before deciding (an older readable member first
+// never hides a damaged one after it), and a run directory whose store vanished is
+// unknown, not absent.
+test('the batch QA count reads every member and treats a vanished store as unknown',async t=>{
+  const f=project(t,chainOf(3)),plan=f.plan(legacy),execution=path.join(f.specsDir,'.reviews','.execution');
+  const store=(taskKey,state)=>{const dir=path.join(execution,batchTaskRunId(plan.config.batch.batchId,taskKey));
+    fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.chmodSync(execution,0o700);
+    if(state!==undefined)fs.writeFileSync(path.join(dir,'state.json'),state,{mode:0o600});return dir;};
+  const identity={repositoryId:'r',runId:batchTaskRunId(plan.config.batch.batchId,'1.work/T-001')};
+  const record={version:1,seq:1,id:'init',kind:'intent',payload:{config:{}},previousDigest:null};
+  const older={version:2,identity,fingerprints:{workflow:'a'.repeat(64),config:'b'.repeat(64),inputs:'c'.repeat(64)},
+    createdBy:createdByRecord(),records:[{...record,digest:digest(record)}]};
+  store('1.work/T-001',JSON.stringify({...older,revision:digest(older)})+'\n');
+  const damaged=store('1.work/T-002','{}');
+  await assert.rejects(host(f,plan.config.batch).handle({operation:'status',requestId:'v1'}),{code:'batch_member_store_unreadable'});
+  fs.rmSync(path.join(damaged,'state.json'));
+  await assert.rejects(host(f,plan.config.batch).handle({operation:'status',requestId:'v2'}),{code:'batch_member_store_unreadable'});
+  fs.rmSync(damaged,{recursive:true,force:true});
+  assert.notEqual(await host(f,plan.config.batch).handle({operation:'status',requestId:'v3'}).then(()=>null,error=>error.code),'batch_member_store_unreadable');
+});
 test('a fifth task kept in the main checkout resets the count when the host policy decides QA',t=>{
   // Ticket 05: T-005 stays in the main checkout as the fifth without QA, so its QA
   // triggers for certain and T-006 starts from zero again. That holds only where the

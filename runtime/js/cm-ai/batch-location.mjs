@@ -41,11 +41,10 @@ function startRow(specsDir,batchId){
 export function batchQaCadence({specsDir,batchId,runIds,readSnapshot}){
   const row=startRow(specsDir,batchId);
   if(row!==null)return row.qa_cadence==='feature-v1'?'feature-v1':'legacy';
-  for(const runId of runIds){
-    const first=readSnapshot(runId)?.records?.[0];
-    if(first!==undefined&&first?.payload?.config?.qaCadence!=='feature-v1')return 'legacy';
-  }
-  return 'feature-v1';
+  // Every member is read before deciding: a reader that refuses one (an unreadable
+  // store) must stop the decision even after an older member was already found.
+  const firsts=runIds.map(runId=>readSnapshot(runId)?.records?.[0]);
+  return firsts.some(first=>first!==undefined&&first?.payload?.config?.qaCadence!=='feature-v1')?'legacy':'feature-v1';
 }
 
 // {dir, ref}: the directory segment and the ref segment. They differ only for a

@@ -160,7 +160,10 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     try{
       return batchQaCadence({specsDir:config.specsDir,batchId:config.batchId,runIds:[...plans.values()].map(plan=>plan.identity.runId),
         readSnapshot:runId=>{try{return readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:config.repositoryId,runId}});}
-          catch(error){if(error?.code==='ENOENT')return null;if(EXECUTOR_REASON_CODES.has(error?.code))throw error;
+          // ENOENT means no member only when its run directory is absent too: a store that
+          // vanishes mid-read (directory still there) is as unknown as an unreadable one.
+          catch(error){if(error?.code==='ENOENT'&&!fs.existsSync(path.join(config.specsDir,'.reviews','.execution',runId)))return null;
+            if(EXECUTOR_REASON_CODES.has(error?.code))throw error;
             throw Object.assign(new Error('batch_member_store_unreadable'),{code:'batch_member_store_unreadable'});}}});
     }catch(error){
       if(error?.code==='batch_member_store_unreadable')return 'unknown';
@@ -270,7 +273,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // The first row names the executor that started the batch. A batch whose first
   // row predates this field is resumed as before; one started by a newer
   // executor is never advanced by this one (each member store checks the same).
-  const batchStart=()=>({from_key:liveKey,...(completionProtocol?{completion_protocol:completionProtocol}:{}),[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{}),...(qaCadence==='feature-v1'?{qa_cadence:qaCadence}:{})});
+  // Re-read just before the first row is written (review reg4): the row then fixes the count.
+  const batchStart=()=>(assertQaCadence(),{from_key:liveKey,...(completionProtocol?{completion_protocol:completionProtocol}:{}),[BATCH_SEGMENT_FIELD]:batchSegment(config.batchId),...(createdBy?{created_by:createdBy}:{}),...(qaCadence==='feature-v1'?{qa_cadence:qaCadence}:{})});
   function record(phase,data){
     const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','decision','--phase',phase,
       '--runtime',runtime,'--project-root',config.codeProject,'--specs-dir',config.specsDir,'--run-id',config.batchId,
