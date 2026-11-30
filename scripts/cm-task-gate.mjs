@@ -835,13 +835,19 @@ function writeExclusiveAtomic(file,bytes){
 // named exactly like writeExclusiveAtomic's (random v4 UUID) sharing their inode.
 const ATOMIC_TEMP=/^\.cm-gate-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export function healAtomicTempLinks(dir,files){
-  const temps=fs.readdirSync(dir).filter(name=>ATOMIC_TEMP.test(name));
+  // A listed temp may vanish before it is read (its own writer finished, or this
+  // loop removed it for an earlier file): that name is skipped, never fatal.
+  const temps=new Set(fs.readdirSync(dir).filter(name=>ATOMIC_TEMP.test(name)));
+  const gone=error=>{if(error.code!=='ENOENT')throw error;};
   for(const file of files){
-    let target;try{target=fs.lstatSync(file);}catch(error){if(error.code==='ENOENT')continue;throw error;}
+    let target;try{target=fs.lstatSync(file);}catch(error){gone(error);continue;}
     if(path.dirname(file)!==dir||!target.isFile()||target.nlink!==2)continue;
-    for(const name of temps){
-      const temp=fs.lstatSync(path.join(dir,name));
-      if(temp.isFile()&&temp.dev===target.dev&&temp.ino===target.ino){fs.unlinkSync(path.join(dir,name));break;}
+    for(const name of [...temps]){
+      let temp;try{temp=fs.lstatSync(path.join(dir,name));}catch(error){gone(error);temps.delete(name);continue;}
+      if(temp.isFile()&&temp.dev===target.dev&&temp.ino===target.ino){
+        try{fs.unlinkSync(path.join(dir,name));}catch(error){gone(error);}
+        temps.delete(name);break;
+      }
     }
   }
 }

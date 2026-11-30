@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {openControlRun,controlLaunchTarget} from './cm-ai-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
 import {readRunnerHistory,reviewContinuationBinding} from '../runtime/js/cm-ai/durable-runner-state.mjs';
@@ -87,19 +88,19 @@ test('approved third review completes through the controlled correction and keep
     const again=await send(host,'status',2);assert.equal(again.state,'changes_requested');
     const delivered=await send(host,'start',2);assert.equal(delivered.state,'awaiting_review',JSON.stringify(delivered));
     assert.equal((await send(host,'decision',2,{packageDigest:delivered.packageDigest})).state,'approved');
-    // Crash between linking the sealed receipt and removing the gate's temp: a second link.
-    const orphan=path.join(reviews(f),'.cm-gate-00000000-0000-4000-8000-000000000000');
+    // Crash between linking the sealed receipt and removing the gate's temp: a second
+    // link. Other files' links (a gate-shaped name and a loose one) sit beside it and
+    // must survive the same healing pass that removes the receipt's temp.
+    const dir=fs.realpathSync(reviews(f)),orphan=path.join(dir,'.cm-gate-00000000-0000-4000-8000-000000000000');
     fs.linkSync(evidence(f,'controlled-correction-receipt.json'),orphan);
+    const notes=path.join(dir,'manual-notes.md');fs.writeFileSync(notes,'notes\n');
+    const loose=path.join(dir,'.cm-gate-'+'-'.repeat(36)),peer=path.join(dir,'.cm-gate-11111111-1111-4111-8111-111111111111');
+    fs.linkSync(notes,loose);fs.linkSync(notes,peer);
+    assert.equal(fs.lstatSync(evidence(f,'controlled-correction-receipt.json')).nlink,2);
     assert.equal((await send(host,'complete',2,{packageDigest:delivered.packageDigest})).state,'fixture_completed');
-    assert.equal(fs.existsSync(orphan),false);
+    assert.equal(fs.existsSync(orphan),false);assert.equal(fs.lstatSync(evidence(f,'controlled-correction-receipt.json')).nlink,1);
+    assert(fs.existsSync(loose)&&fs.existsSync(peer),'links to other files survive');assert.equal(fs.lstatSync(notes).nlink,3);
   });
-  // Other files' links, and names that are not the gate's exact temp, are never touched.
-  const {healAtomicTempLinks}=await import('./cm-task-gate.mjs');
-  const dir=fs.realpathSync(reviews(f)),notes=path.join(dir,'manual-notes.md');fs.writeFileSync(notes,'notes\n');
-  const loose=path.join(dir,'.cm-gate-'+'-'.repeat(36)),peer=path.join(dir,'.cm-gate-11111111-1111-4111-8111-111111111111');
-  fs.linkSync(notes,loose);fs.linkSync(notes,peer);
-  healAtomicTempLinks(dir,[evidence(f,'controlled-correction-receipt.json')]);
-  assert(fs.existsSync(loose)&&fs.existsSync(peer),'links to other files survive');
   const h=history(f);
   assert.equal(h.state.receipts.length,3);
   assert.deepEqual(h.state.receipts.map(r=>[r.identity.attempt,r.result.verdict]),[[1,'changes_requested'],[2,'changes_requested'],[2,'approved']]);
@@ -281,4 +282,42 @@ test('commit plans above four evidence files must pin the controlled correction 
   assert.throws(()=>planBytes(plan([...ordinary,...correction.slice(0,2),'work-T-002-controlled-correction-handoff.json'])),{code:'invalid_plan'});
   // Missing an original round file is not a correction plan either.
   assert.throws(()=>planBytes(plan([...ordinary.slice(0,2),...correction])),{code:'invalid_plan'});
+});
+
+test('healing skips a temp that vanished after listing and heals every evidence file in one pass',async t=>{
+  const {healAtomicTempLinks}=await import('./cm-task-gate.mjs');
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-heal-')));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=name=>{const p=path.join(dir,name);fs.writeFileSync(p,name);return p;};
+  const temp=n=>path.join(dir,`.cm-gate-0000000${n}-0000-4000-8000-000000000000`);
+  // Regression: removing the first file's temp made the second file's scan read it and throw ENOENT.
+  const receipt=file('work-T-002-controlled-correction-receipt.json'),record=file('work-T-002-controlled-correction.json');
+  fs.linkSync(receipt,temp(1));fs.linkSync(record,temp(2));
+  assert.doesNotThrow(()=>healAtomicTempLinks(dir,[receipt,record]));
+  assert.deepEqual([fs.lstatSync(receipt).nlink,fs.lstatSync(record).nlink],[1,1]);
+  assert.equal(fs.existsSync(temp(1))||fs.existsSync(temp(2)),false);
+  // A peer temp removed by its own writer between listing and reading is skipped.
+  const handoff=file('work-T-002-controlled-correction-handoff.json');fs.linkSync(handoff,temp(9));
+  const realLstat=fs.lstatSync,realList=fs.readdirSync;let removed=false;
+  // Pin the listing so the vanished name is visited before the handoff's own temp.
+  t.mock.method(fs,'readdirSync',(target,...rest)=>{const names=realList(target,...rest),first='.cm-gate-00000003-0000-4000-8000-000000000000';
+    return names.includes(first)?[first,...names.filter(name=>name!==first)]:names;});
+  t.mock.method(fs,'lstatSync',(target,...rest)=>{
+    if(!removed&&String(target).endsWith('.cm-gate-00000003-0000-4000-8000-000000000000')){removed=true;
+      throw Object.assign(new Error('gone'),{code:'ENOENT'});}
+    return realLstat(target,...rest);});
+  fs.writeFileSync(temp(3),'peer temp');
+  assert.doesNotThrow(()=>healAtomicTempLinks(dir,[handoff]));
+  t.mock.restoreAll();
+  assert(removed,'the vanished temp was visited');assert.equal(fs.lstatSync(handoff).nlink,1);
+  // Another file's gate-shaped temp listed first: only the inode comparison keeps it.
+  const notes=file('manual-notes.md'),receipt2=file('work-T-003-controlled-correction-receipt.json');
+  const peer=path.join(dir,'.cm-gate-11111111-1111-4111-8111-111111111111'),own=path.join(dir,'.cm-gate-22222222-2222-4222-8222-222222222222');
+  fs.linkSync(notes,peer);fs.linkSync(receipt2,own);
+  const realReaddir=fs.readdirSync;
+  t.mock.method(fs,'readdirSync',(target,...rest)=>{const names=realReaddir(target,...rest);
+    return [path.basename(peer),...names.filter(name=>name!==path.basename(peer))];});
+  healAtomicTempLinks(dir,[receipt2]);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(peer),true,'a link to another file survives');assert.equal(fs.existsSync(own),false);
+  assert.deepEqual([fs.lstatSync(notes).nlink,fs.lstatSync(receipt2).nlink],[2,1]);
 });
