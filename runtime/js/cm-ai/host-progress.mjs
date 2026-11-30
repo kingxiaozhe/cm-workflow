@@ -1,6 +1,7 @@
 // Event-based operator feedback. Failure here never changes a runner verdict.
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {spawnPythonLogWriter} from '../python-log-writer.mjs';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {need} from './effect-contract.mjs';
@@ -51,7 +52,7 @@ export function startHostProgress({definition,identity,runtime='codex',stage,sig
 // One row per reuse, so analysis can count executed vs reused check batches.
 export function recordCheckReuse({definition,identity,runtime='codex',checkCount}){
   try{
-    const result=spawnSync('python3',[writer,'--workflow','cm-ai','--event','check_reuse','--phase','reused',
+    const result=spawnPythonLogWriter([writer,'--workflow','cm-ai','--event','check_reuse','--phase','reused',
       '--runtime',runtime,'--project-root',definition.codeProject,'--specs-dir',definition.specsDir,
       '--run-id',identity.runId,'--detail','完成前复用已审检查结果','--data-json',JSON.stringify({node:'N5',diagnostic:true,
         feature:definition.feature,task:identity.taskId,attempt:identity.attempt,check_count:checkCount})],

@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inspectCmAiAdmission,approveCmAiSpecs,matchesCmAiTaskSelection,explainCmAiTaskSelection} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {validateRunDefinition} from './cm-ai-run.mjs';
-import {spawnSync} from 'node:child_process';
+import {spawnPythonLogWriter} from '../runtime/js/python-log-writer.mjs';
 import {scanRows} from '../runtime/js/cm-ai/log-rows.mjs';
 
 const usage='usage: cm-ai-admission.mjs --specs-dir PATH --code-project PATH [--code-project PATH ...] [--approval-response TEXT | --yes] [--approve (--approval-response TEXT | --standing-authorization) (no --yes) [--expect-revision-digest HEX] [--no-spec-amend]] [--feature N.slug] [--print-run-definition --scope a,b [--task T-xxx] [--requirements c,d] [--run-id X] [--repository-id Y]]';
@@ -105,7 +105,7 @@ export function logApprovalTiming(specsDir,codeProject,timing){
         &&Math.floor(Date.parse(row.at)/1000)===second)runId=row.run_id;});
     if(runId===null)return true; // no matching publication row: nothing to record
     const data={diagnostic:true,feature_count:timing.featureCount,approval_kind:timing.kind,wait_ms:approved-published};
-    const result=spawnSync('python3',[fileURLToPath(new URL('./cm-log-event.py',import.meta.url)),'--workflow','cm-prd',
+    const result=spawnPythonLogWriter([fileURLToPath(new URL('./cm-log-event.py',import.meta.url)),'--workflow','cm-prd',
       '--event','spec_approval','--phase','written','--runtime','unknown','--project-root',codeProject,'--specs-dir',specsDir,
       '--run-id',runId,'--at',timing.approvedAt,'--detail','规格审批已写入','--data-json',JSON.stringify(data)],
     {timeout:10000,maxBuffer:64*1024});

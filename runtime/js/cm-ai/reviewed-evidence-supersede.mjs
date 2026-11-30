@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {spawnPythonLogWriter} from '../python-log-writer.mjs';
 import {fileURLToPath} from 'node:url';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {openExecutionStore} from './execution-store.mjs';
@@ -324,7 +325,7 @@ export function recordEvidenceSupersession({specsDir,codeProject,identity,record
   // Separate, best-effort diagnostic row: the restart event above keeps its exact
   // historical content (and event id), and a failure here never fails the restart.
   try{
-    spawnSync('python3',[writer,'--workflow','cm-ai','--event','supersede_cause','--runtime','codex',
+    spawnPythonLogWriter([writer,'--workflow','cm-ai','--event','supersede_cause','--runtime','codex',
       '--project-root',codeProject,'--specs-dir',specsDir,'--run-id',identity.runId,'--at',record.authorizedAt,
       '--detail','重开前旧运行的结束原因','--data-json',JSON.stringify({diagnostic:true,feature:record.feature,task:record.taskId,
         record_digest:data.record_digest,causes:predecessorCauses(specsDir,identity,record.taskId,record.previousRunIds)})],
