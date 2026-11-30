@@ -214,16 +214,19 @@ test('a batch QA count changed after the host was built refuses under the lock',
   fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify({...state,revision:digest(state)})+'\n',{mode:0o600});
   await assert.rejects(built.controlTarget(),{code:'run_created_by_newer_executor'});
 });
-// Review reg2: an unreadable member store counts as an older member, never as absent,
-// so the batch never freezes feature-v1 beside it; once it reads differently the
-// count has changed and the host refuses.
-test('an unreadable member store counts as an older member for the batch QA count',async t=>{
+// Reviews reg2/reg3: an unreadable member store leaves the batch QA count unknown.
+// Guessing either count could freeze the other beside it, so every operation refuses
+// until the store reads again (then the count differs from launch: restart).
+test('an unreadable member store leaves the batch QA count unknown and refuses',async t=>{
   const f=project(t,chainOf(3)),plan=f.plan(legacy);
   const dir=path.join(f.specsDir,'.reviews','.execution',batchTaskRunId(plan.config.batch.batchId,'1.work/T-001'));
   fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.writeFileSync(path.join(dir,'state.json'),'{}',{mode:0o600});
   const batch=host(f,plan.config.batch);
+  await assert.rejects(batch.handle({operation:'status',requestId:'u1'}),{code:'batch_member_store_unreadable',reason:/读不了/});
+  await assert.rejects(batch.controlTarget(),{code:'batch_member_store_unreadable'});
+  assert.equal(fs.existsSync(path.join(f.specsDir,'运行日志.jsonl')),false,'nothing is written while the count is unknown');
   fs.rmSync(dir,{recursive:true,force:true});
-  await assert.rejects(batch.handle({operation:'status',requestId:'u1'}),{code:'batch_qa_cadence_changed'});
+  await assert.rejects(batch.handle({operation:'status',requestId:'u2'}),{code:'batch_qa_cadence_changed'});
 });
 test('a fifth task kept in the main checkout resets the count when the host policy decides QA',t=>{
   // Ticket 05: T-005 stays in the main checkout as the fifth without QA, so its QA

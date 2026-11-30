@@ -152,17 +152,31 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   need(workflows===null||typeof workflows==='object'&&!Array.isArray(workflows),'invalid_input');
   const declared=!batchStarted({specsDir:config.specsDir,batchId:config.batchId});
   // One N6 count for the solo prediction and every member run (batch-location.mjs).
-  const readQaCadence=()=>batchQaCadence({specsDir:config.specsDir,batchId:config.batchId,runIds:[...plans.values()].map(plan=>plan.identity.runId),
-    readSnapshot:runId=>{try{return readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:config.repositoryId,runId}});}
-      // A missing store is no member yet. Any other unreadable store is counted as an
-      // older member (never assumed new), so a batch never freezes feature-v1 beside it;
-      // its own open still reports the damage. Only a release refusal stops here.
-      catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))throw error;if(error?.code==='ENOENT')return null;return {records:[{payload:{config:{}}}]};}}});
+  // A missing store is no member yet. A store that cannot be read leaves the count
+  // 'unknown': guessing either count could freeze the other beside it (reviews reg2/
+  // reg3), so every operation and member open refuses until it reads again. Only a
+  // release refusal stops construction itself.
+  const readQaCadence=()=>{
+    try{
+      return batchQaCadence({specsDir:config.specsDir,batchId:config.batchId,runIds:[...plans.values()].map(plan=>plan.identity.runId),
+        readSnapshot:runId=>{try{return readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:config.repositoryId,runId}});}
+          catch(error){if(error?.code==='ENOENT')return null;if(EXECUTOR_REASON_CODES.has(error?.code))throw error;
+            throw Object.assign(new Error('batch_member_store_unreadable'),{code:'batch_member_store_unreadable'});}}});
+    }catch(error){
+      if(error?.code==='batch_member_store_unreadable')return 'unknown';
+      throw error;
+    }
+  };
   const qaCadence=readQaCadence();
-  // Refuses when another driver changed the count since construction (review q4/q5).
-  const assertQaCadence=()=>{if(readQaCadence()!==qaCadence)throw Object.assign(new Error('batch_qa_cadence_changed'),{code:'batch_qa_cadence_changed',
+  const unreadable=()=>Object.assign(new Error('batch_member_store_unreadable'),{code:'batch_member_store_unreadable',
+    reason:'批次成员的运行存档读不了，无法确定这批任务的 QA 计数方式；本次没有派发任何操作。先修好或移走该存档，再重新启动批次宿主'});
+  // Refuses when another driver changed the count since construction (review q4/q5),
+  // and while a member store cannot be read.
+  const assertQaCadence=()=>{const now=readQaCadence();if(now==='unknown')throw unreadable();
+    if(now!==qaCadence)throw Object.assign(new Error('batch_qa_cadence_changed'),{code:'batch_qa_cadence_changed',
     reason:'批次的 QA 计数方式在本宿主启动后被另一个驾驶员改变（新建了成员运行或写下批次开始记录）；本次没有派发任何操作，重新启动批次宿主即可按新的记录复核'});};
-  const groups=validateGroups(config,plans,{declared,workflows,qaCadence}),membership=new Map(groups.flatMap(group=>group.map(key=>[key,group])));
+  // The solo prediction plans with the stricter historical count while it is unknown.
+  const groups=validateGroups(config,plans,{declared,workflows,qaCadence:qaCadence==='unknown'?'legacy':qaCadence}),membership=new Map(groups.flatMap(group=>group.map(key=>[key,group])));
   validateMemberDevelopment(config,plans,groups,{declared});
   const originalMembership=new Map(membership),originalPlans=new Map(plans);
   // A one-member group (batch-plan.mjs worktree_all) is a task developed alone in its

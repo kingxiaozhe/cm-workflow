@@ -1035,7 +1035,7 @@ QA 节奏 `feature-v1` 只对新运行生效：V3 任务运行新建时 journal 
 已写 `batch_start` 时按其 `qa_cadence`（无该字段即 `legacy`：升级前开始的批次，或按 `legacy` 续跑时写下的）；尚未写时，只要有成员运行已初始化而未冻结 `feature-v1`（旧版本如查状态时建的），
 整批为 `legacy`，否则 `feature-v1`（只有空 store 不算旧成员）。推算复核、`batch_start`（仅 `feature-v1` 时写字段）与成员打开时传的 `batchQaCadence` 都用它，新建与空 store 恢复都按它冻结。
 每次操作取得 `batch.lock` 后、以及每次打开成员前（含锁外的控制目标预览）重读一次；与宿主启动时不同（另一个驾驶员其间建了成员或写了 `batch_start`）即以 `batch_qa_cadence_changed` 拒绝（附重启提示），
-重启批次宿主按新记录复核。新旧两版宿主同时驱动同一批次时，锁外打开成员仍有极短的时间差，属于不支持的用法。
+重启批次宿主按新记录复核。成员运行存档存在却读不了（不是不存在）时计数记为未知，不猜旧或新；只启动宿主照常，任何操作与成员打开都以 `batch_member_store_unreadable` 拒绝，修好或移走该存档后重启宿主。新旧两版宿主同时驱动同一批次时，锁外打开成员仍有极短的时间差，属于不支持的用法。
 `feature-v1` 运行开工时入口还以 `prepare({coverage:true})` 算验收对照（`qa-plan-notes.mjs`）：requirements/design/tasks 声明的每条 AC
 （只有全部声明都写 `NOT_APPLICABLE` 才跳过，任一处普通声明即保留）标为 `planned`（本轮有用例跑）、`later`（适用用例在等未完成任务或定期延后）、
 `not_selected`（绑定的用例既非 blocking 也不在 tests 策略内）、`dropped`（用例只绑 [DROPPED] 任务，报告列为不适用）、`no_case`（没有用例）。
