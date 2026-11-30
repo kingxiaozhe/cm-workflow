@@ -154,8 +154,10 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // One N6 count for the solo prediction and every member run (batch-location.mjs).
   const readQaCadence=()=>batchQaCadence({specsDir:config.specsDir,batchId:config.batchId,runIds:[...plans.values()].map(plan=>plan.identity.runId),
     readSnapshot:runId=>{try{return readExecutionSnapshot({specsRoot:fs.realpathSync(config.specsDir),identity:{repositoryId:config.repositoryId,runId}});}
-      // As batchCreatedBy: an unreadable member is left to its own open; only a release refusal stops here.
-      catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))throw error;return null;}}});
+      // A missing store is no member yet. Any other unreadable store is counted as an
+      // older member (never assumed new), so a batch never freezes feature-v1 beside it;
+      // its own open still reports the damage. Only a release refusal stops here.
+      catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))throw error;if(error?.code==='ENOENT')return null;return {records:[{payload:{config:{}}}]};}}});
   const qaCadence=readQaCadence();
   // Refuses when another driver changed the count since construction (review q4/q5).
   const assertQaCadence=()=>{if(readQaCadence()!==qaCadence)throw Object.assign(new Error('batch_qa_cadence_changed'),{code:'batch_qa_cadence_changed',

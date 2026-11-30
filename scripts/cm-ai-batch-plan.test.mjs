@@ -214,6 +214,17 @@ test('a batch QA count changed after the host was built refuses under the lock',
   fs.writeFileSync(path.join(dir,'state.json'),JSON.stringify({...state,revision:digest(state)})+'\n',{mode:0o600});
   await assert.rejects(built.controlTarget(),{code:'run_created_by_newer_executor'});
 });
+// Review reg2: an unreadable member store counts as an older member, never as absent,
+// so the batch never freezes feature-v1 beside it; once it reads differently the
+// count has changed and the host refuses.
+test('an unreadable member store counts as an older member for the batch QA count',async t=>{
+  const f=project(t,chainOf(3)),plan=f.plan(legacy);
+  const dir=path.join(f.specsDir,'.reviews','.execution',batchTaskRunId(plan.config.batch.batchId,'1.work/T-001'));
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.writeFileSync(path.join(dir,'state.json'),'{}',{mode:0o600});
+  const batch=host(f,plan.config.batch);
+  fs.rmSync(dir,{recursive:true,force:true});
+  await assert.rejects(batch.handle({operation:'status',requestId:'u1'}),{code:'batch_qa_cadence_changed'});
+});
 test('a fifth task kept in the main checkout resets the count when the host policy decides QA',t=>{
   // Ticket 05: T-005 stays in the main checkout as the fifth without QA, so its QA
   // triggers for certain and T-006 starts from zero again. That holds only where the
