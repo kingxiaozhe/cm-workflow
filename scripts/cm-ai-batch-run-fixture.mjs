@@ -792,8 +792,9 @@ export async function batchFixture(mode,options={}){
       assert.equal(result.code,'run_done',JSON.stringify(result));
       rows=fs.readFileSync(logfile,'utf8').trim().split('\n').map(JSON.parse);
       assert.equal(rows.filter(row=>row.phase==='batch_member_blocked').length,0);
-      // Two develop-phase checks; the new run completes on the reviewed checks.
-      assert.equal(checkCalls.get('T-002'),2);
+      // Two develop-phase checks, then the post-merge N5 check: a parallel member
+      // completing after its merge never reuses the reviewed checks.
+      assert.equal(checkCalls.get('T-002'),3);
       assert.equal(calls.filter(task=>task==='T-002').length,2);
       return;
     }
@@ -949,10 +950,10 @@ export async function batchFixture(mode,options={}){
     if(options.mergeChecks==='count'){
       const worktree=taskId=>path.join(root,'.cm-worktrees',batchSegment(config.batchId),taskId);
       const executedIn=fs.readFileSync(checkTrace,'utf8').trim().split('\n').map(JSON.parse);
-      // Each worktree runs delivery and N5 once. Main runs two merge checks
-      // plus delivery and N5 for the final serial task.
+      // Each worktree runs delivery and N5 once. Main runs two merge checks plus
+      // delivery for the final serial task, whose first completion reuses its reviewed checks.
       assert.deepEqual(executedIn.reduce((counts,cwd)=>({...counts,[cwd]:(counts[cwd]??0)+1}),{}),
-        {[worktree('T-001')]:2,[worktree('T-002')]:2,[codeProject]:4});
+        {[worktree('T-001')]:2,[worktree('T-002')]:2,[codeProject]:3});
       return;
     }
     if(mode==='resources-open'){
