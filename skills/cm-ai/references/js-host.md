@@ -162,7 +162,11 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan "{PLAN.json}" advance
 `develop-a1.json`，两者不能同时存在）；第 2 轮只读 `answers/develop-a2.json`，绝不复用第 1 轮答案。
 `edits` 把批准 scope 内路径映射到以下之一：答案目录里的内容文件名（写入；已有文件保留权限，新文件为 0644）、
 `{"file":"内容文件","mode":"0755"|"0644"}`（写入并设权限）、`{"mode":"0755"|"0644"}`（只改已有文件的权限位）、
-`{"delete":true}`（删除已有文件）。改名是删除旧路径加写入新路径，两个路径都要在 scope 内。同时列在
+`{"delete":true}`（删除已有文件）。改名是删除旧路径加写入新路径，两个路径都要在 scope 内。
+**推荐（非受保护当前会话）：原生直接改代码，免重抄整份源文件**——
+① 先用 `mode:"create"` 跑一次 `cm-ai-drive.mjs --plan PLAN.json status` 冻结任务基线；
+② 直接用原生 `Edit` / `Write` 工具在代码目录修改 `scope` 内文件并本地自测；
+③ 在 `answers/develop.json`（第 2 轮为 `answers/develop-a2.json`）里写 `"edits": "disk"`（无需往 `answers/` 复制任何源文件），把 `PLAN.json` 改为 `mode:"resume"` 运行 `advance`，驾驶员会自动传入 `--disk-edits`、直接按磁盘与运行基线核对范围/大小/非空并送审（受保护模式禁止 `"edits":"disk"`）。同时列在
 `requirements` 里的路径不能删除（审查包要求每个 requirements 文件存在），启动前即拒绝；当前会话若仍删掉了这类文件，
 结果是可重试的 `blocked/develop_requirement_missing`，恢复该文件后 `--mode resume` 再 `advance`。
 `resume` 时驾驶员按存档里的当前轮次发送 identity，第 2 轮的 `decision`、`complete`、`qa` 等无需手改。

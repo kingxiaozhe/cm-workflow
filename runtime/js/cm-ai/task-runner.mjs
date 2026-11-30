@@ -173,6 +173,7 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'verificationGate'))optionKeys.push('verificationGate');
   if(options && Object.hasOwn(options,'providerDevelopment'))optionKeys.push('providerDevelopment');
   if(options && Object.hasOwn(options,'protectedDevelopment'))optionKeys.push('protectedDevelopment');
+  if(options && Object.hasOwn(options,'diskEdits'))optionKeys.push('diskEdits');
   if(options && Object.hasOwn(options,'knowledgeCloseout'))optionKeys.push('knowledgeCloseout');
   if(options && Object.hasOwn(options,'executionPolicy'))optionKeys.push('executionPolicy');
   if(options && Object.hasOwn(options,'externalModels'))optionKeys.push('externalModels');
@@ -189,6 +190,12 @@ export function createTaskRunner(options) {
   // development applies proposals in a sandbox, so a stuck develop there may be a
   // partial write and gets no develop_redo exit (durable-runner-state.mjs).
   need(options.protectedDevelopment===undefined||typeof options.protectedDevelopment==='boolean','invalid_input');
+  // Transient launch option for native disk editing in non-protected conversation
+  // runs: the session edits the code root directly after freezing the create baseline,
+  // and post-develop createReviewPackage still verifies scope and snapshot changes.
+  need(options.diskEdits===undefined||typeof options.diskEdits==='boolean','invalid_input');
+  const diskEdits=options.diskEdits===true;
+  need(!diskEdits||(!options.providerDevelopment&&!options.protectedDevelopment),'invalid_input');
   // Transient diagnostic hook, never journaled: told when completion reuses the
   // reviewed checks. It cannot change the verdict and its failure is ignored.
   need(options.onChecksReused===undefined||typeof options.onChecksReused==='function','invalid_input');
@@ -1731,14 +1738,15 @@ export function createTaskRunner(options) {
     if(v.kind==='complete'&&completionLimitDue()){try{return Promise.resolve(recordCompletionLimit());}catch{return Promise.resolve(poison());}}
     if(store) {
       try {
-        if(state==='ready')assertReadyBaseline();
+        const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested');
+        if(state==='ready'){if(!allowPreEditedDisk)assertReadyBaseline();}
         // A rejected first delivery has no review package yet. Every later
         // developer effect must recheck the reviewed tree before dispatch,
         // except one that redoes a delivery this attempt already made: that
         // delivery changed the tree on purpose and never became a package, so
         // it is compared against the baseline when the new package is built,
         // exactly as a redo at attempt 1 is.
-        else if(reviewPackage!==null&&!(v.kind==='develop'&&state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)
+        else if(!allowPreEditedDisk&&reviewPackage!==null&&!(v.kind==='develop'&&state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)
           &&stageAllowed('develop',state,code,priorReview?.verdict)))verifyReviewPackage({root:config.root,baseline:reviewPackage.identity.attempt===attempt?base:attemptBaseline(original,reviewPackage.identity.attempt),
           checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
       } catch(error){return Promise.resolve(freeze({outcome:'rejected',code:failureCode(error),

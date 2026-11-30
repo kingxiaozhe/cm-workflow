@@ -100,7 +100,7 @@ const PAIR_FLAGS=new Set(['--integration-evidence','--accept-integration-digest'
   '--qa-fix-owner-config','--qa-fix-template-config','--qa-fix-review-config','--browser-qa',
   '--bootstrap-config','--allow-provider-development-attempt','--supersede-reason','--supersede-target','--spec-rebind-reason',
   '--review-runtime','--feature','--qa-fix-final-review-recovery-invocation']);
-const FLAG_FLAGS=new Set(['--development-rework','--review-continuation','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
+const FLAG_FLAGS=new Set(['--development-rework','--review-continuation','--disk-edits','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
   '--verification-precheck',
   '--allow-bootstrap-write','--allow-abandon-review','--allow-abandon-effect','--allow-bootstrap-review-recovery','--allow-develop-redo','--rerun-unknown-qa','--rerun-blocked-qa','--failover',
   '--supersede-reviewed-evidence','--accept-superseded-code-drift','--rebind-spec-material',
@@ -443,8 +443,11 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
   const delivered=diskChecks?null:new Map();
   for(const {file,value,attempt=1} of deliveries){
     if(value.status!=='succeeded')continue;
-    const label=path.basename(file);let entries;
-    try{
+    const label=path.basename(file);
+    const isDisk=value.edits==='disk';
+    if(isDisk&&protectedMode)stop(2,`${label}: 受保护模式不能使用 edits:"disk"，必须通过 answers 文件提供显式修改`);
+    let entries=[];
+    if(!isDisk)try{
       entries=developEntries(value.edits,answersRoot,`${label}.edits`);
       if(allowSymlinks)assertDisjointEditPaths(entries.map(([file])=>file));
     }catch(error){stop(2,`答案格式错误：${error.message}`);}
@@ -525,13 +528,18 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
     // The develop checkpoint journals the review package as one record. Build the
     // package this delivery would produce with the runner's own assembly code and
     // check it, plus the rest of the checkpoint, against the same budget.
-    const projectable=material&&entries.every(([target])=>!next.get(target)?.unsupported);
+    const projectedTargets=isDisk
+      ?scope.filter(target=>{
+        const a=base?.get(target)??null,b=next.get(target)??null;
+        return !(a===null&&b===null||a!==null&&b!==null&&!a.unsupported&&!b.unsupported&&a.sha256!==null&&a.sha256===b.sha256&&a.mode===b.mode);
+      }):entries.map(([target])=>target);
+    const projectable=material&&projectedTargets.every(target=>!next.get(target)?.unsupported);
     if(projectable){
-      for(const [target] of entries){
+      for(const target of projectedTargets){
         const after=next.get(target);
         projected.set(target,after===null?{path:target,contentBase64:null,mode:null}
           :after.type==='symlink'?{path:target,symlink:after.target}
-          :{path:target,contentBase64:fs.readFileSync(after.source).toString('base64'),mode:after.mode});
+          :{path:target,contentBase64:fs.readFileSync(after.source??path.join(codeProject,target)).toString('base64'),mode:after.mode});
       }
       const projection=preview.exact?projectDevelopCheckpoint({preview,codeProject,attempt,value,projected,checks}):null;
       if(projection){
@@ -661,8 +669,10 @@ export function validateCmAiAnswer(kind,value,root){
       if(value.value.application)exact(value.value.application,['status','note'],'develop.json.value.application');
       if(value.value.outcome==='implemented')try{readLearningRetrospectiveContent(value.value.retrospective);}
       catch{stop(2,'答案格式错误：develop.json.value.retrospective');}
-      requireShape(object(value.edits),'develop.json.edits');
-      try{developEntries(value.edits,root,'develop.json.edits');}catch(error){stop(2,`答案格式错误：${error.message}`);}
+      if(value.edits!=='disk'){
+        requireShape(object(value.edits),'develop.json.edits');
+        try{developEntries(value.edits,root,'develop.json.edits');}catch(error){stop(2,`答案格式错误：${error.message}`);}
+      }
     }else {exact(value,['status','code'],'develop.json');requireShape(nonempty(value.code),'develop.json.code');}
   }else if(kind==='qa_assess'){
     try{readQaAssessment(value);}
@@ -912,7 +922,11 @@ function load(){
       stop(2,`步骤 ${operation} 会反问 develop，但答案文件不存在: ${file}`);
     }
     const value=readJson(file,'develop');validateCmAiAnswer('develop',value,answers);
-    if(value.status==='succeeded')for(const target of Object.keys(value.edits))
+    if(value.status==='succeeded'&&value.edits==='disk'){
+      if(protectedMode)stop(2,`${path.basename(file)}: 受保护模式不能使用 edits:"disk"`);
+      if(plan.mode!=='resume')stop(2,`${path.basename(file)}: edits:"disk" 须先以 mode:create 运行 status 冻结任务基线，在工作区直接改完代码后再以 mode:resume 推进`);
+      if(!permissions.includes('--disk-edits'))permissions.push('--disk-edits');
+    }else if(value.status==='succeeded')for(const target of Object.keys(value.edits))
       if(!definition.scope.includes(target))stop(2,`${path.basename(file)}.edits 越过批准 scope: ${target}`);
     developAnswers.set(attempt,value);deliveries.push({file,value,attempt});
   }
@@ -1002,7 +1016,7 @@ async function answerFor(row,answer,paths,control){
       codeProjects:row.payload.codeProjects};
     if(row.payload.editMode==='protected-text-v1')return {status:'succeeded',value:value.value,
       edits:protectedDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.expected,editOptions)};
-    applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
+    if(value.edits!=='disk')applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
     return {status:'succeeded',value:value.value};
   }
   if(kind==='documentation_sync'){
