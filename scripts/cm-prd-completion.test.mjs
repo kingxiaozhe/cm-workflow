@@ -93,6 +93,9 @@ test('actual change CLI resumes unsaved phase across processes and stops at huma
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).specFiles.length,3);await c.close();
   const rows=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
   const progress=rows.filter(row=>row.event==='progress');assert.ok(progress.length>0);
+  // dogfood 2026-12-01（问题 21）：awaiting_review 行用规格状态的发布时间，审批写入才能按同一秒找到它记下等待时长。
+  const published=JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).at;
+  assert.equal(rows.findLast(row=>row.event==='spec_lifecycle'&&row.phase==='awaiting_review').at,`${published.slice(0,19)}+00:00`);
   for(const row of progress.filter(row=>row.phase==='start'))assert.equal(progress.filter(other=>other.phase==='complete'
     &&other.operation_id===row.operation_id&&other.segment===row.segment).length,1);
   c=await client(t,dir,()=>assert.fail('completed recovery must not call host'),{session:runId});
@@ -434,7 +437,9 @@ test('version history ignores fenced example rows and duplicated old rows',async
 test('a request with an extra or missing field names the field in the diagnostic', {timeout:25000},async t=>{
   const dir=fixture(t);const c=await client(t,dir,changeResponse);
   // stderr is a separate pipe: wait for the diagnostic line instead of racing the stdout reply.
-  const seen=async pattern=>{for(let i=0;i<100&&!pattern.test(c.stderr());i++)await new Promise(r=>setTimeout(r,20));return c.stderr();};
+  // Wait for the whole diagnostic line (up to its newline), so a later chunk cannot hide part of it.
+  const seen=async pattern=>{const line=new RegExp(pattern.source+'[^\\n]*\\n');
+    for(let i=0;i<100&&!line.test(c.stderr());i++)await new Promise(r=>setTimeout(r,20));return c.stderr();};
   const extra=await c.request('cancel',{reason:'leftover-value'});
   assert.equal(extra.error?.code,'host_request_failed');
   assert.match(await seen(/多余字段：reason/),/"code":"invalid_input"/);
