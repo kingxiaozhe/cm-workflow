@@ -99,11 +99,12 @@ function userCases(files){return Object.entries(files).filter(([file])=>file.end
 // C5–C7：改动过的已有文档必须保留旧版本行并追加新版本行。需求、设计、任务三个阶段都在收稿时检查，
 // 不留到任务阶段（dogfood 2026-12-01：漏写版本行到任务阶段才报错，前两阶段已无法回退）。
 // 代码围栏里的示例行不算版本行；重复已有行不算新增。
-// 围栏按 CommonMark：同种字符、长度不短于开头的行才关闭（四反引号里可以有三反引号）。
+// 围栏按 CommonMark：整行只有同种围栏字符（尾部可空格/制表符）、长度不短于开头才关闭（四反引号里可以有三反引号）。
 const versionRows=content=>{let fence=null;const rows=new Set();
   for(const line of content.split(/\r?\n/)){const mark=/^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if(fence===null&&mark){fence=mark;continue;}
-    if(fence!==null){if(mark&&mark[0]===fence[0]&&mark.length>=fence.length&&/^ {0,3}[`~]+\s*$/.test(line))fence=null;continue;}
+    if(fence!==null){const close=/^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if(close&&close[0]===fence[0]&&close.length>=fence.length)fence=null;continue;}
     if(/^\|.*\bv\d+\b/.test(line))rows.add(line);}
   return rows;};
 export function inspectPrdChangeVersionHistory(before,features){

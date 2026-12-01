@@ -427,4 +427,6 @@ test('version history ignores fenced example rows and duplicated old rows',async
   // 审查 r2：四反引号里的三反引号不提前结束围栏；三反引号里的 ~~~ 也不结束它。
   assert.throws(check(`${old}Changed\n\`\`\`\`\n\`\`\`\n| 示例 | v2 | 非版本表 |\n\`\`\`\n\`\`\`\`\n`),/prd_change_version_history_missing/);
   assert.doesNotThrow(check(`${old}Changed\n\`\`\`\n~~~\n\`\`\`\n| 2026-12-01 | v2 | change |\n`));
+  // 审查 r3：块内「三反引号加 ~」混合字符行不关闭围栏。
+  assert.throws(check(`${old}Changed\n\`\`\`\n\`\`\`~\n| 示例 | v2 | 非版本表 |\n\`\`\`\n`),/prd_change_version_history_missing/);
 });
