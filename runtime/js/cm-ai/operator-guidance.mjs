@@ -320,7 +320,7 @@ const cardText=value=>{
   return text;
 };
 // dogfood 2026-12-01（问题 20）：旧运行写进代码根、与开工前基线不一致的文件会让重开报 supersede_code_drift。
-const SUPERSEDE_DRIFT_NOTE='旧运行留在代码根、与它开工前基线不一致的文件会让重开报 supersede_code_drift：重开前先还原或移出这些文件；确需保留时，经用户确认后按该报错 reason 的说明重建（保留的文件算作已有代码，不进新运行的审查改动）';
+const SUPERSEDE_DRIFT_NOTE='旧运行留在代码根、与它开工前基线不一致的文件会让重开报 supersede_code_drift：重开前把开工前已有的文件恢复到原路径和原内容，只有开工后新增的文件才可移出代码根（删除已有文件也算漂移）；确需保留时，经用户确认后按该报错 reason 的说明重建（保留的文件算作已有代码，不进新运行的审查改动）';
 const SPEC_CHANGE_EXIT='意见指向规格本身（要求做不到，或用户决定改要求）时：先用 cm-prd --change 改规格并重新批准，再 supersede 以新 runId 重开；审查只认已批准规格，对话里批准的例外不算';
 const HUMAN_CORRECTION_NA='人工补正（docs/human-correction.md）与兼容受控补正只适用于兼容任务门禁，不能完成 cm-ai 运行';
 export function reviewLimitCard(evidence,{continuation=null}={}){

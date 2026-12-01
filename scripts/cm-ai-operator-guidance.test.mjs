@@ -271,9 +271,11 @@ test('review_limit card offers a spec change exit and says the third review only
 // dogfood 2026-12-01（问题 20）：旧运行留在代码根的文件会让重开报 supersede_code_drift，卡片和前提要先说。
 test('v2 supersede exit and prerequisites warn about files the old run left in the code root',()=>{
   const card=reviewLimitCard(limitEvidence(),{continuation:null});
-  assert.match(card.exits.find(e=>e.id==='supersede').description,/supersede_code_drift/);
+  const exit=card.exits.find(e=>e.id==='supersede').description;
+  assert.match(exit,/supersede_code_drift/);assert.match(exit,/恢复到原路径和原内容/);assert.match(exit,/开工后新增的文件才可移出/);
+  assert.doesNotMatch(exit,/--accept-superseded-code-drift|--supersede-reviewed-evidence/,'the card hands out no launch flag');
   const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
   input.guidance=operatorGuidance(input,{protocol:'v2'});
-  assert(input.guidance.prerequisites.some(item=>/supersede_code_drift/.test(item)&&/还原或移出/.test(item)),
+  assert(input.guidance.prerequisites.some(item=>/supersede_code_drift/.test(item)&&/恢复到原路径和原内容/.test(item)),
     JSON.stringify(input.guidance.prerequisites));
 });
