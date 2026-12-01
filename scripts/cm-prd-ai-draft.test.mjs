@@ -216,6 +216,21 @@ test('round 2: the card text is the spec text, fences close like Markdown, no ex
     '## 技术决策\n\n| 决策 | 理由 |\n| --- |\n| SQLite | 需求 §2 |','## 技术决策\n\n| 决策 | 理由 |\n| --- | --- |\n|   |   |',
     '## 技术决策\n\n决策 | 理由\n--- | ---\nSQLite | 需求 §2','## 技术决策\n\n| 决策 | 理由 |\n| -- | -- |\n| SQLite | 需求 §2 |'])
     assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  // Strict review round 2: a BOM or CRLF line ends do not change what is counted, and
+  // a setext underline may end with a tab.
+  assert.throws(()=>inspectPrdAiDraftSpecs(requirements('\uFEFF<!-- 上一版\n\n## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）\n\n-->'),[csv]),
+    code(/prd_ai_draft_decision_not_recorded/));
+  assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n旧版示例\n---\t\n\n- 采用 SQLite。理由：需求 §2。'),[csv]),code(/prd_ai_draft_design_basis_missing/));
+  for(const content of ['## 技术决策\r\n\r\n- 采用 SQLite。理由：需求 §2。\r\n','## 技术决策\r\n\r\n| 决策 | 选项 | 理由 |\r\n| --- | --- | --- |\r\n| 存储 | SQLite | 需求 §2 |\r\n'])
+    assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design(content),[csv]),JSON.stringify(content));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(requirements('\uFEFF## 范围与覆盖核对\r\n\r\n- PD-1 只导出 CSV（来源：R1-Q1）\r\n'),[csv]));
+  // Only space and tab are Markdown whitespace; a fence inside a list item is code;
+  // a comment-only cell shows nothing.
+  for(const content of ['## 技术决策\n\n```\n示例\n```\u00A0\n- 采用 SQLite。理由：需求 §2。\n```','## 技术决策\n\n- -\t-',
+    '## 技术决策\n\n- ```\n  采用 SQLite。理由：需求 §2。\n  ```','## 技术决策\n\n| 决策 | 理由 |\n|\u00A0--- | --- |\n| SQLite | 需求 §2 |',
+    '## 技术决策\n\n| 决策 |\n| --- |\n| <!-- SQLite --> |'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n* 采用 SQLite。理由：需求 §2。'),[csv]));
   // Fenced examples may contain HTML and tabs; only lines outside fences poison the document.
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n```html\n<div>\n\tx\n</div>\n```\n\n- 采用 SQLite。理由：需求 §2。'),[csv]));
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策 ##\n\n| 决策 | 理由 |\n| :--- | ---: |\n| SQLite | 需求 §2 |'),[csv]));

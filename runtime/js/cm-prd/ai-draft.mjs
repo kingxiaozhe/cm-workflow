@@ -119,21 +119,24 @@ export function inspectPrdAiDraftAnalysis(reply,{asked=[]}={}){
 // or table row counted here may start with a tab. The worst case is
 // a valid but unusual spec reported as missing, never an unsupported line counted.
 const NOT_CONTENT='\u0000';
-const THEMATIC_BREAK=/^ {0,3}([-*_])( *\1){2,} *$/;
+const THEMATIC_BREAK=/^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$/;
+// Markdown whitespace is space and tab only; String#trim would also drop NBSP and
+// other Unicode spaces that Markdown keeps as text.
+const bare=value=>value.replace(/^[ \t]+|[ \t]+$/g,'');
 function section(content,name){
   const lines=[];let fence=null,level=null,previousText=false;
   const mark=()=>{if(level!==null)lines.push(NOT_CONTENT);};
-  for(const line of content.split('\n')){
+  for(const line of content.replace(/^\uFEFF/,'').split(/\r\n|\r|\n/)){
     // Spaces only: a tab before a fence marker is code indentation, not a fence.
     const marker=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     if(fence===null&&marker&&!(marker[1][0]==='`'&&marker[2].includes('`'))){fence=marker[1];mark();previousText=false;continue;}
     if(fence!==null){
       // Only the same character, at least as long, with nothing after it, closes.
-      if(marker&&marker[1][0]===fence[0]&&marker[1].length>=fence.length&&!marker[2].trim())fence=null;
+      if(marker&&marker[1][0]===fence[0]&&marker[1].length>=fence.length&&!bare(marker[2]))fence=null;
       mark();continue;
     }
     if(/^ {0,3}</.test(line))return [];
-    if(!line.trim()){if(level!==null)lines.push(line);previousText=false;continue;}
+    if(!bare(line)){if(level!==null)lines.push(line);previousText=false;continue;}
     const heading=line.match(/^( {0,3})(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/);
     if(heading){
       // Any heading boundary (nested, closing, or a sibling matching section)
@@ -145,7 +148,7 @@ function section(content,name){
       if(level===null&&text.includes(name)){level=depth;lines.push(NOT_CONTENT);}
       previousText=false;continue;
     }
-    if(previousText&&/^ {0,3}(=+|-+) *$/.test(line)){mark();level=null;previousText=false;continue;}
+    if(previousText&&/^ {0,3}(=+|-+)[ \t]*$/.test(line)){mark();level=null;previousText=false;continue;}
     if(THEMATIC_BREAK.test(line)){mark();previousText=false;continue;}
     previousText=true;
     if(level!==null)lines.push(line);
@@ -157,7 +160,9 @@ const read=(feature,name)=>feature.documents.find(doc=>doc.path===name)?.content
 // id and its exact decision text on one line of a requirements.md「范围与覆盖核对」,
 // and each design.md has a section titled with「技术决策」(outside code) stating at least one decision.
 // A table row: column 0, a pipe at both ends; cells split on unescaped pipes.
-const cells=line=>/^\|.*\|\s*$/.test(line)?line.trim().slice(1,-1).split(/(?<!\\)\|/).map(cell=>cell.trim()):null;
+// A table row: column 0, a pipe at both ends, no HTML (a comment cell shows nothing);
+// cells split on unescaped pipes.
+const cells=line=>/^\|.*\|[ \t]*$/.test(line)&&!line.includes('<')?bare(line).slice(1,-1).split(/(?<!\\)\|/).map(bare):null;
 // A decision line is exactly「- {id} {decision}（来源：…）」(or 出处：): a list item,
 // the decision text verbatim, and only a source note after it — the text the card
 // shows is the text the spec states.
@@ -184,10 +189,11 @@ export function prdAiDraftSpecGaps(features,decisions,{asked=[]}={}){
       const separator=cells(line),header=index>0?cells(lines[index-1]):null,first=cells(lines[index+1]??'');
       return separator&&header&&first&&separator.every(cell=>/^:?-{3,}:?$/.test(cell))
         &&header.length===separator.length&&first.length===separator.length&&first.some(Boolean)
-        &&(index===1||!lines[index-2].trim()||lines[index-2]===NOT_CONTENT);
+        &&(index===1||!bare(lines[index-2])||lines[index-2]===NOT_CONTENT);
     });
     // List item: column 0, one space after the marker, then text.
-    if(!(table||lines.some(line=>/^[-*+] \S/.test(line))))
+    // A list item whose text opens a fence holds only code.
+    if(!(table||lines.some(line=>/^[-*+] [^ \t]/.test(line)&&!/^[-*+] (`{3,}|~{3,})/.test(line)&&!THEMATIC_BREAK.test(line))))
       gaps.push({key:`${feature.directory}/design.md 技术决策`,code:'prd_ai_draft_design_basis_missing'});
   }
   const recorded=features.flatMap(feature=>section(read(feature,'requirements.md'),'范围与覆盖核对'));
