@@ -105,7 +105,10 @@ export function memberSupersedeAdmitted(specsDir,runId,history){
 export function createCmAiBatch({configuration,executionFor,logHome,runtime='codex',checkCommands=null,checkTimeoutMs=60000,
   rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,holdRevisions=[],bootstrapKeys=[],memberActions={},workflows=null}){
   const config=json(configuration);
-  shape(config,['version','repositoryId','batchId','specsDir','codeProject','tasks',...['externalModels','executionPolicy','codeProjects','parallel','controlPolicy','memberDevelopment'].filter(name=>Object.hasOwn(config,name))]);
+  shape(config,['version','repositoryId','batchId','specsDir','codeProject','tasks',...['externalModels','executionPolicy','codeProjects','parallel','controlPolicy','memberDevelopment','reviewRuntime'].filter(name=>Object.hasOwn(config,name))]);
+  // reviewRuntime (cm-ai-batch-host.mjs --review-runtime): present only when chosen, so
+  // the plan digest of every batch without it is unchanged.
+  need(!Object.hasOwn(config,'reviewRuntime')||['codex','claude'].includes(config.reviewRuntime),'invalid_runtime');
   const controlPolicy=config.controlPolicy?readControlPolicy(config.controlPolicy):null;
   need(config.version===1);id(config.repositoryId);id(config.batchId);need(config.batchId.length>=8);
   need(typeof executionFor==='function'&&typeof logHome==='string'&&path.isAbsolute(logHome));
@@ -1238,7 +1241,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         need(expected.version===2&&expected.batchId===config.batchId&&expected.taskKey===request.taskKey
           &&expected.batchDigest===digest({planDigest,rows:initial.rows}),'snapshot_changed');
       }
-      const {externalModels:ignoredModels,executionPolicy:ignoredPolicy,...policyBatch}=config;
+      // The execution policy binds the bundle's own batch, which has no host-added reviewRuntime.
+      const {externalModels:ignoredModels,executionPolicy:ignoredPolicy,reviewRuntime:ignoredReviewer,...policyBatch}=config;
       const policy=readBatchExecutionPolicy({batch:policyBatch,started:initial.rows.length>0,enabled:!!config.executionPolicy});
       need(digest(policy)===digest(config.executionPolicy??null),'execution_policy_batch_binding');
       if(request.operation!=='status')await freezeBatchExecutionPolicy(policyBatch,policy);
