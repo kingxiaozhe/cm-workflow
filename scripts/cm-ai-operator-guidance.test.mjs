@@ -273,7 +273,7 @@ test('v2 supersede exit and prerequisites warn about files the old run left in t
   const card=reviewLimitCard(limitEvidence(),{continuation:null});
   const exit=card.exits.find(e=>e.id==='supersede').description;
   assert.match(exit,/supersede_code_drift/);assert.match(exit,/恢复到原路径和原内容/);assert.match(exit,/开工后新增的文件才可移出/);
-  assert.doesNotMatch(exit,/--accept-superseded-code-drift|--supersede-reviewed-evidence/,'the card hands out no launch flag');
+  assert.doesNotMatch(exit,/--accept-superseded-code-drift|--supersede-reviewed-evidence|--supersede-target|--supersede-reason/,'the card hands out no launch flag');
   const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
   input.guidance=operatorGuidance(input,{protocol:'v2'});
   assert(input.guidance.prerequisites.some(item=>/supersede_code_drift/.test(item)&&/恢复到原路径和原内容/.test(item)),
