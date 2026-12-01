@@ -275,9 +275,9 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 批准后完成门禁按八份证据勾选任务；任何其他结论停在 `blocked/review_continuation_rejected`，回到决策卡，不再开发或审查。
 
 拒绝条件：本任务已有续审标记或任一人工/受控补正证据，含 `.superseded` 归档
-（`review_continuation_used`，跨重开运行也只给一次）；剩余调用名额不够再开发和审查各一次（`review_continuation_budget_exhausted`）；
+（`review_continuation_used`，跨重开运行也只给一次）；
 有在途操作、范围追加或开发续次、任务已勾选、规格漂移，或不是 `review_limit`（`review_continuation_unavailable`）。
-仍受原 6 calls / 6 effects 上限，没有额外名额：补正交付与第 2 轮相同或检查没过，会直接用完名额（`develop_retry_limit`）。
+名额从授权时起算，正好再开发和审查各一次（原 6 calls / 6 effects 剩余更多时按原上限）；原名额已被检查失败的重试用完也照样可用（实跑教训 2026-12-01）。补正交付与第 2 轮相同或检查没过，会直接用完这两次（`develop_retry_limit`）。
 启动追加一次记录后，从后续 PLAN.permissions 去掉这三项和 `--expected-control`，再按原配置 `advance`。
 驾驶员的补正答案写在 `answers/develop-a2-continuation.json`，不会复用第 2 轮的 `develop-a2.json`；缺少时启动前停下。
 授权与推进必须分两次：带授权参数的驾驶员调用只允许 `status`。
