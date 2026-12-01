@@ -39,6 +39,8 @@ const UNSUPPORTED_REASON={batch_qa_revision_unavailable:'批次不能修订单�
 // batches are never told to add it (Codex round 4).
 export function batchReviewerNote({runtime,reviewRuntime,protectedBatch,externalModels}){
   const host=runtime??'codex，未传时的缺省值';
+  if(protectedBatch&&externalModels)return '。本批次带 --protected-config 且已冻结外部模型：所有成员的审查端都是项目 roles 声明的审查方'
+    +'（上面已写明本成员实际是哪一端），这类批次不能用 --review-runtime';
   if(protectedBatch)return '。本批次带 --protected-config：provider 开发的成员与 v2 provider 批次里由会话开发的成员，审查端是项目 roles 声明的审查方；'
     +`legacy 受保护批次里其余由会话开发的成员，审查端是宿主 --runtime（本次 ${host}）。上面已写明本成员实际是哪一端；受保护批次不能用 --review-runtime`;
   if(externalModels)return `。本批次已冻结外部模型：审查端是宿主 --runtime（本次 ${host}），这类批次不能用 --review-runtime`;

@@ -552,23 +552,39 @@ test('a config error message keeps only known field names, fixed wording and lin
     ['config.roles has unknown field(s): PRIVATE_PART','config.roles has unknown field(s)（字段名不回显）'],
     ['roles.reviewer.adapter claude-cli needs the claude runtime, but runtimes.available declares codex','roles.reviewer.adapter claude-cli needs the claude runtime, but runtimes.available declares codex'],
     ['invalid inline mapping item: PRIVATE_PART','invalid inline mapping item（原文不回显）'],
+    // Codex 第六轮：多份配置、超长和带大写的合法选项要能看出该查哪里。
+    ['multiple CM workflow configs found: .cm-workflow.json, .cm-workflow.yml','multiple CM workflow configs found: .cm-workflow.json, .cm-workflow.yml'],
+    ['configuration file exceeds 65536 bytes: /tmp/x y/.cm-workflow.yml','（路径不回显）configuration file exceeds 65536 bytes'],
+    ['runtimes.yml: /tmp/x y/runtimes.yml: configuration exceeds 65536 bytes','runtimes.yml: （路径不回显）configuration exceeds 65536 bytes'],
+    ['config.roles.external_expert.model_policy must be one of: auto, strict-Pro','config.roles.external_expert.model_policy must be one of: auto, strict-Pro'],
+    ['preset must be one of: claude-only, codex-only','preset must be one of: claude-only, codex-only'],
   ])assert.equal(redactConfigMessage(message),expected,message);
 });
 
-// 守卫：cm-workflow-config.mjs 里任何报错模板，插值位置填上用户内容都不得回显（Codex 第一至五轮的同类泄露）。
+// 守卫：cm-workflow-config.mjs 里任何报错模板，插值位置填上用户内容都不得回显（Codex 第一至六轮的同类泄露）。
+// Slots whose value the parser derives itself (validated role names, line numbers, limits) may
+// show a schema-shaped value; every other slot must hide even a plain lowercase word.
+const CODE_DERIVED_SLOTS=new Set(['role','location','offset+1','lineNumber','lines[0][2]','lines[index][2]','MAX_CONFIG_BYTES',
+  'coder','runtime','available','roleData.adapter','label','index',"[...choices].sort().join(', ')","Object.keys(RUNTIME_PRESETS).join(', ')"]);
 test('no ConfigError template echoes an interpolated value through the batch plan reason',()=>{
   const source=fs.readFileSync(new URL('./cm-workflow-config.mjs',import.meta.url),'utf8');
+  const calls=[...source.matchAll(/new ConfigError\(/g)].length;
   const templates=[...source.matchAll(/new ConfigError\(`([^`]*)`\)/g)].map(match=>match[1]);
-  assert.ok(templates.length>=30,`only ${templates.length} templates found`);
-  const canary='CANARY x: "q" /p a]b.c';
-  // One slot at a time carries the canary; the others hold a safe field path, so a branch that
-  // shows the message once its field path looks safe is still exercised.
-  for(const template of templates){
+  const plain=[...source.matchAll(/new ConfigError\(('[^']*'|"[^"]*")\)/g)].map(match=>match[1].slice(1,-1));
+  // 'text'+expr concatenation becomes a template with one slot.
+  const joined=[...source.matchAll(/new ConfigError\('([^']*)'\+(.+?)\);/g)].map(match=>`${match[1]}\${${match[2]}}`);
+  assert.equal(templates.length+plain.length+joined.length,calls,'new ConfigError 有守卫不认识的写法：改成模板串、纯字符串或 \'文字\'+表达式，或扩展本守卫');
+  const strong='CANARY x: "q" /p a]b.c',weak=['canary_private','canaryprivate'];
+  for(const template of [...templates,...joined]){
     const slots=template.match(/\$\{[^}]*\}/g)??[];
     for(let target=0;target<slots.length;target++){
-      let slot=0;const message=template.replace(/\$\{[^}]*\}/g,()=>slot++===target?canary:'config');
-      for(const wrapped of [message,`runtimes.yml: ${message}`,`line 3: ${message}`,`/tmp/x y/f.yml: ${message}`])
-        assert.doesNotMatch(redactConfigMessage(wrapped),/CANARY/,`${template} → ${redactConfigMessage(wrapped)}`);
+      const expression=slots[target].slice(2,-1).trim();
+      for(const canary of [strong,...(CODE_DERIVED_SLOTS.has(expression)?[]:weak)]){
+        let slot=0;const message=template.replace(/\$\{[^}]*\}/g,()=>slot++===target?canary:'config');
+        for(const wrapped of [message,`runtimes.yml: ${message}`,`line 3: ${message}`,`/tmp/x y/f.yml: ${message}`])
+          assert.doesNotMatch(redactConfigMessage(wrapped),/canary/i,`${template} → ${redactConfigMessage(wrapped)}`);
+      }
     }
   }
+  for(const message of plain)assert.doesNotMatch(redactConfigMessage(message),/canary/i);
 });

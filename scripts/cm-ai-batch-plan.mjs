@@ -43,9 +43,10 @@ const FIXED=new Set(['unclosed quote or inline collection','empty scalar is not 
   'configuration contains a secret-like value','user.runtimes.available conflicts with user.preset','configuration text must be a string',
   'roles.external_expert must use adapter external-browser and source browser','policies.tests includes browser but roles.browser_qa.adapter is not browser',
   'invalid_runtime','runtime_not_declared','cross_runtime_review_required']);
-const FIELD='(?:config|user|project|roles|policies|parallel|runtimes)(?:\\.[a-z_]{1,32}){0,4}';
+const FIELD='(?:config|user|project|roles|policies|parallel|runtimes|preset)(?:\\.[a-z_]{1,32}){0,4}';
 const TEMPLATES=[/^invalid JSON near byte \d+$/,/^configuration(?: text)? exceeds \d+ bytes$/,
-  new RegExp(`^${FIELD} (?:must be a mapping|must be a non-empty string|contains unsupported characters|must be boolean|must equal integer 1|must be an integer from 1 to 4|must be a non-empty list(?: of logic/commands/browser)?|contains an unsupported test kind|must be one of: [a-z0-9_-]+(?:, [a-z0-9_-]+)*)$`),
+  new RegExp(`^${FIELD} (?:must be a mapping|must be a non-empty string|contains unsupported characters|must be boolean|must equal integer 1|must be an integer from 1 to 4|must be a non-empty list(?: of logic/commands/browser)?|contains an unsupported test kind|must be one of: [A-Za-z0-9_.-]+(?:, [A-Za-z0-9_.-]+)*)$`),
+  /^multiple CM workflow configs found: \.cm-workflow\.(?:yml|yaml|json)(?:, \.cm-workflow\.(?:yml|yaml|json))+$/,
   /^(?:config\.)?roles\.[a-z_]{1,32}\.(?:adapter cannot be external-browser; only external_expert may use (?:the external browser|it)|adapter browser is reserved for browser_qa|source browser is reserved for external_expert)$/,
   /^roles\.[a-z_]{1,32}\.adapter [a-z-]{1,32} needs the [a-z]{1,16} runtime, but runtimes\.available declares [a-z]{1,16}$/,
   /^roles\.coder and roles\.reviewer both resolve to [a-z]{1,16}; with runtimes\.available both, review must run on the other runtime$/];
@@ -54,7 +55,13 @@ const HEADS=['invalid inline mapping item','invalid quoted scalar','unsupported 
 export function redactConfigMessage(raw){
   let message=String(raw).replace(CONTROL,' ').trim(),head='';
   for(let prefix;(prefix=/^(?:runtimes\.yml|user\.runtimes|line \d{1,7}): /.exec(message));){head+=prefix[0];message=message.slice(prefix[0].length);}
-  if(FIXED.has(message)||TEMPLATES.some(template=>template.test(message)))return head+message;
+  const safe=text=>FIXED.has(text)||TEMPLATES.some(template=>template.test(text));
+  if(safe(message))return head+message;
+  // "<path>: <safe message>" (readConfigText) and "<safe message>: <path>" (size limit): the path is hidden.
+  for(let at=message.indexOf(': ');at!==-1;at=message.indexOf(': ',at+1)){
+    if(safe(message.slice(at+2)))return `${head}（路径不回显）${message.slice(at+2)}`;
+    if(/^configuration file exceeds \d+ bytes$/.test(message.slice(0,at)))return `${head}（路径不回显）${message.slice(0,at)}`;
+  }
   const unknown=new RegExp(`^(${FIELD}) has unknown field\\(s\\): `).exec(message);
   if(unknown)return `${head}${unknown[1]} has unknown field(s)（字段名不回显）`;
   if(/: (?:credential fields|secret-like values) are forbidden$/.test(message))return '有凭证字段名或疑似密钥的值（位置不回显）';
