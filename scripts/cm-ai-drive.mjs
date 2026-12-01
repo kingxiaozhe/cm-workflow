@@ -1064,6 +1064,14 @@ export function buildCmAiDriveRequest(operation,plan,definition,identity=definit
         ...(plan.fixOperation==='recover_final_review'?{invocationId:plan.invocationId,reviewPackageDigest:plan.reviewPackageDigest,
           previousInvocationStopped:plan.previousInvocationStopped}:{})}: {})}: {})};
 }
+// What the next-step verdict may rely on. status runs never load bootstrap rules,
+// so a rules task is recognised from its launch flags and policy as well.
+export function cmAiDriveNextStepFacts(loaded,plan,permissions){
+  return {mode:plan.mode,
+    bootstrap:Boolean(loaded.bootstrapRules)||permissions.includes('--bootstrap-config')||loaded.control?.policy?.bootstrap==='write',
+    v2Conversation:loaded.control?.policy?.development==='conversation'
+      &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config')};
+}
 export function buildCmAiDriveHostArgs(plan,permissions,config,controlConfig=null){
   return ['serve','--config',config,'--mode',plan.mode,'--host-context',plan.hostContext,
     ...(Object.hasOwn(plan,'controlConfig')?['--control-config',controlConfig??plan.controlConfig]:['--allow-development']),
@@ -1095,9 +1103,7 @@ async function main(){
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
-    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'single',exitCode,operation:sent,mode:plan.mode,
-      bootstrap:Boolean(loaded.bootstrapRules),v2Conversation:loaded.control?.policy?.development==='conversation'
-        &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config')}),
+    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)}),
     ...(loaded.bootstrapRules?{beforeRequest:()=>loaded.bootstrapRules.prepare(plan.mode)}:{})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))

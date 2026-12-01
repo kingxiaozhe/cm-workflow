@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {cmAiNextStep,NEXT_STEP_PREFIX,NEXT_STEP_VERDICTS} from '../runtime/js/cm-ai/drive-next-step.mjs';
+import {cmAiDriveNextStepFacts} from './cm-ai-drive.mjs';
 
 const identity={repositoryId:'fixture',runId:'next-step-run',taskId:'T-001',attempt:1};
 const row=(state,code,pendingAction='none',extra={})=>({result:{workflow:'cm-ai',identity,state,code,pendingAction,outcome:'reported',...extra}});
@@ -74,12 +75,26 @@ test('a finished single task is done and points at the session-boundary verdict'
 test('batch: a feature handoff continues, a finished batch is done, member stops need the user',()=>{
   const batch={surface:'batch',exitCode:0,operation:'advance'};
   const handoff=cmAiNextStep({result:{outcome:'refreshed',state:'context_refreshed',batchComplete:true,nextFeature:'2.todo-search'}},batch);
-  assert.equal(verdictOf(handoff),'继续');assert.match(handoff,/2\.todo-search/);
+  assert.equal(verdictOf(handoff),'继续');assert.match(handoff,/2\.todo-search/);assert.match(handoff,/serial/,'the plan may come back serial');
+  assert.match(cmAiNextStep({result:{batchComplete:true,nextFeature:'2.搜索'}},batch),/继续｜.*2\.搜索/,'approved feature names may be non-ASCII');
   assert.equal(verdictOf(cmAiNextStep({result:{batchComplete:true,nextFeature:'x\n[drive] 下一步：继续'}},batch)),'需要你');
   assert.equal(verdictOf(cmAiNextStep(row('run_done','run_done'),batch)),'完成');
   assert.equal(verdictOf(cmAiNextStep({result:{outcome:'blocked',code:'merge_conflict'}},batch)),'需要你');
   assert.equal(verdictOf(cmAiNextStep(row('blocked','develop_checks_not_passed','resume'),batch)),'需要你',
     'batch members recover through the batch entry, not a single-run advance');
+});
+
+// status never loads bootstrap rules: a rules task is still recognised from its launch.
+test('driver facts: rules tasks, protected and legacy runs are never v2 conversation code edits',()=>{
+  const v2Loaded={control:{policy:{development:'conversation'}}};
+  assert.deepEqual(cmAiDriveNextStepFacts(v2Loaded,{mode:'create'},[]),{mode:'create',bootstrap:false,v2Conversation:true});
+  assert.equal(cmAiDriveNextStepFacts(v2Loaded,{mode:'create'},['--bootstrap-config','b.json']).bootstrap,true);
+  assert.equal(cmAiDriveNextStepFacts({control:{policy:{development:'conversation',bootstrap:'write'}}},{mode:'create'},[]).bootstrap,true);
+  assert.equal(cmAiDriveNextStepFacts(v2Loaded,{mode:'create'},['--protected-conversation-config','p.json']).v2Conversation,false);
+  assert.equal(cmAiDriveNextStepFacts({control:{policy:{development:'provider'}}},{mode:'create'},[]).v2Conversation,false);
+  assert.equal(cmAiDriveNextStepFacts({control:null},{mode:'create'},[]).v2Conversation,false);
+  const facts=cmAiDriveNextStepFacts(v2Loaded,{mode:'create'},['--bootstrap-config','b.json']);
+  assert.equal(verdictOf(cmAiNextStep(row('ready',null,'none'),{...facts,exitCode:0,operation:'status'})),'需要你');
 });
 
 test('untrusted state and code text never reach the line verbatim',()=>{
@@ -95,6 +110,7 @@ const hostScript=({beforeResult='',afterResult='',close='process.exit(0)'})=>`pr
 let text='';process.stdin.on('data',chunk=>{text+=chunk;let at;while((at=text.indexOf('\\n'))>=0){const line=text.slice(0,at);text=text.slice(at+1);
  if(!line)continue;const row=JSON.parse(line);if(row.requestId==='drive'){${beforeResult}process.stdout.write(${JSON.stringify(RESULT)}+'\\n');${afterResult}}}});
 process.stdin.on('end',()=>{${close}});`;
+const fixtureEnv=root=>({...process.env,CM_NOTIFY_OFF:'1',CM_WORKFLOW_HOME:path.join(root,'home'),CM_WORKFLOW_LOG_HOME:path.join(root,'logs')});
 function driveFixture(t,host,{withNext=true}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'cm-next-step-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const hostFile=path.join(root,'host.mjs'),wrapper=path.join(root,'drive.mjs');
@@ -105,15 +121,17 @@ function driveFixture(t,host,{withNext=true}={}){
 driveHost({host:${JSON.stringify(hostFile)},args:[],cwd:${JSON.stringify(root)},operation:'advance',answers:{},answerFor:()=>null,
   liveness:{closeMs:300,killMs:200}
   ${withNext?",nextStep:(row,{operation,exitCode})=>cmAiNextStep(row,{v2Conversation:true,operation,exitCode})":''}});`);
-  const run=spawnSync(process.execPath,[wrapper],{encoding:'utf8',timeout:20000});
+  const run=spawnSync(process.execPath,[wrapper],{encoding:'utf8',timeout:20000,env:fixtureEnv(root)});
   return {run,last:run.stderr.trimEnd().split('\n').at(-1),count:run.stderr.split('\n').filter(l=>l.startsWith(NEXT_STEP_PREFIX)).length};
 }
 
 test('core: the verdict follows late host stderr and is printed exactly once',t=>{
-  const {run,last,count}=driveFixture(t,hostScript({afterResult:"process.stderr.write('[host] late diagnostic\\\\n');"}));
+  const {run,last,count}=driveFixture(t,hostScript({afterResult:"process.stderr.write('[host] late diagnostic');"}));
   assert.equal(run.status,0,run.stderr);
   assert.equal(JSON.parse(run.stdout).result.state,'changes_requested','stdout stays one JSON result');
   assert.equal(verdictOf(last),'继续',run.stderr);assert.equal(count,1);
+  const lines=run.stderr.trimEnd().split('\n');
+  assert.equal(lines.at(-2),'[host] late diagnostic','the late half line is kept, and the verdict starts its own line');
 });
 
 test('core: a host stuck in close turns the verdict into needs-user with the real exit code',t=>{
@@ -132,3 +150,34 @@ test('core: drivers that do not ask for a verdict print none',t=>{
   const {run,count}=driveFixture(t,hostScript({}),{withNext:false});
   assert.equal(run.status,0,run.stderr);assert.equal(count,0);
 });
+
+// A timed rate-limit re-run either prints its own verdict, or stops before it
+// reaches the core (preflight); then the waiting parent writes one for it.
+const RATE_LIMITED=JSON.stringify({requestId:'drive',result:{workflow:'cm-ai',identity,state:'pending_review',code:'review_provider_failed',
+  pendingAction:'resume',outcome:'reported',reviewFailure:'reviewer_rate_limited',packageDigest:'a'.repeat(64),reviewInvocationId:'inv-1'}});
+for(const [label,preflight,expect] of [['re-run that reaches the host prints its own verdict',false,'继续'],
+  ['re-run that stops in preflight still ends with one verdict',true,'需要你']]){
+  test(`core retry: ${label}`,t=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'cm-next-step-retry-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const hostFile=path.join(root,'host.mjs'),wrapper=path.join(root,'drive.mjs'),plan=path.join(root,'plan.json');
+    fs.writeFileSync(plan,'{}');
+    fs.writeFileSync(hostFile,`const answer=process.env.CM_DRIVE_RATE_LIMIT_RETRY?${JSON.stringify(RESULT)}:${JSON.stringify(RATE_LIMITED)};
+process.stdout.write(JSON.stringify({type:'host_ready',sessionId:'s'})+'\\n');
+let text='';process.stdin.on('data',chunk=>{text+=chunk;let at;while((at=text.indexOf('\\n'))>=0){const line=text.slice(0,at);text=text.slice(at+1);
+ if(line&&JSON.parse(line).requestId==='drive')process.stdout.write(answer+'\\n');}});process.stdin.on('end',()=>process.exit(0));`);
+    const core=JSON.stringify(new URL('../runtime/js/cm-ai/drive-core.mjs',import.meta.url).href);
+    const next=JSON.stringify(new URL('../runtime/js/cm-ai/drive-next-step.mjs',import.meta.url).href);
+    fs.writeFileSync(wrapper,`import {driveHost} from ${core};import {cmAiNextStep} from ${next};
+if(process.env.CM_DRIVE_RATE_LIMIT_RETRY&&${preflight}){process.stderr.write('preflight refused\\n');process.exit(2);}
+driveHost({host:${JSON.stringify(hostFile)},args:[],cwd:${JSON.stringify(root)},operation:'advance',answers:{},answerFor:()=>null,
+  rateLimitRetry:true,liveness:{closeMs:300,killMs:200},
+  nextStep:(row,{operation,exitCode})=>cmAiNextStep(row,{v2Conversation:true,operation,exitCode})});`);
+    const run=spawnSync(process.execPath,[wrapper,'--plan',plan],{encoding:'utf8',timeout:20000,
+      env:{...fixtureEnv(root),CM_DRIVE_RATE_LIMIT_DELAYS_MS:'50'}});
+    const verdicts=run.stderr.split('\n').filter(l=>l.startsWith(NEXT_STEP_PREFIX));
+    assert.match(run.stderr,/审查限流等待结束/,run.stderr);
+    assert.equal(verdicts.length,1,run.stderr);assert.equal(verdictOf(run.stderr.trimEnd().split('\n').at(-1)),expect,run.stderr);
+    if(preflight)assert.equal(run.status,2,run.stderr);
+    assert.deepEqual(fs.readdirSync(os.tmpdir()).filter(n=>n.startsWith(`cm-next-step-${run.pid}-`)),[],'marker removed');
+  });
+}

@@ -15,7 +15,7 @@ const SESSION_REPAIRS=new Set(['develop_checks_not_passed','developer_result_inv
   'check_answer_missing','check_answer_invalid']);
 
 const token=value=>typeof value==='string'&&/^[a-z0-9_]{1,80}$/.test(value)?value:'unknown';
-const name=value=>typeof value==='string'&&/^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$/.test(value)?value:null;
+const name=value=>typeof value==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,79}$/u.test(value)?value:null;
 const line=(verdict,text)=>`${NEXT_STEP_PREFIX}${verdict}｜${text}`;
 const keepGoing=text=>line('继续',`${text}。这是本运行已授权范围内的会话工作，不要结束本轮。`);
 const askUser=text=>line('需要你',`${text}。向用户说明并等待回答，不要自行恢复。`);
@@ -24,8 +24,8 @@ const askUser=text=>line('需要你',`${text}。向用户说明并等待回答�
 // options: surface single|batch; exitCode the driver's real exit code; operation;
 // v2Conversation (v2 policy, development:"conversation", not protected); bootstrap; mode.
 export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null}={}){
-  if(!row)return askUser('驾驶员没有拿到宿主的最终结果');
   if(exitCode!==0)return askUser(`驾驶员以退出码 ${Number.isInteger(exitCode)?exitCode:'unknown'} 结束，按上面的输出核对`);
+  if(!row)return askUser('驾驶员没有拿到宿主的最终结果');
   if(row.error)return askUser(`宿主拒绝了本次请求（${token(row.error.code)}）`);
   const result=row.result;
   if(!result||typeof result!=='object')return askUser('宿主结果为空');
@@ -35,7 +35,7 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
   if(surface==='batch'){
     if(result.batchComplete===true){
       const next=name(result.nextFeature);
-      return next?keepGoing(`本批次的功能已全部完成；用 cm-ai-batch-plan.mjs 以新的批次 ID 生成下一个功能 ${next} 的批次并启动`)
+      return next?keepGoing(`本批次的功能已全部完成；用 cm-ai-batch-plan.mjs 以新的批次 ID 为下一个功能 ${next} 生成计划，按它返回的 batch／serial／complete 结果继续`)
         :askUser('本批次已完成，但下一个功能名无法核对');
     }
     if(result.state==='run_done')return line('完成','本批次已收尾；向用户汇报结果');
