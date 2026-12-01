@@ -38,10 +38,13 @@ function planFailureReason(error){
   // Control and bidi characters never reach the terminal; a quoting prefix anywhere in the
   // message (a runtimes.yml error arrives as "runtimes.yml: invalid inline mapping item: …")
   // cuts everything after it.
-  let message=error.message.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g,' ').trim();
-  if(!/invalid JSON near byte \d+$/.test(message))for(const prefix of QUOTING_PREFIXES){
-    const at=message.indexOf(prefix);
-    if(at!==-1){message=`${message.slice(0,at+prefix.length)}（原文不回显）`;break;}
+  let message=error.message.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g,' ').trim();
+  // The earliest prefix decides; only a message that ends in exactly "invalid JSON near byte N"
+  // there keeps its byte position (Codex round 3: that text written inside a value skipped the cut).
+  const at=Math.min(...QUOTING_PREFIXES.map(prefix=>message.indexOf(prefix)).filter(index=>index!==-1));
+  if(Number.isFinite(at)&&!/^invalid JSON near byte \d+$/.test(message.slice(at))){
+    const prefix=QUOTING_PREFIXES.find(prefix=>message.startsWith(prefix,at));
+    message=`${message.slice(0,at+prefix.length)}（原文不回显）`;
   }
   return {reason:`项目工作流配置无效：${message.slice(0,500)}。检查代码根的 .cm-workflow.yml（或 .yaml/.json）与用户级 ~/.cm-workflow/runtimes.yml，改正后重新运行 cm-ai-batch-plan`};
 }

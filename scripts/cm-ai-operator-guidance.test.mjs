@@ -272,6 +272,8 @@ test('qa_triggered without an executor explains why QA did not run and names the
     assert.match(batch.guidance.nextStep,/取消本批次.*tasks\.md 改回 - \[ \]/);
     // Decided before the batch is cancelled: the supersede code-drift gate sees the task's code.
     assert.match(batch.guidance.nextStep,/取消批次前.*supersede_code_drift.*--accept-superseded-code-drift.*取消本批次/);
+    // Codex 第三轮：保留的改动不会重新受审，比较的是整个代码树。
+    assert.match(batch.guidance.nextStep,/整个代码树/);assert.match(batch.guidance.nextStep,/当成已有代码，不进新运行的审查改动/);assert.doesNotMatch(batch.guidance.nextStep,/由新运行重新审查/);
     assert.match(batch.guidance.nextStep,protocol==='v2'?/inspect-history.*supersedeTarget/:/--supersede-reviewed-evidence 和单行 --supersede-reason/);
     assert.doesNotMatch(batch.guidance.nextStep,/--expected-control/);
     if(protocol==='v2')assert.doesNotMatch(batch.guidance.nextStep,/--allow-qa/);

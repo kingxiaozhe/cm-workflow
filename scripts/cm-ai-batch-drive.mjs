@@ -126,12 +126,12 @@ export function checkItemProblem(item,ids,executionPolicy){
   const known=['id','command','timeoutMs',...(executionPolicy?['sameExecutionAs']:[])];
   const unknown=Object.keys(item).filter(field=>!known.includes(field));
   // Field names and ids are echoed bounded and without control or bidi characters.
-  const plain=value=>value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'?').slice(0,64);
+  const plain=value=>value.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,'?').slice(0,64);
   if(unknown.length)return `不认识的字段 ${unknown.slice(0,8).map(field=>JSON.stringify(plain(field))).join(', ')}（只允许 ${known.join(', ')}）`;
   if(!nonempty(item.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(item.id))
     // Echo only a string id (bounded); another type is named, never serialized.
     return `id ${typeof item.id==='string'?JSON.stringify(plain(item.id)):`不是字符串（${item.id===null?'null':Array.isArray(item.id)?'array':typeof item.id}）`} 无效：须是以字母或数字开头、只含字母、数字、点、下划线、连字符的字符串，最长 128 个字符`;
-  if(ids.has(item.id))return `id ${JSON.stringify(item.id)} 重复，同一任务的检查 id 不能相同`;
+  if(ids.has(item.id))return `id ${JSON.stringify(plain(item.id))} 重复，同一任务的检查 id 不能相同`;
   if(!Array.isArray(item.command)||!item.command.length)
     return `command 必须是非空的参数数组（每个参数一项，不经 shell），现在是 ${Array.isArray(item.command)?'空数组':typeof item.command}`;
   const bad=item.command.findIndex(arg=>typeof arg!=='string'||!arg.trim()||arg.includes('\0'));

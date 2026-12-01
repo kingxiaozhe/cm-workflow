@@ -227,9 +227,11 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     const kept=['任务完成记录与审查证据保留，不重新开发或审查','不把任务完成当作 QA 通过'];
     // Batch members have no QA attach; the only redo is a superseding single-task run, whose
     // gate refuses a task still checked in tasks.md (reviewed-evidence-supersede.mjs).
-    // The task's code is still on disk, so the redo also meets the supersede code-drift gate.
-    const redo='本功能要补做 QA 只能重开该任务（会重新开发与审查）。取消批次前先和用户定好怎么处理该任务已写进代码的改动：'
-      +'重开会拿它们和旧任务开工时的基线比较，不处理就返回 supersede_code_drift；要么先还原这些改动，要么重开时加 --accept-superseded-code-drift 保留它们（记入 evidence-superseded，由新运行重新审查）。'
+    // The task's code is still on disk, so the redo also meets the supersede code-drift gate,
+    // which compares the whole code tree; kept files become existing code, not reviewed changes.
+    const redo='本功能要补做 QA 只能重开该任务（会重新开发与审查）。取消批次前先和用户定好怎么处理代码里的改动：'
+      +'重开会把整个代码树和旧任务开工时的基线逐文件比较（不只是该任务改过的文件），有差异就返回 supersede_code_drift 并在 reason 列出路径；'
+      +'要么按列出的路径还原，要么重开时加 --accept-superseded-code-drift 保留它们——保留的文件会被当成已有代码，不进新运行的审查改动，新运行须交付新的改动才能生成审查包。'
       +'定好后取消本批次，把该任务在 tasks.md 改回 - [ ]（重开门禁要求任务未勾选），';
     if(batch)return explain(summary,'批次入口不能补开 QA，也不能用单任务入口打开批次成员补开。'
       +`以后需要 QA 的功能，规划批次时用 cm-ai-batch-plan --workflow-config 生成带 qa 的配置${v2?'，并用 qa:"run" 的策略':'，启动时带 --allow-qa'}。`

@@ -498,4 +498,18 @@ test('a project config error keeps its message as the reason',t=>{
   finally{process.stderr.write=original;if(saved===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=saved;}
   assert.equal(code,1);const user=JSON.parse(writes.join('')).error;
   assert.match(user.reason,/invalid inline mapping item（原文不回显）/,user.reason);assert.doesNotMatch(user.reason,/fixture-private-value/);
+  // Codex 第三轮：原文里写上 "invalid JSON near byte 7" 曾让整条消息跳过截断。
+  fs.writeFileSync(path.join(home,'runtimes.yml'),'version: 1\nruntimes: {fixture-private-value invalid JSON near byte 7}\n');
+  writes.length=0;process.env.CM_WORKFLOW_HOME=home;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;if(saved===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=saved;}
+  assert.equal(code,1);const tail=JSON.parse(writes.join('')).error;
+  assert.match(tail.reason,/（原文不回显）/,tail.reason);assert.doesNotMatch(tail.reason,/fixture-private-value/);
+  // A genuine byte-position JSON error keeps its position.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.json'),'{"version":1} x');
+  fs.rmSync(path.join(f.codeProject,'.cm-workflow.yml'));
+  writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;}
+  assert.equal(code,1);assert.match(JSON.parse(writes.join('')).error.reason,/invalid JSON near byte \d+。/);
 });

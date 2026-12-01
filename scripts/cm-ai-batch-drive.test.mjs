@@ -690,10 +690,13 @@ test('a malformed PLAN.checks entry names the item and what is wrong',t=>{
     // An id of the wrong type is named, never serialized (it might hold a value that should not be echoed).
     [[{id:{token:'fixture-private-value'},command:[process.execPath,'-v']}],/\[0\].*id 不是字符串（object）/],
     [[{id:'syntax',command:[process.execPath,'-v'],'bad\u001b[2Jfield':1}],/\[0\].*不认识的字段 "bad\?\[2Jfield"/],
+    // Codex 第三轮：U+061C/U+200E/U+200F 也会改显示顺序；重复 id 同样截到 64 字符。
+    [[{id:'syntax',command:[process.execPath,'-v'],'a\u061cb\u200ec\u200fd':1}],/\[0\].*不认识的字段 "a\?b\?c\?d"/],
+    [[{id:'x'.repeat(100)+'TAIL',command:[process.execPath,'-v']},{id:'x'.repeat(100)+'TAIL',command:[process.execPath,'-v']}],/\[1\].*id "x{64}" 重复/],
   ];
   for(const [checks,pattern] of cases){
     const run=f.drive(f.plan({checks:{[key]:checks}}),'advance');
-    assert.equal(run.status,2,run.stderr);assert.match(run.stderr,pattern);assert.doesNotMatch(run.stderr,/fixture-private-value/);noStore(f);
+    assert.equal(run.status,2,run.stderr);assert.match(run.stderr,pattern);assert.doesNotMatch(run.stderr,/fixture-private-value|TAIL|[\u061c\u200e\u200f]/);noStore(f);
   }
 });
 
