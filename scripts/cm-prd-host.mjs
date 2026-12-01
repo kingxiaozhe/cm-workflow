@@ -29,16 +29,24 @@ import {publishPrdReview,inspectPrdReviewResponse} from '../runtime/js/cm-prd/re
 import {abandonPrdReviewAttempt} from './cm-prd-review-gate.mjs';
 
 // dogfood 2026-12-01（问题 5、19）：请求字段对不上时，错误输出写明多余和缺少的字段名，不只报 invalid_input。
-// 只列字段名（截断、去掉控制字符），不回显字段值；返回结果仍是统一的 host_request_failed。
-const fieldList=keys=>keys.slice(0,8).map(key=>key.replace(/[^\x20-\x7e]/g,'?').slice(0,64)).join(', ')+(keys.length>8?' …':'');
+// 只报本宿主请求里已知的字段名；其他键可能是误放的敏感文本，只报个数（审查 r1）。不回显字段值，返回结果不变。
+const KNOWN_REQUEST_FIELDS=new Set(['requestId','operation','text','stage','feature','packageDigest','round','designSha256',
+  'reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decisions','artifacts',
+  'summaryDigest','draftDigest','risks','reason','proposalDigest','approved','allowUserCaseChanges','mode','binding',
+  'successorSpecs','successorSessionId','resolution']);
+const fieldList=keys=>{const known=keys.filter(key=>KNOWN_REQUEST_FIELDS.has(key)),unknown=keys.length-known.length;
+  return [...known,...(unknown?[`另有 ${unknown} 个非本宿主字段`]:[])].join(', ');};
 function requestShape(request,names){
   try{shape(request,names);}
   catch(error){
-    if(request!==null&&typeof request==='object'&&!Array.isArray(request)){
-      const keys=Object.keys(request),extra=keys.filter(key=>!names.includes(key)),missing=names.filter(key=>!Object.hasOwn(request,key));
-      const parts=[...(extra.length?[`多余字段：${fieldList(extra)}`]:[]),...(missing.length?[`缺少字段：${fieldList(missing)}`]:[])];
-      if(parts.length)tagDiagnosticReason(error,`${request.operation} 请求${parts.join('；')}`);
-    }
+    try{
+      if(request!==null&&typeof request==='object'&&!Array.isArray(request)){
+        const keys=Object.keys(request),extra=keys.filter(key=>!names.includes(key)),missing=names.filter(key=>!Object.hasOwn(request,key));
+        const parts=[...(extra.length?[`多余字段：${fieldList(extra)}`]:[]),...(missing.length?[`缺少字段：${fieldList(missing)}`]:[])];
+        const operation=typeof request.operation==='string'&&/^[a-z_]{1,40}$/.test(request.operation)?request.operation:'该';
+        if(parts.length)tagDiagnosticReason(error,`${operation} 请求${parts.join('；')}`);
+      }
+    }catch{/* the diagnostic never replaces the original refusal */}
     throw error;
   }
 }

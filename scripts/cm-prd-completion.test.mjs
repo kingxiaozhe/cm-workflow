@@ -433,10 +433,16 @@ test('version history ignores fenced example rows and duplicated old rows',async
 // dogfood 2026-12-01（问题 5、19）：请求多带或少带字段时，错误输出要说清是哪个字段，不能只有 invalid_input。
 test('a request with an extra or missing field names the field in the diagnostic', {timeout:25000},async t=>{
   const dir=fixture(t);const c=await client(t,dir,changeResponse);
-  const extra=await c.request('cancel',{reason:'leftover'});
+  // stderr is a separate pipe: wait for the diagnostic line instead of racing the stdout reply.
+  const seen=async pattern=>{for(let i=0;i<100&&!pattern.test(c.stderr());i++)await new Promise(r=>setTimeout(r,20));return c.stderr();};
+  const extra=await c.request('cancel',{reason:'leftover-value'});
   assert.equal(extra.error?.code,'host_request_failed');
-  assert.match(c.stderr(),/"code":"invalid_input"/);assert.match(c.stderr(),/多余字段：reason/);
+  assert.match(await seen(/多余字段：reason/),/"code":"invalid_input"/);
   const missing=await c.request('decision',{approved:true,allowUserCaseChanges:false});
-  assert.equal(missing.error?.code,'host_request_failed');assert.match(c.stderr(),/缺少字段：proposalDigest/);
+  assert.equal(missing.error?.code,'host_request_failed');assert.match(await seen(/缺少字段：proposalDigest/),/缺少字段：proposalDigest/);
+  // Review r1: an unknown key may be misplaced secret text, so only its count is reported; values never appear.
+  await c.request('cancel',{'sk-secret-token-AAAA':'v'});
+  const text=await seen(/另有 1 个非本宿主字段/);
+  assert.match(text,/另有 1 个非本宿主字段/);assert.doesNotMatch(text,/sk-secret|leftover-value/);
   await c.close();
 });
