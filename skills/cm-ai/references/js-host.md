@@ -316,8 +316,8 @@ Review 头或完成记录；provider 标签由原 adapter/V3 绑定，失败不�
 （如 `codex-codes` 在 Codex 会话里）也不会自动改选，声明只是偏好。要让声明的审查端执行，必须显式传
 `--review-runtime {claude|codex}`（须与声明一致，恢复时要重复传，否则指纹不符）。单任务 `cm-ai-host.mjs` 与批次
 `cm-ai-batch-host.mjs` 都接受；批次把它给所有由当前会话开发的成员，并写进批次计划摘要（批次驾驶员写在 `PLAN.permissions`）。
-批次开跑后漏传报 `batch_plan_mismatch`；改成与声明不符的值先报 `runtime_selection_mismatch`。批次只接受与写代码方不同的
-审查端，同一工具审查就省略它；批次配置文件不能自己写 `reviewRuntime`。两者都不能与 `--protected-config`、`--external-models` 同用。
+批次开跑后漏传报 `batch_plan_mismatch`；改值时，与写代码方相同报 `invalid_arguments`，其余与声明不符报
+`runtime_selection_mismatch`。批次只接受与写代码方不同的审查端，同一工具审查就省略它；批次配置文件不能自己写 `reviewRuntime`。两者都不能与 `--protected-config`、`--external-models` 同用。
 只有 `--protected-config` 按 roles 自行选开发/审查端；`--external-models` 单独使用时仍按 `--runtime` 绑定的当前端，不会改选。
 已知限制（维护者 2026-11-27 定）：默认入口不强制遵守声明，也不在不一致时停住；曾试过强制拒绝，会破坏
 既有恢复指纹合同（旧运行不得变）。不传 `--review-runtime` 的批次在 `claude-only` 项目的 Codex 会话里仍会由 Codex 审，需改在 Claude 会话开跑。

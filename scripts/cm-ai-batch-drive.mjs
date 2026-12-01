@@ -277,7 +277,7 @@ function preflight(){
     stop(2,'--runtime 只能是 codex 或 claude');
   if(permissions.includes('--review-runtime')&&!['codex','claude'].includes(argument('--review-runtime')))
     stop(2,'--review-runtime 只能是 codex 或 claude');
-  if(permissions.includes('--review-runtime')&&argument('--review-runtime')===(argument('--runtime')??'codex'))
+  if(permissions.includes('--review-runtime')&&argument('--review-runtime')===(permissions.includes('--runtime')?argument('--runtime'):'codex'))
     stop(2,'--review-runtime 只用于让另一工具审查，不能与写代码方（--runtime，缺省 codex）相同');
   if(permissions.includes('--browser-qa')&&!['available','unavailable'].includes(argument('--browser-qa')))
     stop(2,'--browser-qa 只能是 available 或 unavailable');
