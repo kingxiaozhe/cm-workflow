@@ -106,7 +106,8 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   const child=spawn(process.execPath,[host,...args],{cwd,stdio:['pipe','pipe','pipe'],detached:ownGroup,
     env:{...process.env,CM_HOST_HEARTBEAT:'1'}});
   const control=new AbortController();
-  child.stderr.on('data',chunk=>process.stderr.write(chunk));
+  let hostStderrOpenLine=false; // the verdict line written at exit must not join a half host line
+  child.stderr.on('data',chunk=>{if(chunk.length)hostStderrOpenLine=chunk[chunk.length-1]!==0x0a;process.stderr.write(chunk);});
   let done=false,refused=false,rejected=null,unanswered=false,finalRow=null,finalAt=null,noticed=false,failureCode=null,retry=null;
   const retriesDone=rateLimitRetriesDone();
   let sessionId=null,ready=false,heartbeat=false,lastBeat=0,waitingFor='drive',stopping=false,closed=false;
@@ -142,7 +143,20 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     }).catch(()=>{});
   };
   // The interim rate-limited result is printed only if the re-run cannot start.
+  // nextStep (cm-ai drivers only): one verdict line written when this process
+  // exits, after the host closed and the real exit code is known, so it is the
+  // last stderr line. A timed retry that handed over to a re-run prints nothing
+  // here; the re-run prints its own.
+  let printedRow=null,delegatedRetry=false;
+  if(typeof nextStep==='function')process.once('exit',code=>{
+    if(delegatedRetry&&printedRow===null)return;
+    let verdict=null;
+    try{verdict=nextStep(printedRow,{operation,exitCode:deliberateStop?2:code});}catch{verdict='[drive] 下一步：需要你｜下一步判定失败，按上面的结果和恢复指引核对。向用户说明并等待回答，不要自行恢复。';}
+    // Host stderr may end mid-line; the verdict must start its own line.
+    if(typeof verdict==='string'&&verdict)try{fs.writeSync(2,(hostStderrOpenLine?'\n':'')+verdict+'\n');}catch{}
+  });
   const printFinal=row=>{
+    printedRow=row;
     process.stdout.write(JSON.stringify(row,null,2)+'\n');
     // The driver prints the session-boundary verdict itself so the model only relays it;
     if(typeof sessionBoundary==='function'&&!row.error){let block=null;try{block=sessionBoundary(row.result,operation);}catch{stderr('会话边界结论生成失败；请按技能输出模板手写三行结论（业务结果不受影响）');}
@@ -155,9 +169,6 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     catch{stderr('完成摘要显示失败；业务结果不受影响');}
     if(row.result?.stage)stderr(`stage = ${row.result.stage}`);
     if(row.error)stderr(`宿主拒绝：${row.error.code}（真实原因和位置在上面 [host] 那行 diagnostic 里）`);
-    // Last line on purpose: the session (or its output monitor) acts on this one verdict.
-    if(typeof nextStep==='function'){let verdict=null;try{verdict=nextStep(row,operation);}catch{stderr('下一步判定失败；按上面的结果和恢复指引手工判断（业务结果不受影响）');}
-      if(typeof verdict==='string'&&verdict)process.stderr.write(verdict+'\n');}
   };
   // A host failure after the result was chosen for a retry: show it as usual.
   const releaseRetry=()=>{printFinal(finalRow);retry=null;};
@@ -198,6 +209,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
           return fields?mod.notify({...fields,rateLimitWaiting:true}):null;}).catch(()=>{});
       };
       if(!child){failed();return;}
+      child.once('spawn',()=>{delegatedRetry=true;});
       child.once('error',failed);
       child.once('exit',(code,signal)=>{process.exitCode=code??(signal?1:0);});
     },pending.delayMs);

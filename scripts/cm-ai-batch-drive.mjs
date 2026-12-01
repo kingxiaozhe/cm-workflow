@@ -484,6 +484,6 @@ function main(){
   driveHost({host:HOST,args:buildCmAiBatchDriveHostArgs(plan,permissions,config,loaded.control?.file,loaded.holds),
     cwd:bundle.batch.codeProject,operation,request,
     answers:loaded.answers,answerFor,rateLimitRetry:rateLimitRetryEligible(operation,plan)?'batch':false,
-    nextStep:row=>cmAiNextStep(row,{surface:'batch'})});
+    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'batch',exitCode,operation:sent})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))main();

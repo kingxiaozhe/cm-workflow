@@ -1095,7 +1095,9 @@ async function main(){
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
-    nextStep:row=>cmAiNextStep(row,{surface:'single',protocol:Object.hasOwn(plan,'controlConfig')?'v2':'legacy'}),
+    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'single',exitCode,operation:sent,mode:plan.mode,
+      bootstrap:Boolean(loaded.bootstrapRules),v2Conversation:loaded.control?.policy?.development==='conversation'
+        &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config')}),
     ...(loaded.bootstrapRules?{beforeRequest:()=>loaded.bootstrapRules.prepare(plan.mode)}:{})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))
