@@ -28,27 +28,40 @@ function parse(argv){
   return ['specsDir','codeProject','repositoryId','batchId'].every(key=>typeof input[key]==='string')?input:null;
 }
 // A config error says what is wrong instead of a bare code (2026-12-01 probe). Parser messages
-// interpolate key names, field paths, file paths and file text, so the message is let through
-// by allow-list (Codex rounds 1-4): line/file prefixes, known schema field names, fixed tails;
-// the text after the first ": " is dropped unless it is a known-safe tail.
+// interpolate key names, field paths, file paths and file text, so a message is shown only when
+// it matches, whole, one of the parser's fixed templates below (Codex rounds 1-5: every
+// cut-and-replace scheme leaked). Field paths in "must be …" templates come from validateRaw,
+// which rejects unknown keys first; credential checks run earlier on raw keys, so their
+// location is never shown. Anything else is named by category only.
 const CONTROL=/[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g;
-const SCHEMA_FIELDS=new Set(['version','roles','coder','reviewer','browser_qa','external_expert','adapter','source','enabled',
-  'policies','tests','generate_cases','parallel','worktree_all','max','runtimes','available','preset']);
-const SAFE_TAILS=new Set(['credential fields are forbidden','secret-like values are forbidden',"value'"]);
+const FIXED=new Set(['unclosed quote or inline collection','empty scalar is not allowed','unterminated quoted scalar',
+  'mapping key cannot be empty','mapping keys must be strings','tabs are not allowed for indentation','configuration is empty',
+  'root indentation must be zero','configuration nesting is too deep','expected an indented mapping or list','unexpected indentation',
+  'mixed mapping and list','empty list item',"expected 'key: value'",'unexpected content','invalid JSON: unterminated string',
+  'invalid JSON: object key must be a string',"invalid JSON: expected ':'","invalid JSON: expected ',' or '}'","invalid JSON: expected ',' or ']'",
+  'configuration must be a regular file','file exceeds configuration size limit','secret-like value is forbidden',
+  'configuration contains a secret-like value','user.runtimes.available conflicts with user.preset','configuration text must be a string',
+  'roles.external_expert must use adapter external-browser and source browser','policies.tests includes browser but roles.browser_qa.adapter is not browser',
+  'invalid_runtime','runtime_not_declared','cross_runtime_review_required']);
+const FIELD='(?:config|user|project|roles|policies|parallel|runtimes)(?:\\.[a-z_]{1,32}){0,4}';
+const TEMPLATES=[/^invalid JSON near byte \d+$/,/^configuration(?: text)? exceeds \d+ bytes$/,
+  new RegExp(`^${FIELD} (?:must be a mapping|must be a non-empty string|contains unsupported characters|must be boolean|must equal integer 1|must be an integer from 1 to 4|must be a non-empty list(?: of logic/commands/browser)?|contains an unsupported test kind|must be one of: [a-z0-9_-]+(?:, [a-z0-9_-]+)*)$`),
+  /^(?:config\.)?roles\.[a-z_]{1,32}\.(?:adapter cannot be external-browser; only external_expert may use (?:the external browser|it)|adapter browser is reserved for browser_qa|source browser is reserved for external_expert)$/,
+  /^roles\.[a-z_]{1,32}\.adapter [a-z-]{1,32} needs the [a-z]{1,16} runtime, but runtimes\.available declares [a-z]{1,16}$/,
+  /^roles\.coder and roles\.reviewer both resolve to [a-z]{1,16}; with runtimes\.available both, review must run on the other runtime$/];
+// Fixed heads whose tail is file text: the head names the kind of error.
+const HEADS=['invalid inline mapping item','invalid quoted scalar','unsupported YAML feature','invalid JSON'];
 export function redactConfigMessage(raw){
   let message=String(raw).replace(CONTROL,' ').trim(),head='';
-  for(let prefix;(prefix=/^(?:runtimes\.yml|user\.runtimes|line \d+): /.exec(message));){head+=prefix[0];message=message.slice(prefix[0].length);}
-  const at=message.indexOf(': ');
-  if(at!==-1){
-    const tail=message.slice(at+2);
-    if(!SAFE_TAILS.has(tail)&&!(/ must be one of$/.test(message.slice(0,at))&&/^[a-z0-9_-]+(?:, [a-z0-9_-]+)*$/.test(tail)))
-      message=`${message.slice(0,at)}（原文不回显）`;
-  }
-  message=message.replace(/"(?:[^"\\]|\\.)*"/g,'"…"')
-    .replace(/(^|\s)(?:[/~]|[A-Za-z]:\\)\S*?(?=（|$|\s)/g,'$1{路径}')
-    .replace(/\b(config|user|roles|policies|parallel)((?:\.[^\s.[（:]+|\[\d+\])+)/g,
-      (all,root,rest)=>root+rest.replace(/\.([^\s.[（:]+)/g,(segment,name)=>SCHEMA_FIELDS.has(name)?segment:'.…'));
-  return (head+message).slice(0,500);
+  for(let prefix;(prefix=/^(?:runtimes\.yml|user\.runtimes|line \d{1,7}): /.exec(message));){head+=prefix[0];message=message.slice(prefix[0].length);}
+  if(FIXED.has(message)||TEMPLATES.some(template=>template.test(message)))return head+message;
+  const unknown=new RegExp(`^(${FIELD}) has unknown field\\(s\\): `).exec(message);
+  if(unknown)return `${head}${unknown[1]} has unknown field(s)（字段名不回显）`;
+  if(/: (?:credential fields|secret-like values) are forbidden$/.test(message))return '有凭证字段名或疑似密钥的值（位置不回显）';
+  if(/^duplicate (?:JSON object )?key "/.test(message))return `${head}有重复的键（键名不回显）`;
+  if(/^missing value for "/.test(message))return `${head}缺少值（键名不回显）`;
+  const kind=HEADS.find(name=>message.startsWith(`${name}: `));
+  return head+(kind?`${kind}（原文不回显）`:'配置格式或字段不合法（原文含用户写的内容，不回显）');
 }
 function planFailureReason(error){
   if(typeof error?.reason==='string')return {reason:error.reason};

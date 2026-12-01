@@ -514,9 +514,9 @@ test('a project config error keeps its message as the reason',t=>{
   assert.equal(code,1);assert.match(JSON.parse(writes.join('')).error.reason,/invalid JSON near byte \d+。/);
   // Codex 第四轮：键名、字段路径和文件路径也会被拼进报错；只放行已知字段名与固定文案。
   for(const [text,shown] of [
-    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":true}',/config has unknown field\(s\)（原文不回显）/],
-    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":1,"g\\u0068p_FIXTUREONLY123456":2}',/duplicate JSON object key "…"/],
-    ['{"version":1,"roles":{"g\\u0068p_FIXTUREONLY123456":{"password":"x"}}}',/config\.roles\.…\.…: credential fields are forbidden/],
+    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":true}',/config has unknown field\(s\)（字段名不回显）/],
+    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":1,"g\\u0068p_FIXTUREONLY123456":2}',/有重复的键（键名不回显）/],
+    ['{"version":1,"roles":{"g\\u0068p_FIXTUREONLY123456":{"password":"x"}}}',/有凭证字段名或疑似密钥的值（位置不回显）/],
   ]){
     fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.json'),text);
     writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
@@ -533,10 +533,42 @@ test('a config error message keeps only known field names, fixed wording and lin
     ['runtimes.yml: user.preset must be one of: claude-only, codex-only','runtimes.yml: user.preset must be one of: claude-only, codex-only'],
     ["line 3: expected 'key: value'","line 3: expected 'key: value'"],
     ['config.policies.tests must be a non-empty list of logic/commands/browser','config.policies.tests must be a non-empty list of logic/commands/browser'],
-    ['/tmp/fixture-proj/.cm-workflow.yml: EACCES: permission denied','{路径}（原文不回显）'],
-    ['cannot read configuration /tmp/fixture/x.yml: boom','cannot read configuration {路径}（原文不回显）'],
-    ['line 4: duplicate key "ghp_x"','line 4: duplicate key "…"'],
-    ['config.ghp_FIXTURE.inner: secret-like values are forbidden','config.….…: secret-like values are forbidden'],
-    ['unknown workflow role: ghp_FIXTURE','unknown workflow role（原文不回显）'],
+    ['/tmp/fixture-proj/.cm-workflow.yml: EACCES: permission denied','配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    ['cannot read configuration /tmp/fixture/x.yml: boom','配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    ['line 4: duplicate key "ghp_x"','line 4: 有重复的键（键名不回显）'],
+    ['config.ghp_FIXTURE.inner: secret-like values are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
+    ['unknown workflow role: ghp_FIXTURE','配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    // Codex 第五轮：截断后引号不闭合、键名含空格或方括号、路径含空格，都曾漏出原文。
+    ['line 2: duplicate key "PRIVATE_PART: suffix"','line 2: 有重复的键（键名不回显）'],
+    ['duplicate JSON object key "PRIVATE_PART: suffix"','有重复的键（键名不回显）'],
+    ['config.roles.private team.password: credential fields are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
+    ['config.roles[x PRIVATE].a: secret-like values are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
+    ['user.runtimes: /cm-probe/Private Folder/runtimes.yml: EISDIR','user.runtimes: 配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    ['line 5: missing value for "PRIVATE_PART"','line 5: 缺少值（键名不回显）'],
+    // 正常诊断保留定位信息。
+    ['config.roles.coder.model must be a non-empty string','config.roles.coder.model must be a non-empty string'],
+    ['config.project.type must be one of: generic, web','config.project.type must be one of: generic, web'],
+    ["invalid JSON: expected ':'","invalid JSON: expected ':'"],
+    ['config.roles has unknown field(s): PRIVATE_PART','config.roles has unknown field(s)（字段名不回显）'],
+    ['roles.reviewer.adapter claude-cli needs the claude runtime, but runtimes.available declares codex','roles.reviewer.adapter claude-cli needs the claude runtime, but runtimes.available declares codex'],
+    ['invalid inline mapping item: PRIVATE_PART','invalid inline mapping item（原文不回显）'],
   ])assert.equal(redactConfigMessage(message),expected,message);
+});
+
+// 守卫：cm-workflow-config.mjs 里任何报错模板，插值位置填上用户内容都不得回显（Codex 第一至五轮的同类泄露）。
+test('no ConfigError template echoes an interpolated value through the batch plan reason',()=>{
+  const source=fs.readFileSync(new URL('./cm-workflow-config.mjs',import.meta.url),'utf8');
+  const templates=[...source.matchAll(/new ConfigError\(`([^`]*)`\)/g)].map(match=>match[1]);
+  assert.ok(templates.length>=30,`only ${templates.length} templates found`);
+  const canary='CANARY x: "q" /p a]b.c';
+  // One slot at a time carries the canary; the others hold a safe field path, so a branch that
+  // shows the message once its field path looks safe is still exercised.
+  for(const template of templates){
+    const slots=template.match(/\$\{[^}]*\}/g)??[];
+    for(let target=0;target<slots.length;target++){
+      let slot=0;const message=template.replace(/\$\{[^}]*\}/g,()=>slot++===target?canary:'config');
+      for(const wrapped of [message,`runtimes.yml: ${message}`,`line 3: ${message}`,`/tmp/x y/f.yml: ${message}`])
+        assert.doesNotMatch(redactConfigMessage(wrapped),/CANARY/,`${template} → ${redactConfigMessage(wrapped)}`);
+    }
+  }
 });

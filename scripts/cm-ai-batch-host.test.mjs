@@ -599,9 +599,11 @@ test('Q24 batch host recovers a serial member stopped at develop_redo and contin
 test('the tool_preflight_missing batch note names the input that picked the reviewer',async()=>{
   const {batchReviewerNote}=await import('./cm-ai-batch-host.mjs');
   const roles=batchReviewerNote({runtime:'codex',reviewRuntime:null,protectedBatch:true,externalModels:false});
-  assert.match(roles,/--protected-config.*项目 roles 声明的审查方/);assert.doesNotMatch(roles,/加 --review-runtime|审查端就是宿主/);
+  assert.match(roles,/--protected-config.*项目 roles 声明的审查方/);assert.doesNotMatch(roles,/加 --review-runtime|cm-runtime/);
+  // Codex 第五轮：legacy 受保护批次里其余会话成员由宿主 --runtime 审；外部模型恢复时可不带旗标。
+  assert.match(roles,/legacy.*其余.*宿主 --runtime（本次 codex）/);
   const external=batchReviewerNote({runtime:'claude',reviewRuntime:null,protectedBatch:false,externalModels:true});
-  assert.match(external,/--external-models.*宿主 --runtime（本次 claude）.*不能与 --review-runtime 同用/);assert.doesNotMatch(external,/加 --review-runtime/);
+  assert.match(external,/已冻结外部模型.*宿主 --runtime（本次 claude）.*不能用 --review-runtime/);assert.doesNotMatch(external,/加 --review-runtime|带 --external-models/);
   assert.match(batchReviewerNote({runtime:'claude',reviewRuntime:'codex',protectedBatch:false,externalModels:false}),/--review-runtime codex.*由 codex 审查/);
   assert.match(batchReviewerNote({runtime:null,reviewRuntime:null,protectedBatch:false,externalModels:false}),/没传 --review-runtime.*宿主 --runtime（本次 codex，未传时的缺省值）.*新批次启动时加 --review-runtime/);
 });
