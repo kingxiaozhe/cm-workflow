@@ -543,7 +543,7 @@ test('a config error message keeps only known field names, fixed wording and lin
     ['duplicate JSON object key "PRIVATE_PART: suffix"','有重复的键（键名不回显）'],
     ['config.roles.private team.password: credential fields are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
     ['config.roles[x PRIVATE].a: secret-like values are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
-    ['user.runtimes: /cm-probe/Private Folder/runtimes.yml: EISDIR','user.runtimes: 配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    ['user.runtimes: /cm-probe/Private Folder/runtimes.yml: EISDIR','user.runtimes: 用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
     ['line 5: missing value for "PRIVATE_PART"','line 5: 缺少值（键名不回显）'],
     // 正常诊断保留定位信息。
     ['config.roles.coder.model must be a non-empty string','config.roles.coder.model must be a non-empty string'],
@@ -554,37 +554,63 @@ test('a config error message keeps only known field names, fixed wording and lin
     ['invalid inline mapping item: PRIVATE_PART','invalid inline mapping item（原文不回显）'],
     // Codex 第六轮：多份配置、超长和带大写的合法选项要能看出该查哪里。
     ['multiple CM workflow configs found: .cm-workflow.json, .cm-workflow.yml','multiple CM workflow configs found: .cm-workflow.json, .cm-workflow.yml'],
-    ['configuration file exceeds 65536 bytes: /tmp/x y/.cm-workflow.yml','（路径不回显）configuration file exceeds 65536 bytes'],
-    ['runtimes.yml: /tmp/x y/runtimes.yml: configuration exceeds 65536 bytes','runtimes.yml: （路径不回显）configuration exceeds 65536 bytes'],
+    ['configuration file exceeds 65536 bytes: /tmp/x y/.cm-workflow.yml','项目配置文件 configuration file exceeds 65536 bytes（路径不回显）'],
+    // Codex 第七轮：用户级文件读取失败时没有 runtimes.yml: 前缀，要能看出是用户级那份。
+    ['/tmp/x y/runtimes.yml: configuration exceeds 65536 bytes','用户级 runtimes.yml: configuration exceeds 65536 bytes'],
+    ['/tmp/x y/runtimes.yml: configuration must be a regular file','用户级 runtimes.yml: configuration must be a regular file'],
+    ["/tmp/x y/runtimes.yml: EACCES: permission denied, open '/tmp/x y/runtimes.yml'",'用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
+    // Codex 第七轮：未知键名写成「路径: 安全句」的样子，曾被当成安全诊断显示。
+    ['config has unknown field(s): note: config.project.type must be one of: Demo.PrivateTeam','config has unknown field(s)（字段名不回显）'],
+    ['runtimes.yml: user has unknown field(s): x: config.version must equal integer 1','runtimes.yml: user has unknown field(s)（字段名不回显）'],
     ['config.roles.external_expert.model_policy must be one of: auto, strict-Pro','config.roles.external_expert.model_policy must be one of: auto, strict-Pro'],
     ['preset must be one of: claude-only, codex-only','preset must be one of: claude-only, codex-only'],
   ])assert.equal(redactConfigMessage(message),expected,message);
 });
 
-// 守卫：cm-workflow-config.mjs 里任何报错模板，插值位置填上用户内容都不得回显（Codex 第一至六轮的同类泄露）。
-// Slots whose value the parser derives itself (validated role names, line numbers, limits) may
-// show a schema-shaped value; every other slot must hide even a plain lowercase word.
-const CODE_DERIVED_SLOTS=new Set(['role','location','offset+1','lineNumber','lines[0][2]','lines[index][2]','MAX_CONFIG_BYTES',
-  'coder','runtime','available','roleData.adapter','label','index',"[...choices].sort().join(', ')","Object.keys(RUNTIME_PRESETS).join(', ')"]);
+// 守卫：cm-workflow-config.mjs 里任何报错模板，插值位置填上用户内容都不得回显（Codex 第一至七轮的同类泄露）。
+// Each slot gets a strong canary and a plain lowercase word. A slot may show the plain word only
+// when it is listed here by its exact template and slot index, with why the parser itself
+// produces that value; a new or changed template is checked strictly (Codex round 7: exempting
+// by variable name let a user key through).
+const CODE_DERIVED=new Map([
+  // rejectUnknown/requireMapping/requireString are called with code-written locations only.
+  ['${location} has unknown field(s): ${unknown.join(\', \')}',[0]],
+  ['${location} must be a mapping',[0]],['${location} must be a non-empty string',[0]],
+  ['${location} contains unsupported characters',[0]],
+  // Choices are code constants.
+  ['${location} must be one of: ${[...choices].sort().join(\', \')}',[0,1]],
+  ['preset must be one of: ${Object.keys(RUNTIME_PRESETS).join(\', \')}',[0]],
+  // validateRaw/validateEffective iterate roles only after rejectUnknown(ROLE_NAMES); adapter
+  // values pass requireString(ADAPTERS) first; runtimes come from CLI_ADAPTER_RUNTIME.
+  ['config.roles.${role}.adapter cannot be external-browser; only external_expert may use the external browser',[0]],
+  ['config.roles.${role}.adapter browser is reserved for browser_qa',[0]],
+  ['config.roles.${role}.source browser is reserved for external_expert',[0]],
+  ['config.roles.${role}.enabled must be boolean',[0]],
+  ['roles.${role}.adapter cannot be external-browser; only external_expert may use it',[0]],
+  ['roles.${role}.adapter browser is reserved for browser_qa',[0]],
+  ['roles.${role}.source browser is reserved for external_expert',[0]],
+  ['roles.${role}.adapter ${roleData.adapter} needs the ${runtime} runtime, but runtimes.available declares ${available}',[0,1,2,3]],
+  ['roles.coder and roles.reviewer both resolve to ${coder}; with runtimes.available both, review must run on the other runtime',[0]],
+]);
 test('no ConfigError template echoes an interpolated value through the batch plan reason',()=>{
   const source=fs.readFileSync(new URL('./cm-workflow-config.mjs',import.meta.url),'utf8');
-  const calls=[...source.matchAll(/new ConfigError\(/g)].length;
+  const calls=[...source.matchAll(/\bConfigError\s*\(/g)].length;
   const templates=[...source.matchAll(/new ConfigError\(`([^`]*)`\)/g)].map(match=>match[1]);
   const plain=[...source.matchAll(/new ConfigError\(('[^']*'|"[^"]*")\)/g)].map(match=>match[1].slice(1,-1));
   // 'text'+expr concatenation becomes a template with one slot.
   const joined=[...source.matchAll(/new ConfigError\('([^']*)'\+(.+?)\);/g)].map(match=>`${match[1]}\${${match[2]}}`);
-  assert.equal(templates.length+plain.length+joined.length,calls,'new ConfigError 有守卫不认识的写法：改成模板串、纯字符串或 \'文字\'+表达式，或扩展本守卫');
-  const strong='CANARY x: "q" /p a]b.c',weak=['canary_private','canaryprivate'];
+  assert.equal(templates.length+plain.length+joined.length,calls,'ConfigError 有守卫不认识的写法：写成 new ConfigError(`模板`)、纯字符串或 \'文字\'+表达式，或扩展本守卫');
+  const strong='CANARY x: "q" /p a]b.c',weak=['canary_private','canaryprivate'],leaks=[];
   for(const template of [...templates,...joined]){
     const slots=template.match(/\$\{[^}]*\}/g)??[];
     for(let target=0;target<slots.length;target++){
-      const expression=slots[target].slice(2,-1).trim();
-      for(const canary of [strong,...(CODE_DERIVED_SLOTS.has(expression)?[]:weak)]){
+      for(const canary of [strong,...(CODE_DERIVED.get(template)?.includes(target)?[]:weak)]){
         let slot=0;const message=template.replace(/\$\{[^}]*\}/g,()=>slot++===target?canary:'config');
-        for(const wrapped of [message,`runtimes.yml: ${message}`,`line 3: ${message}`,`/tmp/x y/f.yml: ${message}`])
-          assert.doesNotMatch(redactConfigMessage(wrapped),/canary/i,`${template} → ${redactConfigMessage(wrapped)}`);
+        for(const wrapped of [message,`runtimes.yml: ${message}`,`line 3: ${message}`,`/tmp/x y/runtimes.yml: ${message}`])
+          if(/canary/i.test(redactConfigMessage(wrapped)))leaks.push(`${template} [${target}] → ${redactConfigMessage(wrapped)}`);
       }
     }
   }
+  assert.deepEqual(leaks,[]);
   for(const message of plain)assert.doesNotMatch(redactConfigMessage(message),/canary/i);
 });

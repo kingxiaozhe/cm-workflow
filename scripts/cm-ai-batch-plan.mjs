@@ -55,12 +55,15 @@ const HEADS=['invalid inline mapping item','invalid quoted scalar','unsupported 
 export function redactConfigMessage(raw){
   let message=String(raw).replace(CONTROL,' ').trim(),head='';
   for(let prefix;(prefix=/^(?:runtimes\.yml|user\.runtimes|line \d{1,7}): /.exec(message));){head+=prefix[0];message=message.slice(prefix[0].length);}
-  const safe=text=>FIXED.has(text)||TEMPLATES.some(template=>template.test(text));
-  if(safe(message))return head+message;
-  // "<path>: <safe message>" (readConfigText) and "<safe message>: <path>" (size limit): the path is hidden.
-  for(let at=message.indexOf(': ');at!==-1;at=message.indexOf(': ',at+1)){
-    if(safe(message.slice(at+2)))return `${head}（路径不回显）${message.slice(at+2)}`;
-    if(/^configuration file exceeds \d+ bytes$/.test(message.slice(0,at)))return `${head}（路径不回显）${message.slice(0,at)}`;
+  if(FIXED.has(message)||TEMPLATES.some(template=>template.test(message)))return head+message;
+  // Only two parser messages carry a path, each at a fixed place (Codex round 7: scanning every
+  // ": " let an unknown key dressed as "<path>: <safe sentence>" through). In the batch plan a
+  // message that starts with an absolute path is readConfigText on the user-level runtimes.yml.
+  const oversized=/^configuration file exceeds (\d+) bytes: /.exec(message);
+  if(oversized)return `${head}项目配置文件 configuration file exceeds ${oversized[1]} bytes（路径不回显）`;
+  if(/^(?:\/|[A-Za-z]:\\).*?[\/\\]runtimes\.yml: /.test(message)){
+    const tail=/: (configuration must be a regular file|configuration exceeds \d+ bytes)$/.exec(message);
+    return tail?`${head}用户级 runtimes.yml: ${tail[1]}`:`${head}用户级 runtimes.yml 读取失败（路径与系统原文不回显）`;
   }
   const unknown=new RegExp(`^(${FIELD}) has unknown field\\(s\\): `).exec(message);
   if(unknown)return `${head}${unknown[1]} has unknown field(s)（字段名不回显）`;
