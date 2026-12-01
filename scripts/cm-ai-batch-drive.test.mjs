@@ -678,6 +678,8 @@ test('a Claude-session batch is reviewed by Codex with --review-runtime codex, a
   fs.rmSync(f.store,{recursive:true,force:true});fs.rmSync(path.join(f.specsDir,'运行日志.jsonl'),{force:true});
   const bad=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','other']}),'advance');
   assert.equal(bad.status,2);assert.match(bad.stderr,/--review-runtime 只能是 codex 或 claude/);
+  const same=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','claude']}),'advance');
+  assert.equal(same.status,2);assert.match(same.stderr,/不能与写代码方/);
   const run=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','codex']}),'advance');
   assert.equal(run.status,0,run.stderr);assert.equal(JSON.parse(run.stdout).result.state,'run_done');
   // The member run binds the choice and was reviewed by the Codex adapter, not the host.

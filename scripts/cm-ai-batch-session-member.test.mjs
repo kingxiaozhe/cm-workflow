@@ -309,7 +309,7 @@ test('batch host: --review-runtime gives every session-developed member the decl
   const launch=async(review,extra,control=false)=>{
     capture.calls.length=0;capture.preflights.length=0;stderr='';
     return main(['serve','--config',files.bundle,'--host-context','review-runtime-host',...(control?['--control-config',files.control]:['--allow-development']),
-      '--review-config',review,'--runtime','claude',...extra],io);
+      '--review-config',review,...(extra.includes('--runtime')?[]:['--runtime','claude']),...extra],io);
   };
   for(const control of [false,true]){
     assert.equal(await launch(files.codex,['--review-runtime','codex'],control),0,stderr);
@@ -329,7 +329,7 @@ test('batch host: --review-runtime gives every session-developed member the decl
   assert.deepEqual(capture.preflights,['claude','claude']);
   // Refused before any member: an undeclared pair (with the fix in the reason), a bad value,
   // and the routes that pick their reviewer from roles.
-  assert.equal(await launch(files.claude,['--review-runtime','claude']),1);
+  assert.equal(await launch(files.claude,['--runtime','codex','--review-runtime','claude']),1);
   const refused=JSON.parse(stderr).error;assert.equal(refused.code,'runtime_selection_mismatch');assert.match(refused.reason,/审查方 codex/);
   assert.equal(await launch(files.codex,['--review-runtime','other']),1);assert.equal(JSON.parse(stderr).error.code,'invalid_runtime');
   assert.equal(await launch(files.codex,['--review-runtime','codex','--review-runtime','codex']),1);assert.equal(JSON.parse(stderr).error.code,'invalid_runtime');
@@ -337,6 +337,17 @@ test('batch host: --review-runtime gives every session-developed member the decl
   assert.equal(JSON.parse(stderr).error.code,'invalid_arguments');
   assert.equal(await launch(files.codex,['--review-runtime','codex','--external-models']),1);
   assert.equal(JSON.parse(stderr).error.code,'invalid_arguments');
+  // Review R1-01: the option only hands the review to the other tool, even where the
+  // project declares one tool for both (claude-only); omitting it keeps the old fresh-context review.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 1\nruntimes: {available: claude}\npreset: claude-only\n');
+  assert.equal(await launch(files.claude,['--review-runtime','claude']),1);
+  assert.equal(JSON.parse(stderr).error.code,'invalid_arguments');assert.match(JSON.parse(stderr).error.reason,/省略 --review-runtime/);
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),claudeCodesRoles);
+  // Review R1-02: the field comes only from the launch option, never from the bundle.
+  const handWritten=write('hand.json',{batch:{...batch,reviewRuntime:'codex'},workflows});
+  stderr='';assert.equal(await main(['serve','--config',handWritten,'--host-context','review-runtime-host','--allow-development',
+    '--review-config',files.claude,'--runtime','claude'],io),1);
+  assert.equal(JSON.parse(stderr).error.code,'invalid_arguments');assert.match(JSON.parse(stderr).error.reason,/不能写 reviewRuntime/);
   assert.equal(capture.calls.length,0);
 });
 
@@ -363,5 +374,5 @@ test('an execution-policy batch with reviewRuntime still matches its frozen poli
   await freezeBatchExecutionPolicy(batch,EXECUTION_POLICY_V1);
   const result=await create(f,{...batch,reviewRuntime:'codex',executionPolicy:EXECUTION_POLICY_V1}).handle({operation:'status',requestId:'status'})
     .catch(error=>({code:error.code}));
-  assert.notEqual(result.code,'execution_policy_batch_binding');
+  assert.deepEqual(result,{outcome:'reported',state:'parallel',batchId:batch.batchId,ready:[],merged:[]});
 });

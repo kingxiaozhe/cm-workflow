@@ -179,6 +179,10 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const stat=fs.lstatSync(argv[2]);need(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<=64*1024,'invalid_batch_config');
     const bundle=json(JSON.parse(fs.readFileSync(argv[2],'utf8')));shape(bundle,['batch','workflows',...(Object.hasOwn(bundle,'bootstraps')?['bootstraps']:[])]);
     const {batch,workflows,bootstraps=null}=bundle;need(Array.isArray(batch.tasks),'invalid_batch_config');
+    // reviewRuntime is added by this host from --review-runtime only; a bundle that carries it
+    // would bind a reviewer into the plan digest that no member actually uses.
+    if(Object.hasOwn(batch,'reviewRuntime'))throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+      reason:'批次配置文件不能写 reviewRuntime；审查端只用启动参数 --review-runtime 选择'});
     need(workflows!==null&&typeof workflows==='object'&&!Array.isArray(workflows),'invalid_batch_config');
     const keys=batch.tasks.map(task=>`${task.feature}/${task.taskId}`);
     // Grammar 3 execution table (batch-plan.mjs; validated again by createCmAiBatch): the
@@ -286,6 +290,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     }
     need(!sessionMembers.size||!externalModels&&!executionPolicy,'session_member_unsupported_config');
     if(reviewRuntime!==null){
+      if(reviewRuntime===(runtime??'codex'))throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+        reason:`--review-runtime 只用于让另一工具审查；它和写代码方都是 ${reviewRuntime}。由当前工具全新上下文审查时省略 --review-runtime`});
       if(externalModels)throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
         reason:'本批次已冻结外部模型，审查端按 roles 选择，不能再传 --review-runtime'});
       const declared=resolveProtectedRuntimes(loadConfig({projectRoot:batch.codeProject}),runtime??'codex');

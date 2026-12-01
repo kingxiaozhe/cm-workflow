@@ -175,6 +175,7 @@ function preflight(){
   if(!isObject(bundle)||!isObject(bundle.batch)||!isObject(bundle.workflows)
     ||!Array.isArray(bundle.batch.tasks)||!bundle.batch.tasks.length)stop(2,`批次定义格式错误: ${config}`);
   const batch=bundle.batch,keys=batch.tasks.map(taskKey);
+  if(Object.hasOwn(batch,'reviewRuntime'))stop(2,'批次配置文件不能写 reviewRuntime；审查端只用 PLAN.permissions 的 --review-runtime 选择');
   if(new Set(keys).size!==keys.length||keys.length!==Object.keys(bundle.workflows).length
     ||keys.some(key=>!Object.hasOwn(bundle.workflows,key)))stop(2,'批次定义 workflows 与 tasks 不匹配');
   const sessionMembers=batchSessionMembers(batch,control?.policy);
@@ -276,6 +277,8 @@ function preflight(){
     stop(2,'--runtime 只能是 codex 或 claude');
   if(permissions.includes('--review-runtime')&&!['codex','claude'].includes(argument('--review-runtime')))
     stop(2,'--review-runtime 只能是 codex 或 claude');
+  if(permissions.includes('--review-runtime')&&argument('--review-runtime')===(argument('--runtime')??'codex'))
+    stop(2,'--review-runtime 只用于让另一工具审查，不能与写代码方（--runtime，缺省 codex）相同');
   if(permissions.includes('--browser-qa')&&!['available','unavailable'].includes(argument('--browser-qa')))
     stop(2,'--browser-qa 只能是 available 或 unavailable');
   if(permissions.includes('--allow-provider-development')&&!permissions.includes('--protected-config'))
