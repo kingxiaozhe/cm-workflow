@@ -39,6 +39,18 @@ test('host check evidence excludes credentials paths and timing output',()=>fixt
   assert.equal(result.outcome,'passed');assert.equal(result.evidence,'host check exited 0');
 }));
 
+// Dogfood 2026-12-01: a synchronous callback's return value (stream.write's boolean,
+// Array#push's length) must not turn a passing check into output_capture_failed.
+test('a synchronous output callback may return any value without failing the check',()=>fixture(async cwd=>{
+  for(const value of [true,false,0,42,'text',null,{}]){
+    const seen=[];
+    const check=createHostCheck({cwd,commands:[{id:'loud',command:[process.execPath,'-e',"console.log('loud')"]}],
+      onOutput:({chunk})=>{seen.push(chunk.toString('utf8'));return value;}});
+    const [result]=await check({identity},control());
+    assert.equal(result.outcome,'passed',String(value));assert.match(seen.join(''),/loud/);
+  }
+}));
+
 test('async output capture rejects safely and waits for process cleanup',()=>fixture(async cwd=>{
   const check=createHostCheck({cwd,commands:[hung('capture',
     "require('node:fs').writeFileSync('pid',String(process.pid));process.on('SIGTERM',()=>{});console.log('fixture');setInterval(()=>{},1000)")],
