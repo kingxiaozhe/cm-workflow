@@ -74,7 +74,7 @@ export function readBootstrapConfiguration(file){
 // Launch-input refusals keep their code and name the input, so the operator can
 // find the exit without reading the host source.
 const refuse=(ok,code,reason)=>{if(!ok)throw Object.assign(new Error(code),{code,reason});};
-const REASONED_CODES=['supersede_unavailable','supersede_code_drift','handoff_exists','browser_capability_required',
+const REASONED_CODES=['supersede_unavailable','tool_preflight_missing','supersede_code_drift','handoff_exists','browser_capability_required',
   'browser_capability_unavailable','invalid_arguments','fingerprint_mismatch','task_selection_mismatch','review_configuration_required',
   'spec_rebind_refused','spec_rebind_unavailable','protected_scope','invalid_input','snapshot_changed','runner_invocation',...EXECUTOR_REASON_CODES];
 const fixLocalPermissions=new Map(['red-test','baseline','regression','learning-writeback','walkthrough','finish','abandon',
@@ -474,7 +474,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const protectedHistoryHint=code==='fingerprint_mismatch'&&argv[4]==='resume'&&argv.includes('--protected-config')
       ?' --protected-config 的配置指纹不匹配。旧 createCodexExecution 组装的 CLI 恢复入口已停用；无旧 grant 登记时不能仅凭指纹识别旧运行，不能自动转换。若属于这种旧运行，重复原参数无法恢复；保留现场，只读查看：node scripts/cm-ai-run.mjs inspect-history --config RUN_DEFINITION.json（使用原运行定义文件）。现代 provider 运行仍须核对原配置漂移。':null;
     if(protectedHistoryHint)cause.reason=(typeof cause.reason==='string'?cause.reason:'')+protectedHistoryHint;
-    const reason=REASONED_CODES.includes(code)&&typeof cause?.reason==='string'&&cause.reason.length<=8192
+    const reason=REASONED_CODES.includes(code)&&typeof cause?.reason==='string'&&Buffer.byteLength(cause.reason,'utf8')<=8192
       &&!/[\r\n\0]/.test(cause.reason)?cause.reason:null;
     if(code==='handoff_exists')error.write(`[host] ${REVIEWED_HANDOFF_HINT}\n`);
     if(['supersede_code_drift','fingerprint_mismatch'].includes(code)&&reason)error.write(`[host] ${reason}\n`);

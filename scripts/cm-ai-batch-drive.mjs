@@ -119,22 +119,45 @@ function actualCwd(bundle,key,generation=1){
   return batchMemberWorktree({codeProject:bundle.batch.codeProject,taskId:id,
     segments:batchSegments({specsDir:bundle.batch.specsDir,batchId:bundle.batch.batchId})});
 }
+// The first thing wrong with one PLAN.checks item, said plainly (2026-12-01 probe: a bare
+// "格式错误" did not say which item or field). null when the item has the right shape.
+export function checkItemProblem(item,ids,executionPolicy){
+  if(!isObject(item))return '必须是对象';
+  const known=['id','command','timeoutMs',...(executionPolicy?['sameExecutionAs']:[])];
+  const unknown=Object.keys(item).filter(field=>!known.includes(field));
+  // Field names and ids are echoed bounded and without control or bidi characters.
+  const plain=value=>value.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,'?').slice(0,64);
+  if(unknown.length)return `不认识的字段 ${unknown.slice(0,8).map(field=>JSON.stringify(plain(field))).join(', ')}（只允许 ${known.join(', ')}）`;
+  if(!nonempty(item.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(item.id))
+    // Echo only a string id (bounded); another type is named, never serialized.
+    return `id ${typeof item.id==='string'?JSON.stringify(plain(item.id)):`不是字符串（${item.id===null?'null':Array.isArray(item.id)?'array':typeof item.id}）`} 无效：须是以字母或数字开头、只含字母、数字、点、下划线、连字符的字符串，最长 128 个字符`;
+  if(ids.has(item.id))return `id ${JSON.stringify(item.id)} 重复，同一任务的检查 id 不能相同`;
+  if(!Array.isArray(item.command)||!item.command.length)
+    return `command 必须是非空的参数数组（每个参数一项，不经 shell），现在是 ${Array.isArray(item.command)?'空数组':typeof item.command}`;
+  const bad=item.command.findIndex(arg=>typeof arg!=='string'||!arg.trim()||arg.includes('\0'));
+  if(bad!==-1)return `command[${bad}] 必须是非空字符串（不能只有空白或含 NUL）`;
+  return null;
+}
 function checkCommandShape(commands,key,plan,executionPolicy){
   if(!Array.isArray(commands)||!commands.length||commands.length>32)stop(2,`任务 ${key} 会反问 check，但 PLAN.checks.${key} 缺少真实命令列表`);
-  const ids=new Set();
-  for(const item of commands){
-    if(!isObject(item)||Object.keys(item).some(field=>!['id','command','timeoutMs',...(executionPolicy?['sameExecutionAs']:[])].includes(field))
-      ||!nonempty(item.id)||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(item.id)
-      ||ids.has(item.id)||!Array.isArray(item.command)||!item.command.length
-      ||item.command.some(arg=>typeof arg!=='string'||!arg.trim()||arg.includes('\0')))
-      stop(2,`PLAN.checks.${key} 格式错误`);
-    try{planCheckTimeout(plan,item);}catch(error){stop(2,error.message);}
+  const ids=new Set(),where=index=>`PLAN.checks.${key}[${index}] 格式错误：`;
+  for(const [index,item] of commands.entries()){
+    const problem=checkItemProblem(item,ids,executionPolicy);
+    if(problem)stop(2,`${where(index)}${problem}；每项写成 {"id":"syntax","command":["node","--check","a.mjs"],"timeoutMs":900000}`);
+    try{planCheckTimeout(plan,item);}catch{stop(2,`${where(index)}timeoutMs 需要 1..3600000 的整数（毫秒）`);}
+    // sameExecutionAs reuses the item right before it: same id link, command and timeout.
+    if(Object.hasOwn(item,'sameExecutionAs')){
+      const previous=commands[index-1];
+      const alias=index===0?'sameExecutionAs 不能写在第 1 项，它复用紧挨着的上一项'
+        :item.sameExecutionAs!==previous.id?`sameExecutionAs 须等于紧挨着的上一项 id ${previous.id}`
+        :JSON.stringify(item.command)!==JSON.stringify(previous.command)?'command 须与上一项完全相同才能用 sameExecutionAs 复用'
+        :planCheckTimeout(plan,item)!==planCheckTimeout(plan,previous)?'timeoutMs 须与上一项相同才能用 sameExecutionAs 复用':null;
+      if(alias)stop(2,where(index)+alias);
+    }
     ids.add(item.id);
   }
-  try{
-    for(const [index,item] of commands.entries())if(Object.hasOwn(item,'sameExecutionAs')&&(index===0||planCheckTimeout(plan,item)!==planCheckTimeout(plan,commands[index-1])))throw Error('alias timeout mismatch');
-    createHostCheck({cwd:process.cwd(),commands:commands.map(({timeoutMs,...item})=>item),reuseDeclared:executionPolicy!==null});
-  }catch(error){stop(2,`PLAN.checks.${key} 格式错误: ${error.code??error.message}`);}
+  try{createHostCheck({cwd:process.cwd(),commands:commands.map(({timeoutMs,...item})=>item),reuseDeclared:executionPolicy!==null});}
+  catch(error){stop(2,`PLAN.checks.${key} 格式错误: ${error.code??error.message}`);}
 }
 function preflight(){
   if(process.argv.length===3&&['--help','-h'].includes(process.argv[2])){

@@ -614,3 +614,15 @@ test('host fixture startup failure retains bounded process diagnostics',async()=
     assert(!JSON.stringify(result.diagnostic).includes(f.root));
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
+
+import {preflightMissingReason} from '../runtime/js/cm-ai/host-conversation-execution.mjs';
+// 2026-12-01 探针：tool_preflight_missing 没有原因。原因须写明审查端和重做命令，单行、不含本机路径。
+test('tool_preflight_missing reason names the reviewer and the matching preflight command',()=>{
+  const other=preflightMissingReason('claude',{preflight:{passed:true,cli_model:'fixture'},model:'fixture',cwd:'/private/fixture-root'});
+  assert.match(other,/审查端是 claude，review-config 里的预检是给 codex 做的/);assert.match(other,/--review-model fixture --runtime claude/);
+  const none=preflightMissingReason('codex',{preflight:null,model:'unconfigured',cwd:'/private/fixture-root'});
+  assert.match(none,/没有预检回执/);assert.match(none,/--review-model \{审查模型\} --runtime codex/);
+  const external=preflightMissingReason('codex',{preflight:{passed:true,cli_model:'pair'},model:'pair',effort:'high',cwd:'/private/fixture-root'});
+  assert.match(external,/--external-provider codex --external-models-config/);assert.match(external,/必须等于本运行冻结的模型 pair、强度 high/);
+  for(const reason of [other,none,external]){assert.doesNotMatch(reason,/fixture-root|[\r\n\0]/);assert(Buffer.byteLength(reason,'utf8')<=8192);}
+});

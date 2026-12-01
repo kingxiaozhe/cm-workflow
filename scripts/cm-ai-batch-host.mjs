@@ -24,8 +24,8 @@ import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 const usage='cm-ai-batch-host.mjs serve --config PATH --host-context ID --allow-development --review-config PATH (required for a new batch; later launches pass the same file) [--execution-optimizations] [--external-models [--external-models-config PATH]] [--runtime codex|claude] [--input-limit BYTES] [--allow-qa] [--rerun-unknown-qa | --rerun-blocked-qa [--qa-environment-failure REASON]] [--allow-develop-redo FEATURE/TASK]... [--allow-abandon-effect FEATURE/TASK]... [--allow-abandon-review FEATURE/TASK]... [--allow-bootstrap-review-recovery FEATURE/TASK]... [--verification-precheck] [--browser-qa available|unavailable] [--protected-conversation-config PATH | --protected-config PATH] [--allow-provider-development FEATURE/TASK:1|2]... [--hold-revision FEATURE/TASK]...';
 const safeCode=error=>typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(error.code)?error.code:'batch_host_failed';
 // Operator-facing reasons the batch owner writes itself (R4); others stay redacted.
-const REASONED=new Set(['batch_resources_open','legacy_preflight_cache_invalid','batch_qa_cadence_changed','batch_member_store_unreadable',...EXECUTOR_REASON_CODES]);
-const boundedReason=error=>REASONED.has(error?.code)&&typeof error.reason==='string'&&error.reason.length<=8192&&!/[\r\n\0]/.test(error.reason)?error.reason:null;
+const REASONED=new Set(['batch_resources_open','tool_preflight_missing','legacy_preflight_cache_invalid','batch_qa_cadence_changed','batch_member_store_unreadable',...EXECUTOR_REASON_CODES]);
+const boundedReason=error=>REASONED.has(error?.code)&&typeof error.reason==='string'&&Buffer.byteLength(error.reason,'utf8')<=8192&&!/[\r\n\0]/.test(error.reason)?error.reason:null;
 const actionFlags=new Map(Object.entries(BATCH_MEMBER_ACTIONS).map(([name,{flag}])=>[flag,name]));
 // Single-task recovery inputs a batch cannot take: each member's fingerprint binds
 // the whole batch workflow map, and a member cannot be rebound alone.
@@ -358,7 +358,15 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         }
         return result;
       }
-      catch(cause){const reason=boundedReason(cause);return {outcome:'blocked',code:safeCode(cause),...(reason?{reason}:{})};}
+      catch(cause){
+        // The batch has no --review-runtime: say which launch input picks the reviewer.
+        // Appended before the bound check, so the whole reason stays one line within 8192 bytes.
+        const note=cause?.code==='tool_preflight_missing'&&typeof cause.reason==='string'
+          ?`。批次入口没有 --review-runtime：普通成员的审查端就是宿主 --runtime（本次 ${runtime??'codex，未传时的缺省值'}）`
+            +'；带 --protected-config 时，provider 开发的成员与 v2 provider 批次里由会话开发的成员，审查端是项目 roles 声明的审查方（上面已写明本成员实际是哪一端）':'';
+        const reason=boundedReason(note?{code:cause.code,reason:cause.reason+note}:cause);
+        return {outcome:'blocked',code:safeCode(cause),...(reason?{reason}:{})};
+      }
     }};
     const rawMode=input.isTTY&&typeof input.setRawMode==='function';if(rawMode)input.setRawMode(true);
     try{await serveHostTransport({host,input,output,toolBridge:bridge},inputLimitRaw);}

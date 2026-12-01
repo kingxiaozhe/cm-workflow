@@ -90,7 +90,8 @@ test('old durable baselines are explicitly reported as unprotected and are never
   const file=path.join(directory,'state.json'),bytes=JSON.stringify({...state,revision:digest(state)})+'\n';
   fs.writeFileSync(file,bytes,{mode:0o600});const before=fs.statSync(file).mtimeMs;
   const value=p.summary();assert.equal(value.task.acceptanceProtection,'legacy_unprotected');
-  assert(completionLines(value)[0].includes('未受新合同保护'));
+  // 2026-12-01 探针：新建运行的规格没写必验标记也是 legacy_unprotected，不能一律说成「旧运行」。
+  assert(completionLines(value)[0].includes('未启用必验合同'));assert(!completionLines(value)[0].includes('旧运行'));
   assert.equal(fs.readFileSync(file,'utf8'),bytes);assert.equal(fs.statSync(file).mtimeMs,before);
 });
 

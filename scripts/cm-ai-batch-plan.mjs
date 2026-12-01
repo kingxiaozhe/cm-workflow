@@ -27,6 +27,24 @@ function parse(argv){
   }
   return ['specsDir','codeProject','repositoryId','batchId'].every(key=>typeof input[key]==='string')?input:null;
 }
+// A config error says what is wrong instead of a bare code (2026-12-01 probe). Parser
+// messages that quote the file's own text keep only their fixed prefix, so a value written
+// in .cm-workflow.yml is never echoed; field paths, line numbers and key names stay.
+const QUOTING_PREFIXES=['invalid inline mapping item','invalid quoted scalar','invalid JSON','unsupported YAML feature'];
+function planFailureReason(error){
+  if(typeof error?.reason==='string')return {reason:error.reason};
+  if(error instanceof SyntaxError)return {reason:'--workflow-config 文件不是合法 JSON；改正后重新运行 cm-ai-batch-plan'};
+  if(error?.name!=='ConfigError'||typeof error.message!=='string')return {};
+  // Control and bidi characters never reach the terminal; a quoting prefix anywhere in the
+  // message (a runtimes.yml error arrives as "runtimes.yml: invalid inline mapping item: …")
+  // cuts everything after it.
+  let message=error.message.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g,' ').trim();
+  if(!/invalid JSON near byte \d+$/.test(message))for(const prefix of QUOTING_PREFIXES){
+    const at=message.indexOf(prefix);
+    if(at!==-1){message=`${message.slice(0,at+prefix.length)}（原文不回显）`;break;}
+  }
+  return {reason:`项目工作流配置无效：${message.slice(0,500)}。检查代码根的 .cm-workflow.yml（或 .yaml/.json）与用户级 ~/.cm-workflow/runtimes.yml，改正后重新运行 cm-ai-batch-plan`};
+}
 export function main(argv=process.argv.slice(2)){
   if(argv.length===1&&['--help','-h'].includes(argv[0])){process.stdout.write(usage+'\n');return 0;}
   const input=parse(argv);
@@ -41,8 +59,7 @@ export function main(argv=process.argv.slice(2)){
     const plan=planCmAiBatch({specsDir,codeProject,repositoryId:input.repositoryId,batchId:input.batchId,settings,workflow});
     process.stdout.write(JSON.stringify(plan)+'\n');return 0;
   }catch(error){
-    process.stderr.write(JSON.stringify({error:{code:error.code??'batch_plan_failed',
-      ...(typeof error.reason==='string'?{reason:error.reason}:{})}})+'\n');return 1;
+    process.stderr.write(JSON.stringify({error:{code:error.code??'batch_plan_failed',...planFailureReason(error)}})+'\n');return 1;
   }
 }
 function isMain(entry){

@@ -252,3 +252,28 @@ test('a batch member card never offers the third controlled review the batch ent
   assert.equal(member.reviewLimitCard.exits.find(e=>e.id==='review_continuation').available,false);
   assert.doesNotMatch(guidanceText(member),/--review-continuation/);assert.match(guidanceText(member),/批次成员不提供第三次受控审查/);
 });
+
+// 2026-12-01 探针实跑：批次功能末尾停在 fixture_completed/qa_triggered（pendingAction qa_execution），
+// guidance 为 null，用户不知道 QA 为什么没跑、能怎么办。
+test('qa_triggered without an executor explains why QA did not run and names the real exit per entry',()=>{
+  for(const protocol of ['legacy','v2']){
+    const input=result('fixture_completed','qa_triggered','qa_execution');input.guidance=operatorGuidance(input,{protocol});
+    assert.ok(input.guidance,`${protocol} single-task guidance`);
+    assert.equal(input.guidance.recoveryOperation,null);assert.equal(input.guidance.authorizationGranted,false);
+    assert.match(input.guidance.summary,/没有挂 QA 执行器/);assert.match(input.guidance.summary,/不是 QA PASS/);
+    assert.match(input.guidance.nextStep,/补挂 QA/);
+    if(protocol==='v2'){assert.match(input.guidance.nextStep,/qa 改成 "run"/);assert.doesNotMatch(input.guidance.nextStep,/--allow-qa/);}
+    else assert.match(input.guidance.nextStep,/--allow-qa/);
+    const batch=batchMemberResult(input,{protocol,taskKey:'1.work/T-001'});
+    assert.ok(batch.guidance,`${protocol} batch guidance`);assert.equal(batch.guidance.recoveryOperation,null);
+    assert.match(batch.guidance.nextStep,/批次入口不能补开 QA/);
+    assert.match(batch.guidance.nextStep,/cm-ai-batch-plan/);
+    // The redo is a superseding run, whose gate refuses a task still checked in tasks.md.
+    assert.match(batch.guidance.nextStep,/取消本批次.*tasks\.md 改回 - \[ \]/);
+    // Decided before the batch is cancelled: the supersede code-drift gate sees the task's code.
+    assert.match(batch.guidance.nextStep,/取消批次前.*supersede_code_drift.*--accept-superseded-code-drift.*取消本批次/);
+    assert.match(batch.guidance.nextStep,protocol==='v2'?/inspect-history.*supersedeTarget/:/--supersede-reviewed-evidence 和单行 --supersede-reason/);
+    assert.doesNotMatch(batch.guidance.nextStep,/--expected-control/);
+    if(protocol==='v2')assert.doesNotMatch(batch.guidance.nextStep,/--allow-qa/);
+  }
+});

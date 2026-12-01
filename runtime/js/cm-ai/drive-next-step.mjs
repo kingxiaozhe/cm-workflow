@@ -39,7 +39,9 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
         :askUser('本批次已完成，但下一个功能名无法核对');
     }
     if(result.state==='run_done')return line('完成','本批次已收尾；向用户汇报结果');
-    return askUser(`批次停在 ${where}，按上面的恢复指引处理`);
+    // 2026-12-01 probe: a stop with neither reason nor guidance must not point at guidance that is not there.
+    return askUser(`批次停在 ${where}，${result.guidance?'按上面的恢复指引处理':typeof result.reason==='string'&&result.reason?'按上面结果里的 reason 处理'
+      :'结果没有给出原因或恢复指引，按 code 只读核对原批次与成员运行证据'}`);
   }
   if(result.workflow!=='cm-ai')return askUser('结果不是 cm-ai 运行结果');
   // run_done is the documented session boundary (runtime/model-efficiency.md):

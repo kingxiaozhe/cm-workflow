@@ -469,3 +469,33 @@ test('grammar 3 session tasks: not final, several, or (defensively) grouped are 
   const plan=project(t,chain([3]),{taskGrammar:3}).plan();
   assert.ok(plan.groups.every(group=>!group.includes('T-003')));assert.deepEqual(plan.config.batch.memberDevelopment,{'1.work/T-003':'session'});
 });
+
+// 2026-12-01 探针实跑：.cm-workflow.yml 读取失败只输出 {"error":{"code":"batch_plan_failed"}}，真实原因丢失。
+test('a project config error keeps its message as the reason',t=>{
+  const f=project(t,diamond());
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 2\n');
+  const writes=[];const original=process.stderr.write.bind(process.stderr);
+  process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  let code;try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;}
+  assert.equal(code,1);const {error}=JSON.parse(writes.join(''));
+  assert.equal(error.code,'batch_plan_failed');
+  assert.match(error.reason,/config\.version must equal integer 1/);assert.match(error.reason,/\.cm-workflow\.yml/);
+  // A parser error that would quote the file's own text keeps only its fixed prefix.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 1\nroles: {fixture-private-value}\n');
+  writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;}
+  assert.equal(code,1);const quoted=JSON.parse(writes.join('')).error;
+  assert.match(quoted.reason,/项目工作流配置无效：invalid inline mapping item（原文不回显）/);assert.doesNotMatch(quoted.reason,/fixture-private-value/);
+  // The user-level runtimes.yml error carries a file prefix; it is cut the same way.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 1\n');
+  const home=path.join(f.root,'user-home');fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home,'runtimes.yml'),'version: 1\nroles: {fixture-private-value}\n');
+  const saved=process.env.CM_WORKFLOW_HOME;process.env.CM_WORKFLOW_HOME=home;
+  writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;if(saved===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=saved;}
+  assert.equal(code,1);const user=JSON.parse(writes.join('')).error;
+  assert.match(user.reason,/invalid inline mapping item（原文不回显）/,user.reason);assert.doesNotMatch(user.reason,/fixture-private-value/);
+});
