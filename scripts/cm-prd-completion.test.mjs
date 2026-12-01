@@ -414,3 +414,14 @@ test('change requirements and design phases reject a changed document without a 
   omit='change_design';await rejectedThenRetried('Design','change_tasks');
   await c.close();
 });
+// 审查 r1：代码围栏里的示例行、重复已有行都不算新增版本行。
+test('version history ignores fenced example rows and duplicated old rows',async()=>{
+  const {inspectPrdChangeVersionHistory}=await import('../runtime/js/cm-prd/change.mjs');
+  const old='## 需求版本\n| 日期 | 版本 | 说明 |\n| 2026-09-08 | v1 | original |\n\nBody\n';
+  const before={files:{'1.guide/requirements.md':old}};
+  const check=content=>()=>inspectPrdChangeVersionHistory(before,[{directory:'1.guide',documents:[{path:'requirements.md',content}]}]);
+  assert.throws(check(`${old}Changed\n\`\`\`\n| 示例 | v2 | 非版本表 |\n\`\`\`\n`),/prd_change_version_history_missing/);
+  assert.throws(check(`${old}Changed\n| 2026-09-08 | v1 | original |\n`),/prd_change_version_history_missing/);
+  assert.doesNotThrow(check(old.replace('| original |','| original |\n| 2026-12-01 | v2 | change |')+'Changed\n'));
+  assert.doesNotThrow(check(old),'unchanged document needs no new row');
+});

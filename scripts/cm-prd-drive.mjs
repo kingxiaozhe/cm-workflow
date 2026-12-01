@@ -282,7 +282,8 @@ function validate(kind,value,ctx){
         for(const f of value.features){check(selected.includes(f.directory)||!fs.existsSync(path.join(ctx.specs,f.directory)),'generate.json 越过 scope');
           check(Array.isArray(f.documents)&&f.documents.every(d=>['requirements.md','design.md'].includes(d.path)&&nonempty(d.content)),'generate.json.documents');}
         // 与宿主同一检查：改过的已有需求/设计文档须追加版本表行，发送前就拦下（dogfood 2026-12-01）。
-        try{inspectPrdChangeVersionHistory(inspectPrdChangeSnapshot(ctx.specs),value.features);}
+        try{const own=ctx.stage==='change_requirements'?'requirements.md':'design.md';
+          inspectPrdChangeVersionHistory(inspectPrdChangeSnapshot(ctx.specs),value.features.map(f=>({directory:f.directory,documents:f.documents.filter(d=>d.path===own)})));}
         catch(e){fail('generate.json 改过的文档缺少新版本行（保留原 `| … v1 … |` 行并追加一行 v{n}）',e.code??e.message);}
       }
     }else{

@@ -254,3 +254,22 @@ test('change requirements answer without a new version row is refused before lau
   f.write('generate.json',changed(`${docs['requirements.md']}\nChanged line\n\n| 2026-12-01 | v2 | Changed |\n`));
   const accepted=f.drive('advance');assert.equal(accepted.status,0,accepted.stderr);assert.equal(accepted.json.result.stage,'change_design');
 });
+// 审查 r1 阻断：升级前已收下缺版本行需求稿、停在 change_design 的旧会话，设计阶段只查设计稿，不因已接受的需求稿卡死。
+test('an old change_design session with an accepted requirement lacking a version row still takes its design',t=>{
+  const f=fixture(t);fs.mkdirSync(path.join(f.project,'1.guide'));
+  const docs=Object.fromEntries(draft.features[0].documents.map(doc=>[doc.path,doc.content]));
+  for(const [name,content] of Object.entries(docs))fs.writeFileSync(path.join(f.project,'1.guide',name),content);
+  f.plan.change='1.guide';f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
+  assert.equal(f.drive('start').status,0);
+  f.plan.session=fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'))[0];
+  const row='\n| 2026-12-01 | v2 | Changed |\n',requirement=`${docs['requirements.md']}\nChanged line\n`;
+  const parts=documents=>({status:'documents',summary:'Parts',removed:[],features:[{directory:'1.guide',documents}]});
+  f.plan.request={text:'Requirements'};f.write('generate.json',parts([{path:'requirements.md',content:requirement+row}]));
+  assert.equal(f.drive('advance').status,0);
+  // 模拟旧版本收下的需求稿：已接受部分里没有新版本行。
+  const store=f.store(f.plan.session),state=JSON.parse(fs.readFileSync(store,'utf8'));
+  state.checkpoint.change.parts.features[0].documents[0].content=requirement;fs.writeFileSync(store,JSON.stringify(state),{mode:0o600});
+  f.plan.request={text:'Design'};f.write('generate.json',parts([{path:'requirements.md',content:requirement},
+    {path:'design.md',content:`${docs['design.md']}\nChanged design\n${row}`}]));
+  const designed=f.drive('advance');assert.equal(designed.status,0,designed.stderr);assert.equal(designed.json.result.stage,'change_tasks');
+});

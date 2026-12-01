@@ -98,13 +98,17 @@ function userCases(files){return Object.entries(files).filter(([file])=>file.end
 // 要删除用例合同仍须写非 null 的 testCasesReason，不会被补回。新 feature 不补，照旧要求完整。
 // C5–C7：改动过的已有文档必须保留旧版本行并追加新版本行。需求、设计、任务三个阶段都在收稿时检查，
 // 不留到任务阶段（dogfood 2026-12-01：漏写版本行到任务阶段才报错，前两阶段已无法回退）。
-const versionRows=content=>content.split(/\r?\n/).filter(line=>/^\|.*\bv\d+\b/.test(line));
+// 代码围栏里的示例行不算版本行；重复已有行不算新增。
+const versionRows=content=>{let fenced=false;const rows=new Set();
+  for(const line of content.split(/\r?\n/)){if(/^\s*(```|~~~)/.test(line)){fenced=!fenced;continue;}
+    if(!fenced&&/^\|.*\bv\d+\b/.test(line))rows.add(line);}
+  return rows;};
 export function inspectPrdChangeVersionHistory(before,features){
   for(const feature of features)for(const doc of feature.documents){
     const old=before.files[`${feature.directory}/${doc.path}`];
     if(typeof old!=='string'||old===doc.content)continue;
     const oldRows=versionRows(old),rows=versionRows(doc.content??'');
-    need(oldRows.every(row=>rows.includes(row))&&rows.length>oldRows.length,'prd_change_version_history_missing');
+    need([...oldRows].every(row=>rows.has(row))&&[...rows].some(row=>!oldRows.has(row)),'prd_change_version_history_missing');
   }
 }
 
@@ -262,7 +266,10 @@ export function createPrdChange({admission,runtime,call,restored=null,selected=[
         shape(response,['status','summary','features','removed']);need(response.status==='documents'&&text(response.summary)&&Array.isArray(response.features)
           &&Array.isArray(response.removed),'prd_change_parts_invalid');
         if(state.parts)this.checkParts(response.features,response.removed,state.parts,false);
-        inspectPrdChangeVersionHistory(state.before,response.features.filter(feature=>Array.isArray(feature?.documents)));
+        // 只查本阶段新交的那份文档；已接受的需求稿由 checkParts 保证不变，不重新判（旧会话兼容）。
+        const own=phase==='change_requirements'?'requirements.md':'design.md';
+        inspectPrdChangeVersionHistory(state.before,response.features.filter(feature=>Array.isArray(feature?.documents))
+          .map(feature=>({directory:feature.directory,documents:feature.documents.filter(doc=>doc?.path===own)})));
         for(const feature of response.features){need(valid(feature.directory)&&Array.isArray(feature.documents),'prd_change_parts_invalid');
           const expected=phase==='change_requirements'?['requirements.md']:['requirements.md','design.md'];
           need(digest(feature.documents.map(doc=>doc.path).sort())===digest(expected.sort())&&feature.documents.every(doc=>text(doc.content)),'prd_change_parts_invalid');}
