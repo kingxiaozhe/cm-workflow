@@ -252,3 +252,19 @@ test('a batch member card never offers the third controlled review the batch ent
   assert.equal(member.reviewLimitCard.exits.find(e=>e.id==='review_continuation').available,false);
   assert.doesNotMatch(guidanceText(member),/--review-continuation/);assert.match(guidanceText(member),/批次成员不提供第三次受控审查/);
 });
+
+// dogfood 2026-12-01：审查意见指向规格本身（规格写死代理做不到的手段），续审只认已批准规格、拒收对话里批准的例外；
+// 决策卡须直接给出「先改规格再重开」的出口，而不是让人误用第三次受控审查。
+test('review_limit card offers a spec change exit and says the third review only honours the approved spec',()=>{
+  for(const continuation of [null,{available:true,reason:null}]){
+    const card=reviewLimitCard(limitEvidence(),{continuation});
+    const exit=card.exits.find(e=>e.id==='spec_change');
+    assert.equal(exit?.available,true);assert.match(exit.description,/--change/);assert.match(exit.description,/supersede/);
+    const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
+    input.guidance=operatorGuidance(input,{protocol:'v2'});
+    assert.match(guidanceText(input),/spec_change（/);
+    if(continuation)assert.match(card.exits.find(e=>e.id==='review_continuation').description,/只认已批准规格/);
+  }
+  const rejected=result('blocked','review_continuation_rejected','none',{identity:{...identity,attempt:2},reviewLimitCard:reviewLimitCard(limitEvidence())});
+  rejected.guidance=operatorGuidance(rejected,{protocol:'v2'});assert.match(rejected.guidance.nextStep,/规格本身/);
+});

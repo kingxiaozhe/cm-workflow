@@ -962,7 +962,7 @@ beforeSha256使用expected原值（缺文件为null），blocked要求空edits�
 首次审查要求修改时，沿 runner 的既有第 2 轮执行修复和 fresh Review；第二轮仍要求修改
 则以 `review_limit` 停止，不创建第三轮。请求、回执、来源声明与当前材料仍逐轮核对。
 停在 `review_limit` 时结果带只读的 `reviewLimitCard`（驾驶员同时打印）：最后一轮审查包的检查实跑结果与改动清单、
-两轮审查意见对照（第 2 轮落在第 1 轮已指出文件的条数），以及出口：supersede 重开、第三次受控审查（新版单任务运行、
+两轮审查意见对照（第 2 轮落在第 1 轮已指出文件的条数），以及出口：supersede 重开、规格变更后重开（意见指向规格本身时先 `cm-prd --change` 再 supersede；审查只认已批准规格，对话里批准的例外不算）、第三次受控审查（只修实现；新版单任务运行、
 每任务一次，否则写明不可用原因；批次成员不提供）、人工补正（对 cm-ai 运行固定不适用）。数据只取运行回放的回执与审查包，
 读不到的逐项列在 `missing`；卡片 `authorizationGranted:false`、不派发调用，也不改变两轮上限。
 第三次受控审查不通过时停在 `review_continuation_rejected`，同样展示决策卡。
