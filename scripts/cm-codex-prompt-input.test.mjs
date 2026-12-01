@@ -19,7 +19,8 @@ const INPUT_LIMIT=1048576,marker='\n<cm-review-data-json>\n';
 // clause added after #223, so its digest differs from the #223-era value.
 // Re-pinned deliberately when the reviewer instructions gained the requirement-evidence rule,
 // and again when they gained the cm-host-replay-v1 rule (host-observed baseline/red record).
-const LEGACY_PREFIX_SHA='e84123f370deb7d48eeade10e6ebdae84950f569d52c4e81e5718e0a6ae837c3';
+// Re-pinned deliberately when the verdict rules required a concrete reachable input for every P0-P2 finding (bd972a8).
+const LEGACY_PREFIX_SHA='9cfb8912d9323c181e53982183804b4ba153fb6757298350135911556c0539f8';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const checks=[{id:'unit',command:['node','synthetic-unit.mjs'],outcome:'passed',exitCode:0,evidence:'Synthetic unit evidence, not a command execution'},
   {id:'boundary',command:['node','synthetic-boundary.mjs'],outcome:'passed',exitCode:0,evidence:'Synthetic boundary evidence, not a provider call'}];
