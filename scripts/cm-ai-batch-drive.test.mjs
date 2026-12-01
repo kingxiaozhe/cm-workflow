@@ -134,6 +134,19 @@ test('real batch host advances with authored edit and actual check, then resumes
   const again=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'advance');
   assert.equal(again.status,0,again.stderr);
 });
+// Dogfood 2026-12-01: a check that prints (npm test always does) failed every batch
+// with output_capture_failed, because the driver's output callback returned a value.
+test('a batch check that prints output passes and its output reaches the driver stderr',t=>{
+  const f=fixture(t);prepared(f);
+  const loud=[process.execPath,'-e',"console.log('loud check stdout');console.error('loud check stderr')"];
+  const run=f.drive(f.plan({checks:{'1.work/T-001':[{id:'loud',command:loud}]}}),'advance');
+  assert.equal(run.status,0,run.stderr);
+  assert.doesNotMatch(run.stdout,/develop_checks_not_passed|output_capture_failed/,run.stdout);
+  assert.notEqual(JSON.parse(run.stdout).result.state,'blocked',run.stdout);
+  assert.match(run.stderr,/\[check\] 检查结束 loud: passed \(exit 0\)/,'the loud check itself passed');
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stdout\] loud check stdout/);
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stderr\] loud check stderr/);
+});
 // Executor release (0.22.0): a batch's first row names the release that started it;
 // a batch started by a newer release is refused before anything is written.
 test('batch_start records the starting executor release and a newer one is refused on resume',t=>{
