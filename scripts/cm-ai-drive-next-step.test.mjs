@@ -20,8 +20,6 @@ const verdictOf=line=>{
 // step that still had session-owned work, so the user had to type "继续".
 test('session-owned stops say continue and forbid ending the turn',()=>{
   for(const [input,options] of [
-    [row('run_done','run_done','none',{outcome:'finalized'}),{protocol:'v2'}],
-    [row('run_done','run_done','none',{outcome:'finalized'}),{protocol:'legacy'}],
     [row('changes_requested','revision_answer_required','none',{outcome:'awaiting'}),{protocol:'v2'}],
     [row('blocked','develop_checks_not_passed','resume'),{protocol:'v2'}],
     [row('blocked','check_answer_missing','resume'),{protocol:'legacy'}],
@@ -48,6 +46,14 @@ test('anything the host does not mark as session repair goes to the user',()=>{
     const line=cmAiNextStep(input,options);
     assert.equal(verdictOf(line),'需要你',line);
     assert.doesNotMatch(line,/不要结束本轮/);
+  }
+});
+
+// run_done is the session boundary: the line must defer to it, never chain the next task.
+test('a finished single task is done and points at the session-boundary verdict',()=>{
+  for(const protocol of ['v2','legacy']){
+    const line=cmAiNextStep(row('run_done','run_done','none',{outcome:'finalized'}),{protocol});
+    assert.equal(verdictOf(line),'完成',line);assert.match(line,/会话边界/);assert.doesNotMatch(line,/不要结束本轮/);
   }
 });
 
@@ -82,7 +88,7 @@ driveHost({host:${JSON.stringify(host)},args:[],cwd:${JSON.stringify(root)},oper
     assert.equal(run.status,0,run.stderr);
     assert.equal(JSON.parse(run.stdout).result.state,'run_done','stdout stays one JSON result');
     const last=run.stderr.trimEnd().split('\n').at(-1);
-    if(withNext)assert.equal(verdictOf(last),'继续',run.stderr);
+    if(withNext)assert.equal(verdictOf(last),'完成',run.stderr);
     else assert.ok(!run.stderr.includes(NEXT_STEP_PREFIX),'other drivers print no verdict');
   }
 });

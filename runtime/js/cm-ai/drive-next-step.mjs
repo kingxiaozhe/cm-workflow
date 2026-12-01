@@ -26,8 +26,10 @@ export function cmAiNextStep(row,{surface='single',protocol='legacy'}={}){
     return askUser(`批次停在 ${codeOf(result)}，按上面的恢复指引处理`);
   }
   if(result.workflow!=='cm-ai')return askUser('结果不是 cm-ai 运行结果');
+  // run_done is the documented session boundary (runtime/model-efficiency.md):
+  // defer to its verdict instead of chaining the next task in this session.
   if(result.state==='run_done')
-    return keepGoing('本任务已收尾；tasks.md 还有未勾选任务时，立即为下一个任务新建运行（或改用批次入口），全部勾选后才向用户汇报');
+    return line('完成','本任务已收尾；按上面的「会话边界」结论汇报并停下（想连跑多个任务时用批次入口，任务之间不停）');
   if(result.state==='changes_requested'&&result.code==='revision_answer_required')
     return protocol==='v2'
       ?keepGoing('首轮审查要求修改；读取 r1 findings、修订代码、写 answers/develop-a2.json，再以 resume 运行 advance')
