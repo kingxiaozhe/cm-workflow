@@ -1059,6 +1059,9 @@ async function main(){
   // (host_ready) and before the operation is sent: a failure never becomes an
   // unknown develop effect, and the host's own launch validation came first.
   if(plan.mode==='create')printHandoff(definition.specsDir);
+  // dogfood 2026-11-30（问题 11）：create 下的 status 也会建出运行记录并冻结配置指纹，之后直接改 workflow 配置会报 fingerprint_mismatch。
+  if(plan.mode==='create'&&operation==='status'&&!fs.existsSync(path.join(definition.specsDir,'.reviews','.execution',definition.identity.runId,'state.json')))
+    stderr('[drive] 注意：create 模式的 status 会建出本运行记录并冻结当前配置；之后要改 QA 配置，按 js-host-qa-recovery.md「QA 配置修订」用 --revise-qa-config 恢复原运行，直接改配置再启动会报 fingerprint_mismatch。');
   driveHost({host:HOST,args:[...buildCmAiDriveHostArgs(plan,permissions,config,loaded.control?.file),...(loaded.holdRevision?['--hold-revision']:[])],cwd:definition.codeProject,operation,request,
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),

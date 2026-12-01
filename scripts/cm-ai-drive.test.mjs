@@ -608,8 +608,10 @@ test('driver forwards --feature for a later approved feature and --review-runtim
   const bound=['--feature','1.work','--review-runtime','claude'];
   const created=f.drive(f.plan({...bare,permissions:bound}),'status');
   assert.equal(created.status,0,created.stderr);assert.equal(fs.existsSync(f.store),true);
+  // dogfood 2026-11-30（问题 11）：create 下的 status 建出记录时先提醒配置已冻结；已有记录的 resume 不再提醒。
+  assert.match(created.stderr,/create 模式的 status 会建出本运行记录并冻结当前配置/);
   const resumed=f.drive(f.plan({...bare,mode:'resume',permissions:bound}),'status');
-  assert.equal(resumed.status,0,resumed.stderr);
+  assert.equal(resumed.status,0,resumed.stderr);assert.doesNotMatch(resumed.stderr,/冻结当前配置/);
   const unbound=f.drive(f.plan({...bare,mode:'resume'}),'status');
   assert.notEqual(unbound.status,0);assert.match(unbound.stdout+unbound.stderr,/fingerprint_mismatch/);
 });
