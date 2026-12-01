@@ -147,26 +147,6 @@ test('a batch check that prints output passes and its output reaches the driver 
   assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stdout\] loud check stdout/);
   assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stderr\] loud check stderr/);
 });
-// Guard for the same class: host-check refuses an onOutput callback that returns a
-// value. Every onOutput property under scripts/ and runtime/ (recursively, tests
-// excluded) must be an inline ({…})=>{…} whose braced body has no `return value`.
-// Fix a hit by writing the callback as ({stream,chunk})=>{ …; }.
-test('every host-check onOutput callback is an inline braced body that returns nothing',()=>{
-  const root=fileURLToPath(new URL('..',import.meta.url)),hits=[];
-  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name))
-    :entry.name.endsWith('.mjs')&&!entry.name.endsWith('.test.mjs')?[path.join(dir,entry.name)]:[]);
-  for(const file of [...walk(path.join(root,'scripts')),...walk(path.join(root,'runtime'))]){
-    const text=fs.readFileSync(file,'utf8'),name=path.relative(root,file);
-    for(const match of text.matchAll(/onOutput\s*:/g)){
-      const rest=text.slice(match.index+match[0].length),head=rest.match(/^\s*(?:async\s*)?\(\s*\{[^)]*\}\s*\)\s*=>\s*\{/);
-      if(!head){hits.push(`${name}: not an inline ({…})=>{…}`);continue;}
-      let depth=0,at=head[0].length-1,body='';
-      for(;at<rest.length;at++){const char=rest[at];if(char==='{')depth++;else if(char==='}'&&--depth===0)break;body+=char;}
-      if(/\breturn\b\s*[^\s;}]/.test(body))hits.push(`${name}: returns a value`);
-    }
-  }
-  assert.deepEqual(hits,[],'onOutput must be ({stream,chunk})=>{ … } and return nothing (host-check needs undefined)');
-});
 // Executor release (0.22.0): a batch's first row names the release that started it;
 // a batch started by a newer release is refused before anything is written.
 test('batch_start records the starting executor release and a newer one is refused on resume',t=>{

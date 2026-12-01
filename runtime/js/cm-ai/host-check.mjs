@@ -100,8 +100,10 @@ export function createHostCheck({cwd,commands,timeoutMs=60000,specsRoot=null,out
             if(onOutput){
               try{
                 const returned=onOutput({stream:streamName,chunk:Buffer.from(chunk)});
-                if(types.isPromise(returned))Promise.prototype.then.call(returned,()=>{},()=>{});
-                need(returned===undefined);
+                // An async callback cannot be awaited here, so its capture is not guaranteed:
+                // refuse it. Any other return value is ignored (a stray `stream.write(...)`
+                // result once failed every printing check in batch runs).
+                if(types.isPromise(returned)){Promise.prototype.then.call(returned,()=>{},()=>{});need(false);}
               }
               catch{stop('output_capture_failed');return;}
             }
