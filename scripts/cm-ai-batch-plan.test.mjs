@@ -558,6 +558,9 @@ test('a config error message keeps only known field names, fixed wording and lin
     // Codex 第七轮：用户级文件读取失败时没有 runtimes.yml: 前缀，要能看出是用户级那份。
     ['/tmp/x y/runtimes.yml: configuration exceeds 65536 bytes','用户级 runtimes.yml: configuration exceeds 65536 bytes'],
     ['/tmp/x y/runtimes.yml: configuration must be a regular file','用户级 runtimes.yml: configuration must be a regular file'],
+    // Codex 第八轮：根目录下的用户级文件、lstat 阶段的读取失败也要指出用户级 runtimes.yml。
+    ['/runtimes.yml: configuration exceeds 65536 bytes','用户级 runtimes.yml: configuration exceeds 65536 bytes'],
+    ["user.runtimes: EACCES: permission denied, lstat '/tmp/x y/runtimes.yml'",'user.runtimes: 用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
     ["/tmp/x y/runtimes.yml: EACCES: permission denied, open '/tmp/x y/runtimes.yml'",'用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
     // Codex 第七轮：未知键名写成「路径: 安全句」的样子，曾被当成安全诊断显示。
     ['config has unknown field(s): note: config.project.type must be one of: Demo.PrivateTeam','config has unknown field(s)（字段名不回显）'],

@@ -61,10 +61,12 @@ export function redactConfigMessage(raw){
   // message that starts with an absolute path is readConfigText on the user-level runtimes.yml.
   const oversized=/^configuration file exceeds (\d+) bytes: /.exec(message);
   if(oversized)return `${head}项目配置文件 configuration file exceeds ${oversized[1]} bytes（路径不回显）`;
-  if(/^(?:\/|[A-Za-z]:\\).*?[\/\\]runtimes\.yml: /.test(message)){
+  if(/^(?:\/|[A-Za-z]:\\)(?:.*?[\/\\])?runtimes\.yml: /.test(message)){
     const tail=/: (configuration must be a regular file|configuration exceeds \d+ bytes)$/.exec(message);
     return tail?`${head}用户级 runtimes.yml: ${tail[1]}`:`${head}用户级 runtimes.yml 读取失败（路径与系统原文不回显）`;
   }
+  // "user.runtimes: " wraps only the lstat failure of the user-level file (loadUserRuntimes).
+  if(head.endsWith('user.runtimes: '))return `${head}用户级 runtimes.yml 读取失败（路径与系统原文不回显）`;
   const unknown=new RegExp(`^(${FIELD}) has unknown field\\(s\\): `).exec(message);
   if(unknown)return `${head}${unknown[1]} has unknown field(s)（字段名不回显）`;
   if(/: (?:credential fields|secret-like values) are forbidden$/.test(message))return '有凭证字段名或疑似密钥的值（位置不回显）';
