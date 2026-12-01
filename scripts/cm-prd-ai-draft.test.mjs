@@ -182,6 +182,16 @@ test('round 2: the card text is the spec text, fences close like Markdown, no ex
   // Round 4: a sibling「技术决策」heading does not join two sections into one table.
   assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 选项 | 理由 |\n## 第二组技术决策\n| --- | --- | --- |\n| a | b | c |'),[csv]),
     code(/prd_ai_draft_design_basis_missing/));
+  // Backfill review 2026-11-30: Markdown renders these as code or as another
+  // section, so they are not a technical decision.
+  for(const content of ['## 技术决策\n\n    - 文档结构：单页（需求第 2 节）','## 技术决策\n\n    '+table.replaceAll('\n','\n    '),
+    '## 技术决策\n\t- 文档结构：单页','## 技术决策\n说明\n    - 文档结构：单页','## 技术决策\n\n其他说明\n--------\n- 文档结构：单页',
+    '技术决策\n========\n\n其他说明\n========\n- 文档结构：单页',
+    '# 设计\n\n    技术决策\n---\n- 文档结构：单页'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  for(const content of ['技术决策\n========\n\n- 文档结构：单页','## 技术决策\n\n- 文档结构：单页\n\n    理由：需求第 2 节',
+    '# 设计\n\n技术决策\n--------\n'+table,'## 技术决策\n\n- 文档结构：单页\n---\n- 其他'])
+    assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design(content),[csv]),JSON.stringify(content));
   // An empty first table does not hide a later complete one.
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 理由 |\n| --- | --- |\n\n'+table),[csv]));
   // A quoted round number in a host-written question is still shown, so it needs a label.
