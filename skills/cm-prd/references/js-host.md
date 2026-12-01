@@ -89,7 +89,7 @@ JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处
    design_ready后先按实际设计复核原9.5，发送`{requestId,operation:"select_design_reviews",draftDigest,risks}`。
    draftDigest取当前designDraft；risks逐一覆盖全部feature：`{feature,signals,evidence}`，不漏低风险项。
    signals包含greenfieldAdr、architectureOrDataFlow、newRuntimeDependencyOrToolchain、publicContractDataOrSecurity、
-   fiveOrMoreFunctions五个布尔值，evidence写实际代码/需求/设计核对依据；未知先问，不填写猜测的false。
+   fiveOrMoreFunctions五个布尔值；evidence是非空字符串数组，每项一条实际代码/需求/设计核对依据（写成单个字符串报prd_design_risk_invalid，实跑教训2026-11-30）；未知先问，不填写猜测的false。
    每会话只登记一次；登记不授权review或审批，已有design尝试不能改列低风险，不能重启会话重置。
    再save_design保存整批需求和设计；仅signals任一为true的feature用final_review（stage:design）进入原9.5，
    final_review_package只准备包，不授权调用。模式须预先选定，不在开始后改换。

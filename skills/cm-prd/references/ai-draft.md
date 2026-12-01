@@ -48,7 +48,7 @@
 {"id":"PD-1","category":"scope","topic":"本期范围","decision":"只做导出 CSV","source":"user","basis":["R1-Q1 用户答复"]}
 ```
 
-`source`：`user` 用户答复、`document` 需求文档已写明、`ai_default` AI 推荐默认（人审拍板）。`basis` 写出处，不能为空。
+`source`：`user` 用户答复、`document` 需求文档已写明、`ai_default` AI 推荐默认（人审拍板）。`basis` 是非空字符串数组，每项写一条出处。
 `openQuestions` 必须为 `[]`（还要问就回 question）。已经问过的每道题都要有对应决定：决定编号就是题号，或 `basis` 里写到该题号；漏掉报 `prd_ai_draft_decision_dropped`。
 
 ## 写进规格
@@ -65,7 +65,7 @@
 | 字段 | 要求 |
 | ---- | ---- |
 | `productDecisions` | 至少一条；分析阶段的每条决定保留核心字段 `id`、`category`、`decision`、`source` 不变（`topic`、`basis` 可改写措辞；漏掉或改写核心字段报 `prd_ai_draft_decision_dropped`）；分析和生成阶段问过的题都有对应决定；每条决定的编号和原文在当前 requirements.md「范围与覆盖核对」同一行 |
-| `aiDraftSummary` | `[{area,summary,basis}]`；必含 `task_split`，有 test-cases.json 时必含 `test_cases`；`basis` 写具体出处 |
+| `aiDraftSummary` | `[{area,summary,basis}]`；必含 `task_split`，有 test-cases.json 时必含 `test_cases`；`basis` 是非空字符串数组，每项一条具体出处（写成单个字符串报 `prd_ai_draft_summary_invalid`，实跑教训 2026-11-30） |
 
 另核对每个当前 design.md 有「技术决策」一节且写了决定（缺失报 `prd_ai_draft_design_basis_missing`）。
 审查修正的指令要求保留这两节；驾驶员在提交 `correct.json` 前按整批核对（决定可以记在同批另一个功能里；只认磁盘上已保存的规格，缺文件按空处理；用同一份磁盘快照：替换修正稿后的批次通过即放行（修正补上已有缺口也算），不通过时逐项对照已保存批次：已保存时就有、修正后仍在的缺口报「已保存的同批规格缺少…这份修正没有补上」，已保存时没有、修正后才出现的缺口报「correct.json 删掉了…」，两类同时存在时一次报全，并列出具体缺口），删掉就拒绝（宿主无法作废已记录的修正答复）。直接接宿主时，修正删掉的内容到摘要才拦下，不会放行；任务阶段不重查原样恢复的已接受设计。
