@@ -181,3 +181,11 @@ driveHost({host:${JSON.stringify(hostFile)},args:[],cwd:${JSON.stringify(root)},
     assert.deepEqual(fs.readdirSync(os.tmpdir()).filter(n=>n.startsWith(`cm-next-step-${run.pid}-`)),[],'marker removed');
   });
 }
+
+// 2026-12-01 探针：批次停住却没有指引时，下一步不能让人去找「上面的恢复指引」。
+test('a batch stop points at guidance only when there is some',()=>{
+  const stop=extra=>cmAiNextStep({result:{outcome:'blocked',code:'tool_preflight_missing',...extra}},{surface:'batch'});
+  assert.match(stop({guidance:{summary:'x'}}),/按上面的恢复指引处理/);
+  assert.match(stop({reason:'审查端是 claude'}),/按上面结果里的 reason 处理/);
+  assert.match(stop({}),/没有给出原因或恢复指引/);assert.doesNotMatch(stop({}),/恢复指引处理/);
+});

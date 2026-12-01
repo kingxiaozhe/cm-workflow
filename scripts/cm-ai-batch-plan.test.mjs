@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {createCmAiBatch,batchTaskRunId} from './cm-ai-batch-run.mjs';
-import {main} from './cm-ai-batch-plan.mjs';
+import {main,redactConfigMessage} from './cm-ai-batch-plan.mjs';
 import {planCmAiBatch,parallelSettings} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {createdByRecord} from '../runtime/js/executor-version.mjs';
@@ -468,4 +468,152 @@ test('grammar 3 session tasks: not final, several, or (defensively) grouped are 
   // The final task is never a group member; one marked session is still listed alone.
   const plan=project(t,chain([3]),{taskGrammar:3}).plan();
   assert.ok(plan.groups.every(group=>!group.includes('T-003')));assert.deepEqual(plan.config.batch.memberDevelopment,{'1.work/T-003':'session'});
+});
+
+// 2026-12-01 探针实跑：.cm-workflow.yml 读取失败只输出 {"error":{"code":"batch_plan_failed"}}，真实原因丢失。
+test('a project config error keeps its message as the reason',t=>{
+  const f=project(t,diamond());
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 2\n');
+  const writes=[];const original=process.stderr.write.bind(process.stderr);
+  process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  let code;try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;}
+  assert.equal(code,1);const {error}=JSON.parse(writes.join(''));
+  assert.equal(error.code,'batch_plan_failed');
+  assert.match(error.reason,/config\.version must equal integer 1/);assert.match(error.reason,/\.cm-workflow\.yml/);
+  // A parser error that would quote the file's own text keeps only its fixed prefix.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 1\nroles: {fixture-private-value}\n');
+  writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;}
+  assert.equal(code,1);const quoted=JSON.parse(writes.join('')).error;
+  assert.match(quoted.reason,/项目工作流配置无效：invalid inline mapping item（原文不回显）/);assert.doesNotMatch(quoted.reason,/fixture-private-value/);
+  // The user-level runtimes.yml error carries a file prefix; it is cut the same way.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),'version: 1\n');
+  const home=path.join(f.root,'user-home');fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home,'runtimes.yml'),'version: 1\nroles: {fixture-private-value}\n');
+  const saved=process.env.CM_WORKFLOW_HOME;process.env.CM_WORKFLOW_HOME=home;
+  writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;if(saved===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=saved;}
+  assert.equal(code,1);const user=JSON.parse(writes.join('')).error;
+  assert.match(user.reason,/invalid inline mapping item（原文不回显）/,user.reason);assert.doesNotMatch(user.reason,/fixture-private-value/);
+  // Codex 第三轮：原文里写上 "invalid JSON near byte 7" 曾让整条消息跳过截断。
+  fs.writeFileSync(path.join(home,'runtimes.yml'),'version: 1\nruntimes: {fixture-private-value invalid JSON near byte 7}\n');
+  writes.length=0;process.env.CM_WORKFLOW_HOME=home;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;if(saved===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=saved;}
+  assert.equal(code,1);const tail=JSON.parse(writes.join('')).error;
+  assert.match(tail.reason,/（原文不回显）/,tail.reason);assert.doesNotMatch(tail.reason,/fixture-private-value/);
+  // A genuine byte-position JSON error keeps its position.
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.json'),'{"version":1} x');
+  fs.rmSync(path.join(f.codeProject,'.cm-workflow.yml'));
+  writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+  finally{process.stderr.write=original;}
+  assert.equal(code,1);assert.match(JSON.parse(writes.join('')).error.reason,/invalid JSON near byte \d+。/);
+  // Codex 第四轮：键名、字段路径和文件路径也会被拼进报错；只放行已知字段名与固定文案。
+  for(const [text,shown] of [
+    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":true}',/config has unknown field\(s\)（字段名不回显）/],
+    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":1,"g\\u0068p_FIXTUREONLY123456":2}',/有重复的键（键名不回显）/],
+    ['{"version":1,"roles":{"g\\u0068p_FIXTUREONLY123456":{"password":"x"}}}',/有凭证字段名或疑似密钥的值（位置不回显）/],
+  ]){
+    fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.json'),text);
+    writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+    try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+    finally{process.stderr.write=original;}
+    assert.equal(code,1);const {reason}=JSON.parse(writes.join('')).error;
+    assert.match(reason,shown,reason);assert.doesNotMatch(reason,/FIXTUREONLY|password/,reason);
+  }
+});
+
+test('a config error message keeps only known field names, fixed wording and line numbers',()=>{
+  for(const [message,expected] of [
+    ['config.version must equal integer 1','config.version must equal integer 1'],
+    ['runtimes.yml: user.preset must be one of: claude-only, codex-only','runtimes.yml: user.preset must be one of: claude-only, codex-only'],
+    ["line 3: expected 'key: value'","line 3: expected 'key: value'"],
+    ['config.policies.tests must be a non-empty list of logic/commands/browser','config.policies.tests must be a non-empty list of logic/commands/browser'],
+    ['/tmp/fixture-proj/.cm-workflow.yml: EACCES: permission denied','配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    ['cannot read configuration /tmp/fixture/x.yml: boom','配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    ['line 4: duplicate key "ghp_x"','line 4: 有重复的键（键名不回显）'],
+    ['config.ghp_FIXTURE.inner: secret-like values are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
+    ['unknown workflow role: ghp_FIXTURE','配置格式或字段不合法（原文含用户写的内容，不回显）'],
+    // Codex 第五轮：截断后引号不闭合、键名含空格或方括号、路径含空格，都曾漏出原文。
+    ['line 2: duplicate key "PRIVATE_PART: suffix"','line 2: 有重复的键（键名不回显）'],
+    ['duplicate JSON object key "PRIVATE_PART: suffix"','有重复的键（键名不回显）'],
+    ['config.roles.private team.password: credential fields are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
+    ['config.roles[x PRIVATE].a: secret-like values are forbidden','有凭证字段名或疑似密钥的值（位置不回显）'],
+    ['user.runtimes: /cm-probe/Private Folder/runtimes.yml: EISDIR','user.runtimes: 用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
+    ['line 5: missing value for "PRIVATE_PART"','line 5: 缺少值（键名不回显）'],
+    // 正常诊断保留定位信息。
+    ['config.roles.coder.model must be a non-empty string','config.roles.coder.model must be a non-empty string'],
+    ['config.project.type must be one of: generic, web','config.project.type must be one of: generic, web'],
+    ["invalid JSON: expected ':'","invalid JSON: expected ':'"],
+    ['config.roles has unknown field(s): PRIVATE_PART','config.roles has unknown field(s)（字段名不回显）'],
+    ['roles.reviewer.adapter claude-cli needs the claude runtime, but runtimes.available declares codex','roles.reviewer.adapter claude-cli needs the claude runtime, but runtimes.available declares codex'],
+    ['invalid inline mapping item: PRIVATE_PART','invalid inline mapping item（原文不回显）'],
+    // Codex 第六轮：多份配置、超长和带大写的合法选项要能看出该查哪里。
+    ['multiple CM workflow configs found: .cm-workflow.json, .cm-workflow.yml','multiple CM workflow configs found: .cm-workflow.json, .cm-workflow.yml'],
+    ['configuration file exceeds 65536 bytes: /tmp/x y/.cm-workflow.yml','项目配置文件 configuration file exceeds 65536 bytes（路径不回显）'],
+    // Codex 第七轮：用户级文件读取失败时没有 runtimes.yml: 前缀，要能看出是用户级那份。
+    ['/tmp/x y/runtimes.yml: configuration exceeds 65536 bytes','用户级 runtimes.yml: configuration exceeds 65536 bytes'],
+    ['/tmp/x y/runtimes.yml: configuration must be a regular file','用户级 runtimes.yml: configuration must be a regular file'],
+    // Codex 第八轮：根目录下的用户级文件、lstat 阶段的读取失败也要指出用户级 runtimes.yml。
+    ['/runtimes.yml: configuration exceeds 65536 bytes','用户级 runtimes.yml: configuration exceeds 65536 bytes'],
+    ["user.runtimes: EACCES: permission denied, lstat '/tmp/x y/runtimes.yml'",'user.runtimes: 用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
+    ["/tmp/x y/runtimes.yml: EACCES: permission denied, open '/tmp/x y/runtimes.yml'",'用户级 runtimes.yml 读取失败（路径与系统原文不回显）'],
+    // Codex 第七轮：未知键名写成「路径: 安全句」的样子，曾被当成安全诊断显示。
+    ['config has unknown field(s): note: config.project.type must be one of: Demo.PrivateTeam','config has unknown field(s)（字段名不回显）'],
+    ['runtimes.yml: user has unknown field(s): x: config.version must equal integer 1','runtimes.yml: user has unknown field(s)（字段名不回显）'],
+    ['config.roles.external_expert.model_policy must be one of: auto, strict-Pro','config.roles.external_expert.model_policy must be one of: auto, strict-Pro'],
+    ['preset must be one of: claude-only, codex-only','preset must be one of: claude-only, codex-only'],
+  ])assert.equal(redactConfigMessage(message),expected,message);
+});
+
+// 守卫：cm-workflow-config.mjs 里任何报错模板，插值位置填上用户内容都不得回显（Codex 第一至七轮的同类泄露）。
+// Each slot gets a strong canary and a plain lowercase word. A slot may show the plain word only
+// when it is listed here by its exact template and slot index, with why the parser itself
+// produces that value; a new or changed template is checked strictly (Codex round 7: exempting
+// by variable name let a user key through).
+const CODE_DERIVED=new Map([
+  // rejectUnknown/requireMapping/requireString are called with code-written locations only.
+  ['${location} has unknown field(s): ${unknown.join(\', \')}',[0]],
+  ['${location} must be a mapping',[0]],['${location} must be a non-empty string',[0]],
+  ['${location} contains unsupported characters',[0]],
+  // Choices are code constants.
+  ['${location} must be one of: ${[...choices].sort().join(\', \')}',[0,1]],
+  ['preset must be one of: ${Object.keys(RUNTIME_PRESETS).join(\', \')}',[0]],
+  // validateRaw/validateEffective iterate roles only after rejectUnknown(ROLE_NAMES); adapter
+  // values pass requireString(ADAPTERS) first; runtimes come from CLI_ADAPTER_RUNTIME.
+  ['config.roles.${role}.adapter cannot be external-browser; only external_expert may use the external browser',[0]],
+  ['config.roles.${role}.adapter browser is reserved for browser_qa',[0]],
+  ['config.roles.${role}.source browser is reserved for external_expert',[0]],
+  ['config.roles.${role}.enabled must be boolean',[0]],
+  ['roles.${role}.adapter cannot be external-browser; only external_expert may use it',[0]],
+  ['roles.${role}.adapter browser is reserved for browser_qa',[0]],
+  ['roles.${role}.source browser is reserved for external_expert',[0]],
+  ['roles.${role}.adapter ${roleData.adapter} needs the ${runtime} runtime, but runtimes.available declares ${available}',[0,1,2,3]],
+  ['roles.coder and roles.reviewer both resolve to ${coder}; with runtimes.available both, review must run on the other runtime',[0]],
+]);
+test('no ConfigError template echoes an interpolated value through the batch plan reason',()=>{
+  const source=fs.readFileSync(new URL('./cm-workflow-config.mjs',import.meta.url),'utf8');
+  const calls=[...source.matchAll(/\bConfigError\s*\(/g)].length;
+  const templates=[...source.matchAll(/new ConfigError\(`([^`]*)`\)/g)].map(match=>match[1]);
+  const plain=[...source.matchAll(/new ConfigError\(('[^']*'|"[^"]*")\)/g)].map(match=>match[1].slice(1,-1));
+  // 'text'+expr concatenation becomes a template with one slot.
+  const joined=[...source.matchAll(/new ConfigError\('([^']*)'\+(.+?)\);/g)].map(match=>`${match[1]}\${${match[2]}}`);
+  assert.equal(templates.length+plain.length+joined.length,calls,'ConfigError 有守卫不认识的写法：写成 new ConfigError(`模板`)、纯字符串或 \'文字\'+表达式，或扩展本守卫');
+  const strong='CANARY x: "q" /p a]b.c',weak=['canary_private','canaryprivate'],leaks=[];
+  for(const template of [...templates,...joined]){
+    const slots=template.match(/\$\{[^}]*\}/g)??[];
+    for(let target=0;target<slots.length;target++){
+      for(const canary of [strong,...(CODE_DERIVED.get(template)?.includes(target)?[]:weak)]){
+        let slot=0;const message=template.replace(/\$\{[^}]*\}/g,()=>slot++===target?canary:'config');
+        for(const wrapped of [message,`runtimes.yml: ${message}`,`line 3: ${message}`,`/tmp/x y/runtimes.yml: ${message}`])
+          if(/canary/i.test(redactConfigMessage(wrapped)))leaks.push(`${template} [${target}] → ${redactConfigMessage(wrapped)}`);
+      }
+    }
+  }
+  assert.deepEqual(leaks,[]);
+  for(const message of plain)assert.doesNotMatch(redactConfigMessage(message),/canary/i);
 });
