@@ -178,6 +178,18 @@ test(`trusted host execution uses the same entry and sole gate: ${mode} nested=$
     if(repaired)assert.equal(JSON.parse(stdout).result.identity.attempt,2);
     if(mode==='spec_drift')assert.equal(JSON.parse(stdout).result.code,'spec_drift');
     if(mode==='review_limit')assert.equal(JSON.parse(stdout).result.code,'review_limit');
+    if(mode==='review_limit'){
+      // Decision card built from the replayed journal: both rounds, the real check
+      // run and the changed files; read-only and with no third round offered.
+      const card=JSON.parse(stdout).result.reviewLimitCard;
+      assert.equal(card.authorizationGranted,false);assert.equal(card.dispatchedCalls,0);assert.deepEqual(card.missing,[]);
+      assert.deepEqual(card.rounds.map(r=>[r.attempt,r.verdict,r.findings[0].path]),[[1,'changes_requested','a.js'],[2,'changes_requested','a.js']]);
+      assert.equal(card.rounds[1].findings[0].sameFileAsRound1,true);
+      assert.deepEqual(card.checks,{fromAttempt:2,fromReview:2,items:[{id:'content',outcome:'passed'}]});
+      assert(card.changes.items.some(c=>c.path==='a.js'&&c.kind==='modified'));
+      assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['review_continuation',false],['human_correction',false]]);
+      assert.equal(JSON.parse(stdout).result.guidance.recoveryOperation,null);
+    }
     assert.equal(fs.readFileSync(path.join(f.specsDir,'1.login','tasks.md'),'utf8').includes('[x]'),completed);
     assert(fs.existsSync(path.join(f.specsDir,'.reviews','login-T-001-a1-handoff.json')));
     assert.equal(f.invoke('resume',[request('status')]).status,1);
@@ -341,6 +353,20 @@ test('duplicate paths reject before writes and a genuine empty initializer can r
     const resumed=f.invoke('resume',[request('status')]);assert.equal(resumed.status,0,resumed.stderr);
     assert.equal(resumed.rows[0].result.state,'pending_review');
   }));
+
+// Reviews q1/q2: the N6 cadence a created runner freezes. A new batch's member keeps
+// feature-v1 even when it resumes an empty store; a pre-qa_cadence batch never gets it.
+test('runner QA cadence choice for created, empty-store and batch member runs',async()=>{
+  const {runnerQaCadence}=await import('./cm-ai-run.mjs');
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'create'}),{});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'resume'}),{qaCadence:false});
+  assert.deepEqual(runnerQaCadence({runnerMode:'resume',mode:'resume'}),{});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'resume',batchQaCadence:'feature-v1'}),{});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'create',batchQaCadence:'legacy'}),{qaCadence:false});
+  assert.deepEqual(runnerQaCadence({runnerMode:'create',mode:'resume',batchQaCadence:'legacy'}),{qaCadence:false});
+  assert.deepEqual(runnerQaCadence({runnerMode:'resume',mode:'resume',batchQaCadence:'legacy'}),{});
+  assert.throws(()=>runnerQaCadence({runnerMode:'create',mode:'create',batchQaCadence:'other'}),/batchQaCadence/);
+});
 
 test('configuration object key order does not change durable identity', {skip:!platform},()=>fixture(async f=>{
   assert.equal(f.invoke('create',[request('status')]).status,0);

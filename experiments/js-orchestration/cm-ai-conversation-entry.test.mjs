@@ -512,6 +512,62 @@ test(`dynamic host QA decision binds the generated package: ${mode}`,()=>fixture
   }else{release?.();await new Promise(resolve=>setImmediate(resolve));assert(!fs.existsSync(log));}
 }));
 
+// feature-v1: the run's frozen cadence reaches the decision, and a QA triggered by
+// five_tasks_without_qa alone prepares the periodic plan; older runs change nothing.
+// feature-v1 also asks for the acceptance coverage notes (step 4).
+for(const [name,cadence,reason,expected] of [['new periodic','feature-v1','five_tasks_without_qa',[{periodic:true,coverage:true}]],
+  ['new completion','feature-v1','feature_complete,five_tasks_without_qa',[{coverage:true}]],['older run',null,'five_tasks_without_qa',[undefined]]])
+test(`QA cadence reaches the decision and the plan: ${name}`,()=>fixture(async({root,specsDir,codeProject})=>{
+  const packageDigest='a'.repeat(64),prepared=[],started=[];
+  const completed={state:'fixture_completed',code:null,identity,packageDigest};
+  const runner={status:()=>completed,executeEffect:async()=>assert.fail('no dispatch'),cancel:()=>completed,run:async()=>completed,
+    ...(cadence===null?{}:{qaCadence:()=>cadence})};
+  const {createCmAiConversationEntry}=await import('./cm-ai-conversation-entry.mjs');
+  const entry=createCmAiConversationEntry({specsDir,codeProject,feature:'1.login',identity,runner,qaLogHome:path.join(root,'logs'),
+    qaDecisionProvider:{timeoutMs:1000,decide:async request=>{
+      assert.deepEqual(request,{specsDir,codeProject,feature:'1.login',identity,packageDigest,changedFiles:{paths:[],source:'unavailable'},
+        ...(cadence===null?{}:{qaCadence:cadence})});
+      return qaDecision('triggered',packageDigest,{reason,score:null,at:'2026-09-04T19:00:00Z'});}},
+    qaExecutor:{mode:'commands',caseCount:1,timeoutMs:1000,
+      run:async()=>{
+        started.push(JSON.parse(fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').at(-1)));
+        const report=path.join(specsDir,'.reviews','qa-execution.md');fs.mkdirSync(path.dirname(report),{recursive:true});
+        fs.writeFileSync(report,'# Isolated QA evidence\n');return {result:'PASS',passed:1,failed:0,blocked:0,report};},
+      prepare:choice=>{prepared.push(choice);return {mode:'commands',caseCount:1,configuration:{plan:{deferred_cases:[],
+        ...(choice?.periodic?{periodic_deferred_cases:[{id:'TC-009'}]}:{}),
+}}};}}});
+  assert.equal((await entry.handle(operation('advance'))).code,'qa_passed');
+  assert.deepEqual(prepared,expected);
+  // The notes stay out of the start row (review s4: it has a size limit).
+  assert.equal(Object.keys(started[0]).some(key=>key.startsWith('acceptance')),false);
+  // The start row records the periodic deferral the project gate reads.
+  assert.equal(started[0].phase,'start');
+  assert.deepEqual(started[0].periodic_deferred_cases,expected[0]?.periodic?[{id:'TC-009'}]:undefined);
+}));
+
+// feature-v1: a BLOCKED QA result carries the report's plain-language needs; older runs never.
+for(const cadence of ['feature-v1',null])test(`a BLOCKED QA result names what is missing: cadence ${cadence}`,()=>fixture(async({root,specsDir,codeProject})=>{
+  const packageDigest='a'.repeat(64);
+  const completed={state:'fixture_completed',code:null,identity,packageDigest};
+  const runner={status:()=>completed,executeEffect:async()=>assert.fail('no dispatch'),cancel:()=>completed,run:async()=>completed,
+    ...(cadence===null?{}:{qaCadence:()=>cadence})};
+  const needs=[{need:'test_command_missing',detail:'没有声明项目测试命令；在 workflow 配置的 QA commands 里补上',cases:['commands-unavailable']}];
+  const {createCmAiConversationEntry}=await import('./cm-ai-conversation-entry.mjs');
+  const entry=createCmAiConversationEntry({specsDir,codeProject,feature:'1.login',identity,runner,qaLogHome:path.join(root,'logs'),
+    qaDecisionProvider:{timeoutMs:1000,decide:async()=>qaDecision('triggered',packageDigest,{reason:'feature_complete',score:null,at:'2026-09-04T19:00:00Z'})},
+    qaExecutor:{mode:'commands',caseCount:1,timeoutMs:1000,
+      run:async invocation=>{
+        const report=path.join(specsDir,'.reviews',`${invocation.testRunId}-execution.md`);fs.mkdirSync(path.dirname(report),{recursive:true});
+        fs.writeFileSync(report,'# CM QA execution report\n\n## deferred_cases\n\n[]\n\n'
+          +`## notes/blocked_needs\n\n${JSON.stringify(needs,null,2)}\n\n`
+          +`## commands-unavailable\n\n${JSON.stringify({id:'commands-unavailable',kind:'commands',verdict:'BLOCKED',evidence:['No declared project test command']},null,2)}\n`);
+        return {result:'BLOCKED',passed:0,failed:0,blocked:1,report};},
+      prepare:()=>({mode:'commands',caseCount:1,configuration:{plan:{deferred_cases:[]}}})}});
+  const result=await entry.handle(operation('advance'));
+  assert.equal(result.code,'qa_result_blocked');
+  assert.deepEqual(result.qaBlockedNeeds,cadence===null?undefined:needs);
+}));
+
 test('feature completion requires QA even when the host proposes a low-score skip',()=>fixture(async({root,specsDir,codeProject})=>{
   const packageDigest='a'.repeat(64);
   fs.writeFileSync(path.join(specsDir,'1.login','tasks.md'),'- [x] T-001: implement login\n');

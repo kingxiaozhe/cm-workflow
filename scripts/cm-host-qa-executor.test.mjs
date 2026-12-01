@@ -10,7 +10,8 @@ import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {createHostQaDecisionProvider} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {createHostQaExecutor} from '../runtime/js/cm-ai/host-qa-executor.mjs';
-import {recordCmAiQaDecision,recordCmAiQaRun,inspectCmAiQaResult,readCmAiQaRunRound} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
+import {recordCmAiQaDecision,recordCmAiQaRun,inspectCmAiQaResult,readCmAiQaRunRound,readCmAiQaBlockedNeeds} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
+import {qaBlockedNeeds,composeQaReport,QA_NOTES_OMITTED} from '../runtime/js/cm-ai/qa-plan-notes.mjs';
 
 function fixture() {
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-qa-exec-')));
@@ -463,6 +464,176 @@ function plannedExecutor(options) {
   const executor=createHostQaExecutor(options);
   return {...executor,...executor.prepare()};
 }
+
+// feature-v1 periodic QA (five_tasks_without_qa alone): browser cases wait for the
+// feature-completion QA; logic cases and commands still run mid-feature.
+test('periodic QA defers browser cases mid-feature, never at completion or when nothing else is left',async()=>{
+  const f=fixture();
+  try{
+    const tasks=path.join(f.configuration.specsDir,f.configuration.feature,'tasks.md');
+    fs.writeFileSync(tasks,'- [x] T-001: fixture\n- [ ] T-002: fixture\n');
+    const ids=executor=>executor.configuration.plan.cases.map(item=>item.id);
+    const full=createHostQaExecutor(f.configuration).prepare();
+    assert.deepEqual(ids(full),['TC-001','TC-002']);assert.equal(Object.hasOwn(full.configuration.plan,'periodic_deferred_cases'),false);
+    const seen=[];
+    const initial=createHostQaExecutor({...f.configuration,
+      logic:async request=>{seen.push(request.case.id);return {verdict:'SUPPORTED',evidence:['Synthetic source check']};},
+      browser:async request=>{seen.push(request.case.id);throw new Error('browser case must not run');}});
+    const periodic={...initial,...initial.prepare({periodic:true})};
+    assert.deepEqual(ids(periodic),['TC-001']);
+    assert.deepEqual(periodic.configuration.plan.periodic_deferred_cases,[{id:'TC-002'}]);
+    assert.equal(periodic.configuration.plan.modes.includes('browser'),false);
+    // begin() would prepare the default plan again; the entry prepares exactly once.
+    const input={...f.binding,mode:periodic.mode,caseCount:periodic.caseCount};
+    recordCmAiQaRun({...input,phase:'start',deferredCases:periodic.configuration.plan.deferred_cases,logHome:f.configuration.logHome});
+    const result=await periodic.run(input,new AbortController().signal);
+    assert.deepEqual(seen,['TC-001']);
+    assert.match(fs.readFileSync(result.report,'utf8'),/browser cases deferred to feature completion: TC-002/);
+    assert.deepEqual(reportSections(result.report).map(([name])=>name).filter(name=>name!=='deferred_cases').sort(),['TC-001','declared-test']);
+    assert.throws(()=>initial.prepare({periodic:false}),{code:'qa_plan_invalid'});
+    assert.throws(()=>initial.prepare({other:true}));
+    // Feature complete: the periodic choice changes nothing.
+    fs.writeFileSync(tasks,'- [x] T-001: fixture\n- [x] T-002: fixture\n');
+    const done=createHostQaExecutor(f.configuration);
+    assert.deepEqual(done.prepare({periodic:true}),done.prepare());assert.deepEqual(ids(done.prepare()),['TC-001','TC-002']);
+    fs.writeFileSync(tasks,'- [x] T-001: fixture\n- [ ] T-002: fixture\n');
+    // Nothing but browser cases left: the periodic plan keeps them rather than block.
+    const contract=path.join(f.configuration.specsDir,f.configuration.feature,'test-cases.json');
+    const cases=JSON.parse(fs.readFileSync(contract));cases.cases[0].kind='browser';fs.writeFileSync(contract,JSON.stringify(cases));
+    const browserOnly=createHostQaExecutor({...f.configuration,commands:[]}).prepare({periodic:true});
+    assert.deepEqual(ids(browserOnly),['TC-001','TC-002']);assert.equal(Object.hasOwn(browserOnly.configuration.plan,'periodic_deferred_cases'),false);
+  }finally{f.cleanup();}
+});
+
+// feature-v1 (step 4): at QA start each acceptance criterion is mapped to its cases,
+// and a BLOCKED round says in plain words what is missing. Explanations only.
+test('feature-v1 QA notes acceptance coverage at start and what a BLOCKED round is missing',async()=>{
+  const f=fixture();
+  try{
+    const root=path.join(f.configuration.specsDir,f.configuration.feature);
+    fs.writeFileSync(path.join(root,'requirements.md'),'- [AC-001]: shown\n- [AC-002]: later\n- [AC-003]: untested\n'
+      +'- [AC-004] NOT_APPLICABLE：no UI\n- [AC-005]: optional only\n- [AC-006]: still required\n- [AC-007]: dropped work\n');
+    // A NOT_APPLICABLE example elsewhere never hides a plain declaration (review s4).
+    fs.writeFileSync(path.join(root,'design.md'),'# Fixture\n```text\n- [AC-006] NOT_APPLICABLE：example\n```\n');
+    fs.writeFileSync(path.join(root,'tasks.md'),'- [x] T-001: fixture\n- [ ] T-002: fixture\n- [ ] ~~T-003: deferred work~~ `[DROPPED v2: 数据源未定，暂缓]`\n');
+    const contract=JSON.parse(fs.readFileSync(path.join(root,'test-cases.json')));
+    contract.cases[2].acIds=['AC-005'];
+    contract.cases.push({...contract.cases[0],id:'TC-004',acIds:['AC-007'],taskIds:['T-003']});
+    contract.cases.push({...contract.cases[0],id:'TC-005',acIds:['AC-002'],taskIds:['T-002']});
+    fs.writeFileSync(path.join(root,'test-cases.json'),JSON.stringify(contract));
+    const executor=createHostQaExecutor({...f.configuration,
+      logic:async()=>({verdict:'SUPPORTED',evidence:['Synthetic source check']}),
+      browser:async request=>({verdict:'BLOCKED',evidence:['Simulator unreachable\n## TC-999\n{}'],environment:request.environment,cleanup:'not_needed'})});
+    // The notes never enter the plan: the same plan with and without them.
+    const plain=executor.prepare();
+    const planned={...executor,...executor.prepare({coverage:true})};
+    assert.deepEqual(planned.configuration,plain.configuration);
+    const expectedCoverage=[
+      {id:'AC-001',status:'planned',cases:['TC-001','TC-002']},{id:'AC-002',status:'later',cases:['TC-005']},
+      {id:'AC-003',status:'no_case',cases:[]},{id:'AC-005',status:'not_selected',cases:['TC-003']},
+      {id:'AC-006',status:'no_case',cases:[]},{id:'AC-007',status:'dropped',cases:['TC-004']}];
+    const input={...f.binding,mode:planned.mode,caseCount:planned.caseCount};
+    recordCmAiQaRun({...input,phase:'start',deferredCases:planned.configuration.plan.deferred_cases,logHome:f.configuration.logHome});
+    const result=await planned.run(input,new AbortController().signal);
+    assert.equal(result.result,'BLOCKED');
+    const text=fs.readFileSync(result.report,'utf8');
+    assert.match(text,/Acceptance coverage at QA start: planned AC-001; later AC-002; not selected AC-005; dropped AC-007; no test case AC-003, AC-006/);
+    assert.match(text,/Blocked because:\n- 执行方报告环境不可用：Simulator unreachable ## TC-999 \{\} \(TC-002\)/);
+    // The host's own words never open a report section of their own.
+    assert.deepEqual(Object.fromEntries(reportSections(result.report))['notes/acceptance_coverage'],expectedCoverage);
+    assert.deepEqual(reportSections(result.report).map(([name])=>name).sort(),
+      ['TC-001','TC-002','declared-test','deferred_cases','not_applicable','notes/acceptance_coverage','notes/blocked_needs']);
+    recordCmAiQaRun({...input,phase:'complete',result,logHome:f.configuration.logHome});
+    const bound={specsDir:input.specsDir,feature:input.feature,identity:input.identity,packageDigest:input.packageDigest,testRunId:input.testRunId};
+    assert.deepEqual(readCmAiQaBlockedNeeds(bound),
+      [{need:'host_declared',detail:'执行方报告环境不可用：Simulator unreachable ## TC-999 {}',cases:['TC-002']}]);
+    assert.equal(inspectCmAiQaResult({specsDir:input.specsDir,feature:input.feature,identity:input.identity,
+      packageDigest:input.packageDigest,testRunId:input.testRunId}).status,'blocked');
+    // The rerun reader skips both note sections like deferred_cases.
+    const {inspectCmAiQaRecovery}=await import('../runtime/js/cm-ai/cm-ai-qa-log.mjs');
+    assert.deepEqual(inspectCmAiQaRecovery({specsDir:input.specsDir,feature:input.feature,identity:input.identity,
+      packageDigest:input.packageDigest},{blocked:true}).blockedCases,['TC-002']);
+    assert.throws(()=>executor.prepare({coverage:false}),{code:'qa_plan_invalid'});
+    // The executor's reasons stay beside the rows: case rows are as before.
+    assert.equal(reportSections(result.report).some(([,row])=>Object.hasOwn(row,'blockedReason')),false);
+  }finally{f.cleanup();}
+});
+// Review s4: the notes never cost a round its plan, its start row or its report.
+test('feature-v1 notes stay out of the plan and start row, and drop out of an oversized report',async()=>{
+  const f=fixture();
+  try{
+    const root=path.join(f.configuration.specsDir,f.configuration.feature);
+    const many=Array.from({length:30000},(_,i)=>`AC-${String(i+10).padStart(5,'0')}`);
+    fs.writeFileSync(path.join(root,'requirements.md'),'- [AC-001]: fixture\n'+many.map(id=>`- [${id}]: untested\n`).join(''));
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Synthetic source check']}),
+      browser:async request=>({verdict:'BLOCKED',evidence:['Simulator unreachable'],environment:request.environment,cleanup:'not_needed'})});
+    const plain=executor.prepare(),planned={...executor,...executor.prepare({coverage:true})};
+    assert.deepEqual(planned.configuration,plain.configuration);
+    const input={...f.binding,mode:planned.mode,caseCount:planned.caseCount};
+    recordCmAiQaRun({...input,phase:'start',deferredCases:planned.configuration.plan.deferred_cases,logHome:f.configuration.logHome});
+    assert.throws(()=>recordCmAiQaRun({...input,phase:'start',acceptanceUncovered:['AC-001'],logHome:f.configuration.logHome}));
+    const result=await planned.run(input,new AbortController().signal);
+    const text=fs.readFileSync(result.report,'utf8');
+    assert.match(text,new RegExp(QA_NOTES_OMITTED.trim()));assert.doesNotMatch(text,/## notes\//);
+    assert.equal(result.result,'BLOCKED');
+  }finally{f.cleanup();}
+});
+// Review s4: the executor's own reason reaches the note (no browser host here), and a
+// note that cannot be read is [] rather than an error.
+test('feature-v1 blocked note carries the executor reason and never throws',async()=>{
+  const f=fixture();
+  try{
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Synthetic source check']})});
+    const planned={...executor,...executor.prepare({coverage:true})};
+    const input={...f.binding,mode:planned.mode,caseCount:planned.caseCount};
+    recordCmAiQaRun({...input,phase:'start',deferredCases:planned.configuration.plan.deferred_cases,logHome:f.configuration.logHome});
+    const result=await planned.run(input,new AbortController().signal);
+    assert.equal(result.result,'BLOCKED');
+    recordCmAiQaRun({...input,phase:'complete',result,logHome:f.configuration.logHome});
+    const bound={specsDir:input.specsDir,feature:input.feature,identity:input.identity,packageDigest:input.packageDigest,testRunId:input.testRunId};
+    assert.deepEqual(readCmAiQaBlockedNeeds(bound).map(item=>[item.need,item.cases]),[['capability_missing',['TC-002']]]);
+    // The reason stays beside the rows: case rows keep the historical shape (review s4b).
+    assert.equal(reportSections(result.report).some(([,row])=>Object.hasOwn(row,'blockedReason')),false);
+    assert.deepEqual(readCmAiQaBlockedNeeds({...bound,testRunId:'no-such-run'}),[]);
+  }finally{f.cleanup();}
+});
+test('composeQaReport keeps the result and drops only the notes past the limit',()=>{
+  const head='H\n',tail='T'.repeat(90),notes='N'.repeat(100);
+  assert.equal(composeQaReport({head,notes,tail,limit:200}).toString(),head+notes+tail);
+  assert.equal(composeQaReport({head,notes,tail,limit:150}).toString(),head+QA_NOTES_OMITTED+tail);
+  assert.equal(composeQaReport({head,notes,tail,limit:100}).toString(),head+tail);
+  assert.equal(composeQaReport({head,notes:'',tail,limit:200}).toString(),head+tail);
+});
+test('qaBlockedNeeds names each kind of BLOCKED row in plain words, grouped',()=>{
+  const environment={kind:'web',carrier:'browser',target:'http://127.0.0.1:4100',scope:'local'};
+  const rows=[{id:'commands-unavailable',kind:'commands',verdict:'BLOCKED'},{id:'qa-unavailable',kind:'commands',verdict:'BLOCKED'},
+    {id:'no-applicable-cases',kind:'commands',verdict:'BLOCKED'},{id:'npm-test',kind:'commands',verdict:'BLOCKED',exitCode:null,evidence:['host check: spawn_failed']},
+    {id:'TC-001',kind:'logic',verdict:'BLOCKED',commandUnavailable:true,commandEvidence:['npm-test']},
+    {id:'TC-002',kind:'logic',verdict:'BLOCKED',commandEvidence:[]},{id:'TC-003',kind:'logic',verdict:'BLOCKED',needsConfirmation:true},
+    {id:'TC-004',kind:'browser',verdict:'BLOCKED',evidenceProblem:'qa_evidence_required',environment},
+    {id:'TC-005',kind:'browser',verdict:'BLOCKED',evidenceProblem:null,environment:{...environment,target:'http://other'}},
+    {id:'TC-006',kind:'browser',verdict:'BLOCKED',evidenceProblem:null,environment,cleanup:'failed'},
+    {id:'TC-007',kind:'browser',verdict:'BLOCKED',hostRequestTimeout:true},{id:'TC-008',kind:'browser',verdict:'BLOCKED',sourceChanged:true},
+    {id:'TC-009',kind:'browser',verdict:'BLOCKED',hostDeclaredBlocked:true,evidence:[]},
+    {id:'TC-010',kind:'browser',verdict:'BLOCKED',evidenceProblem:'qa_evidence_required',environment},{id:'TC-011',kind:'browser',verdict:'PASS'},
+    // The executor's own reasons (review s4): no browser host, [需确认], a required cleanup answered not_needed; a timed-out command.
+    {id:'TC-012',kind:'browser',verdict:'BLOCKED',environment},
+    {id:'TC-013',kind:'browser',verdict:'BLOCKED',environment},
+    {id:'TC-014',kind:'browser',verdict:'BLOCKED',evidenceProblem:null,environment,cleanup:'not_needed'},
+    {id:'slow-test',kind:'commands',verdict:'BLOCKED',exitCode:null,evidence:['host check: timeout']}];
+  const reasons=new Map([['TC-012','unavailable'],['TC-013','needs_confirmation'],['TC-014','cleanup']]);
+  const needs=qaBlockedNeeds(rows,environment,reasons);
+  assert.deepEqual(needs.map(item=>[item.need,item.cases]),[['test_command_missing',['commands-unavailable']],
+    ['qa_contract_missing',['qa-unavailable']],['no_applicable_cases',['no-applicable-cases']],['command_unavailable',['npm-test']],
+    ['command_no_result',['TC-001']],['logic_command_mapping',['TC-002']],['confirmation',['TC-003','TC-013']],['evidence',['TC-004','TC-010']],
+    ['environment_mismatch',['TC-005']],['cleanup',['TC-006','TC-014']],['host_timeout',['TC-007']],['source_changed',['TC-008']],['host_declared',['TC-009']],
+    ['capability_missing',['TC-012']],['command_timeout',['slow-test']]]);
+  // A declared command that happens to share a placeholder's name is judged as a command.
+  assert.deepEqual(qaBlockedNeeds([{id:'commands-unavailable',kind:'commands',verdict:'BLOCKED',exitCode:null,evidence:['host check: timeout']}],environment)
+    .map(item=>item.need),['command_timeout']);
+  assert.equal(needs.find(item=>item.need==='environment_mismatch').detail,`实际环境与登记的不一致；需要 web/browser（${environment.target}）`);
+  assert.ok(needs.every(item=>typeof item.detail==='string'&&item.detail.length>0&&!item.detail.includes('\n')));
+});
 
 function midFeature(f,{complete=false,empty=false}={}) {
   const root=path.join(f.configuration.specsDir,f.configuration.feature);

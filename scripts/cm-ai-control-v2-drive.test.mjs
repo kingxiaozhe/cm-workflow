@@ -16,6 +16,7 @@ import {readDriverControl,controlDevelopAttempts,buildCmAiDriveHostArgs,buildCmA
 import {batchDevelopAttempts,buildCmAiBatchDriveHostArgs,buildCmAiBatchDriveRequest} from './cm-ai-batch-drive.mjs';
 import {inspectDriverBootstrap} from '../runtime/js/cm-ai/drive-bootstrap.mjs';
 import {createHostWorkflowCapabilities} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
 const SINGLE=fileURLToPath(new URL('./cm-ai-drive.mjs',import.meta.url));
 const BATCH=fileURLToPath(new URL('./cm-ai-batch-drive.mjs',import.meta.url));
@@ -244,7 +245,7 @@ let prompt='';process.stdin.on('data',part=>prompt+=part);process.stdin.on('end'
   assert.deepEqual(dispatched.filter(row=>row.type==='develop').map(row=>row.attempt),[1,2]);
   assert.deepEqual(reviews.map(row=>[row.attempt,row.verdict]),[[1,'changes_requested'],[2,'approved']]);
   assert.equal(new Set(reviews.map(row=>row.thread)).size,2);assert.notEqual(reviews[0].packageDigest,reviews[1].packageDigest);
-  assert.ok(dispatched.filter(row=>row.type==='check').length>=3,'both rounds and completion run the real syntax command');
+  assert.equal(dispatched.filter(row=>row.type==='check').length,2,'both rounds run the real syntax command; the new run completes on the reviewed checks');
   assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 43;\n');
   assert.match(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8'),/\[x\] T-001/);
   const state=JSON.parse(fs.readFileSync(path.join(f.specsDir,'.reviews','.execution',identity.runId,'state.json')));
@@ -307,7 +308,7 @@ test('batch refuses unavailable QA Fix mode before starting the host',t=>{
 });
 
 
-test('completion_rework keeps the original run and failure, requires fresh a2 review (real CLI)',t=>{
+test('completion_rework keeps the original run and failure, requires fresh a2 review (real CLI)',t=>withFreshCompletionChecks(()=>(t=>{
   const f=fixture(t);f.review('approved');
   fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),'  -   [ ]   T-001：fixture\n\n```md\n- [ ] T-001: example\n```\n');
   fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',taskGrammar:2,
@@ -416,13 +417,13 @@ test('completion_rework keeps the original run and failure, requires fresh a2 re
   for(let n=1;n<=finalRows.length;n++)readRunnerHistory(finalRows.slice(0,n),config,3);
   assert.deepEqual(finalRows.slice(0,rows.length),rows,'all previous failure and review records unchanged');
   assert.deepEqual(fs.readFileSync(r1),oldReview);assert.deepEqual(fs.readFileSync(handoff),oldHandoff);
-});
+})(t)));
 
 
 // review-capacity: an approved a1 package too large to repeat inline is stored
 // once and referenced by its review checkpoint; the N5 owner gate must still
 // find that original approved review instead of reporting it missing.
-test('review-capacity: completion rework gate resolves a referenced a1 review package',t=>{
+test('review-capacity: completion rework gate resolves a referenced a1 review package',t=>withFreshCompletionChecks(()=>(t=>{
   const f=fixture(t);f.review('approved');
   fs.writeFileSync(path.join(f.answers,'target.txt'),'export const value = 42;\n//'+'x'.repeat(600*1024)+'\n');
   const marker=path.join(f.root,'checks-pass');fs.writeFileSync(marker,'pass');
@@ -446,9 +447,9 @@ test('review-capacity: completion rework gate resolves a referenced a1 review pa
   const reviewDir=path.join(f.specsDir,'.reviews');
   checkN5({handoff:path.join(reviewDir,'work-T-001-a2-handoff.json'),reviewsDir:reviewDir,feature:'work',task:'T-001',projectRoot:f.codeProject});
   assert.equal(run('complete',{identity:{...identity,attempt:2},packageDigest:revised.packageDigest}).state,'fixture_completed');
-});
+})(t)));
 
-test('completion_rework resumes a real interrupted a2 developer without changing r1',async t=>{
+test('completion_rework resumes a real interrupted a2 developer without changing r1',t=>withFreshCompletionChecks(()=>(async t=>{
   const f=fixture(t);f.review('approved');const marker=path.join(f.root,'gate');fs.writeFileSync(marker,'pass');
   const checks=[{id:'gate',command:[process.execPath,'-e',`process.exit(require('node:fs').existsSync(${JSON.stringify(marker)})?0:1)`]}];
   const run=(op,extra={})=>{const out=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',checks,...extra}),op);
@@ -486,10 +487,10 @@ test('completion_rework resumes a real interrupted a2 developer without changing
   const revised=run('start');assert.equal(revised.state,'awaiting_review');assert.equal(revised.identity.attempt,2);
   assert.equal(run('decision',{identity:{...identity,attempt:2},packageDigest:revised.packageDigest}).state,'approved');
   assert.equal(run('complete',{identity:{...identity,attempt:2},packageDigest:revised.packageDigest}).state,'fixture_completed');
-});
+})(t)));
 
 
-test('completion_rework accepts a reviewed mode-only repair (real CLI)',t=>{
+test('completion_rework accepts a reviewed mode-only repair (real CLI)',t=>withFreshCompletionChecks(()=>(t=>{
   const f=fixture(t);f.review('approved');const marker=path.join(f.root,'gate');fs.writeFileSync(marker,'pass');
   const checks=[{id:'gate',command:[process.execPath,'-e',`process.exit(require('node:fs').existsSync(${JSON.stringify(marker)})?0:1)`]}];
   const run=(op,extra={})=>{const out=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',checks,...extra}),op);
@@ -504,7 +505,7 @@ test('completion_rework accepts a reviewed mode-only repair (real CLI)',t=>{
   assert.equal(fs.statSync(path.join(f.codeProject,'target.mjs')).mode&0o777,0o755);
   assert.equal(run('decision',{identity:{...identity,attempt:2},packageDigest:revised.packageDigest}).state,'approved');
   assert.equal(run('complete',{identity:{...identity,attempt:2},packageDigest:revised.packageDigest}).state,'fixture_completed');
-});
+})(t)));
 
 // Design 3.4: a session member of a v2 provider batch answers develop only live.
 test('v2 provider batch with a session member refuses a plan without live develop before launch',t=>{
@@ -663,3 +664,32 @@ test('after turning QA on, a wrong QA configuration is revised on the same run a
     permissions:['--review-config','review.json','--workflow-config','workflow.json']}));
   assert.equal(again.status,0,again.stderr);assert.equal(JSON.parse(again.stdout).result.state,'run_done');
 });
+
+test('third controlled review via the driver: no creation switch, grant once, answer from its own file (real CLI)',t=>withFreshCompletionChecks(()=>(t=>{
+  const f=fixture(t);
+  const write=(name,value)=>{fs.writeFileSync(path.join(f.answers,`${name}.txt`),`export const value = ${value};\n`);
+    return {...answer,edits:{'target.mjs':`${name}.txt`}};};
+  fs.writeFileSync(path.join(f.answers,'develop-a2.json'),JSON.stringify(write('round2',43)));
+  const base=['--review-config','review.json'];
+  const created=f.drive(f.plan({permissions:base}));
+  assert.equal(created.status,0,created.stderr);assert.equal(JSON.parse(created.stdout).result.code,'review_limit',created.stdout);
+  assert.match(created.stderr,/决策卡（只读/);
+  const status=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}),'status');
+  assert.equal(status.status,0,status.stderr);
+  fs.writeFileSync(path.join(f.root,'launch-target.json'),JSON.stringify(JSON.parse(status.stdout).result.launchControlTarget));
+  const grantPlan=f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:[...base,'--expected-control','launch-target.json',
+    '--review-continuation','--review-continuation-reason','Owner disputes round two; one bounded correction']});
+  const combined=f.drive(grantPlan);assert.equal(combined.status,2);assert.match(combined.stderr,/授权与推进分两次/);
+  const granted=f.drive(grantPlan,'status');
+  assert.equal(granted.status,0,granted.stderr);assert.equal(JSON.parse(granted.stdout).result.state,'changes_requested',granted.stdout);
+  // The continuation never reuses the round-2 answer the driver already applied.
+  const refused=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}));
+  assert.equal(refused.status,2,refused.stdout);assert.match(refused.stderr,/develop-a2-continuation\.json/);
+  fs.writeFileSync(path.join(f.answers,'develop-a2-continuation.json'),JSON.stringify(write('continuation',44)));
+  f.review('approved');
+  const done=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}));
+  assert.equal(done.status,0,done.stderr);
+  assert(['fixture_completed','run_done'].includes(JSON.parse(done.stdout).result.state),done.stdout);
+  assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 44;\n');
+  assert(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').includes('[x]'));
+})(t)));

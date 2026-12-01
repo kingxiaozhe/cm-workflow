@@ -15,7 +15,8 @@
 导出的库函数默认保持原返回字段和报错，不核对这份清单；JS runner、cm-fix、cm-refactor
 使用各自审查包基线，宿主和驾驶员行为不受影响。
 
-cm-ai 单/批 r2 blocked 的 runner-owned correction 尚未支持；原兼容任务门禁的人工补正合同保持原样，不能用来完成原 cm-ai run。
+cm-ai 单/批 r2 blocked 没有通用的 runner-owned correction；原兼容任务门禁的人工补正合同保持原样，不能用来完成原 cm-ai run。
+唯一例外是新版单任务停在 `review_limit` 后经显式授权的「第三次受控审查」，见 [控制策略 v2](cm-control-policy-v2.md#第三次受控审查试点)。
 
 下文原 `cm-ai` 能力开关和请求 `version:1` 示例用于未启用 v2 的旧运行、旧 PLAN 或原进程内接线。
 cm-ai 新旧入口均直接审查，不再使用逐轮审查参数。v2 使用上方文档中的策略与固定恢复目标。
@@ -475,7 +476,7 @@ host-context 必须是真实当前会话身份；宿主将其排除出独立审�
 
 开发检查有任一失败或不可用时，在生成审查包前停 `blocked/develop_checks_not_passed`；`reason` 列出失败 id 和证据摘要，`pendingAction: "resume"`。修好环境后在原 run `advance` 重新开发并检查，使用新 effect id，审查轮次不增加。已经审查过失败检查的旧 journal 仍按原历史回放；其完成阶段 `blocked/checks_not_passed` 保持终态，不能重新开发。
 
-已批准任务在完成前会重新执行检查。审查回执及原 `packageDigest` 不改：完成门禁重建代码、scope、需求、指令与 handoff 等非检查字段并逐项比较；检查只比较有序的 `id`、`command`、`outcome`、`exitCode`，视觉检查在结果相同时还比较前后载体，`evidence` 诊断文字可变化。代码、handoff 字节或检查身份漂移会列出差异路径并阻断；检查期间新出现的范围外文件为可重试的 `blocked/completion_package_changed`，移走后在原运行用新的 complete effect id 重试。仅检查结果（`outcome`、`exitCode`）变化记录 `blocked/completion_checks_changed`，不标记完成；失败或不可用时 `reason` 列出检查 id 和证据摘要；视觉检查从 passed 变成 unavailable 时，即使 after 载体按合同变成 null，也先按结果漂移处理。恢复原 runId 后重新执行检查，结果恢复一致时用新的 complete effect id 继续原批准，不重新审查。`advance` 和 `complete` 均可续跑，持久 journal 回放接受该重试状态；旧 journal 与回执保持原格式。重试仍受原 effect 数量上限约束。
+已批准任务在完成前会重新执行检查；例外：新建运行（运行配置冻结了 `completionCheckReuse`）在第一次完成时，若审查包里的检查全是已通过的命令检查、当前代码用已审检查重建出的审查包逐字节一致，就直接复用已审检查，不再执行（日志记 `check_reuse`）；新协议下的多人并行成员合入后完成时不复用，照常重跑合并后的 N5 检查。含视觉检查、开发检查执行期间改写／删除／改权限了已有文件（证据里带 `[cm] checks rewrote existing files` 标记）、本运行此前已有完成结果、已进入任务写入或旧运行，仍按下文重新执行。复用只证明代码与已审时相同，检查依赖的代码以外的输入（环境文件、外部服务）在完成前不再复查，由之后的 QA 兜底；这类项目在创建运行时设环境变量 `CM_AI_COMPLETION_CHECK_REUSE=off`，该运行就不冻结复用、完成前照旧重新执行（只在创建时读取，恢复不受影响）。审查回执及原 `packageDigest` 不改：完成门禁重建代码、scope、需求、指令与 handoff 等非检查字段并逐项比较；检查只比较有序的 `id`、`command`、`outcome`、`exitCode`，视觉检查在结果相同时还比较前后载体，`evidence` 诊断文字可变化。代码、handoff 字节或检查身份漂移会列出差异路径并阻断；检查期间新出现的范围外文件为可重试的 `blocked/completion_package_changed`，移走后在原运行用新的 complete effect id 重试。仅检查结果（`outcome`、`exitCode`）变化记录 `blocked/completion_checks_changed`，不标记完成；失败或不可用时 `reason` 列出检查 id 和证据摘要；视觉检查从 passed 变成 unavailable 时，即使 after 载体按合同变成 null，也先按结果漂移处理。恢复原 runId 后重新执行检查，结果恢复一致时用新的 complete effect id 继续原批准，不重新审查。`advance` 和 `complete` 均可续跑，持久 journal 回放接受该重试状态；旧 journal 与回执保持原格式。重试仍受原 effect 数量上限约束。
 
 回复固定为以下形状；三个绑定值必须逐字取自该次请求，不要自行计算或沿用上次值：
 
@@ -960,6 +961,11 @@ beforeSha256使用expected原值（缺文件为null），blocked要求空edits�
 只有 QA、上下文、文档核验及既有 finalizer 均通过后才返回 run_done。
 首次审查要求修改时，沿 runner 的既有第 2 轮执行修复和 fresh Review；第二轮仍要求修改
 则以 `review_limit` 停止，不创建第三轮。请求、回执、来源声明与当前材料仍逐轮核对。
+停在 `review_limit` 时结果带只读的 `reviewLimitCard`（驾驶员同时打印）：最后一轮审查包的检查实跑结果与改动清单、
+两轮审查意见对照（第 2 轮落在第 1 轮已指出文件的条数），以及出口：supersede 重开、第三次受控审查（新版单任务运行、
+每任务一次，否则写明不可用原因；批次成员不提供）、人工补正（对 cm-ai 运行固定不适用）。数据只取运行回放的回执与审查包，
+读不到的逐项列在 `missing`；卡片 `authorizationGranted:false`、不派发调用，也不改变两轮上限。
+第三次受控审查不通过时停在 `review_continuation_rejected`，同样展示决策卡。
 
 审查提示写明 verdict 规则：P0 为安全漏洞、数据丢失或主路径崩溃／错误结果，P1 为用户会遇到的错误行为或未满足验收标准，
 P2 为合并前必须修的边界、错误处理、契约或测试缺陷，P3 为不阻断的建议；`approved` 不得有 P0–P2，`changes_requested`
@@ -1024,6 +1030,29 @@ feature 完成和连续五项未 QA 沿用原机械计算，命中规则用逗�
 拒绝绝对路径、`.`/`..`、反斜线、空段、字符组、花括号和扩展 glob。缺省或空对象表示未登记。
 未登记关键路径的项目，N6 不做任何风险识别，只有这两个固定点。
 这两个固定点为 `feature_complete`、`five_tasks_without_qa`。本轮不输出文档或类型专属跳过理由。
+
+QA 节奏 `feature-v1` 只对新运行生效：V3 任务运行新建时 journal 冻结 `qaCadence: 'feature-v1'`，恢复只沿用不新增；
+单任务入口中旧的空 store 按 create 打开时不冻结（批次成员见下文，按批次计数）。入口把它作为 `qaCadence` 传给决策：`five_tasks_without_qa` 只计本 feature 的已完成任务，
+其他 feature 的 QA 行既不计数也不清零；本 feature 无 QA 行的已完成任务照旧一直计数（它们在 N6 外完成，与某次 QA 的先后无从得知），triggered 只清空此前累计的有 QA 行的计数，之后重新累计。
+决策原因恰为 `five_tasks_without_qa` 时，入口以 `prepare({periodic:true})` 准备定期计划：feature 未完成时 browser 用例记入
+`periodic_deferred_cases`（报告开头一行注明，不另起 `## ` 节），logic 用例与命令照跑；去掉后无可执行项时保留原计划。
+计划由已记录的决策与冻结的节奏决定，同一运行重跑一致。start 行记 `periodic_deferred_cases`；收尾门禁见到 feature 已无待办而最新一轮是带延后的
+定期 QA（末任务在 N6 外完成），报 `qa_periodic_only`，不当作功能验收；正在收尾的本运行同样检查。批次只用一种计数（`batch-location.mjs` 的 `batchQaCadence`）：
+已写 `batch_start` 时按其 `qa_cadence`（无该字段即 `legacy`：升级前开始的批次，或按 `legacy` 续跑时写下的）；尚未写时，只要有成员运行已初始化而未冻结 `feature-v1`（旧版本如查状态时建的），
+整批为 `legacy`，否则 `feature-v1`（只有空 store 不算旧成员）。推算复核、`batch_start`（仅 `feature-v1` 时写字段）与成员打开时传的 `batchQaCadence` 都用它，新建与空 store 恢复都按它冻结。
+每次操作取得 `batch.lock` 后、以及每次打开成员前（含锁外的控制目标预览）重读一次；与宿主启动时不同（另一个驾驶员其间建了成员或写了 `batch_start`）即以 `batch_qa_cadence_changed` 拒绝（附重启提示），
+重启批次宿主按新记录复核。成员运行存档存在却读不了（不是不存在）时计数记为未知，不猜旧或新；只启动宿主照常，任何操作与成员打开都以 `batch_member_store_unreadable` 拒绝，修好或移走该存档后重启宿主。新旧两版宿主同时驱动同一批次时，锁外打开成员仍有极短的时间差，属于不支持的用法。
+`feature-v1` 运行开工时入口还以 `prepare({coverage:true})` 算验收对照（`qa-plan-notes.mjs`）：requirements/design/tasks 声明的每条 AC
+（只有全部声明都写 `NOT_APPLICABLE` 才跳过，任一处普通声明即保留）标为 `planned`（本轮有用例跑）、`later`（适用用例在等未完成任务或定期延后）、
+`not_selected`（绑定的用例既非 blocking 也不在 tests 策略内）、`dropped`（用例只绑 [DROPPED] 任务，报告列为不适用）、`no_case`（没有用例）。
+本轮 BLOCKED 时另按缺口归类，每类一条中文说明及对应用例：缺测试命令、命令超时、逻辑用例没映射命令、[需确认]、没接入浏览器或设备执行方、
+执行方说环境不可用及原话、实际环境与登记不一致及应有的 kind/carrier/target、证据或清理缺失、超时、代码中途改动等；浏览器用例优先用执行器自己判的原因
+（只在旁路传给说明，不写进用例行）；宿主占位行按没有 `exitCode` 识别，同名的声明命令仍按命令归类。
+两者只进报告：开头各一行（「Acceptance coverage at QA start」「Blocked because」）及 `## notes/acceptance_coverage`、`## notes/blocked_needs` 两节，
+节名带 `/`，与任何用例或命令编号都不会重名；计划、start 行和用例行都不带它们，所以不占计划、日志行的大小预算，计划摘要也不变。
+说明会让报告超过 1 MiB 时整体省略，放得下时写一行「QA notes omitted」，连这一行也放不下就不写（`qaBlockedNeeds` 此时为空，结果照常登记）。`qa_result` 返回 `qaBlockedNeeds`，从本轮完成行绑定的报告读，读不出就是空，不影响结果。
+都只解释，不改任何用例结论；重跑读取跳过这两节，与 `deferred_cases` 相同；执行方原话压成一行。
+没有 `qaCadence` 的运行行为不变。
 
 正式 runner 的 `qaChangedFiles(packageDigest)` 只读返回审查包的 `changes` 路径；该清单来自编辑前基线与实际内容，
 不按 handoff 作者清单重建。状态和包摘要沿用原 entry 前后核对。日志字段 `changed_files_source` 与 reason 分离：
@@ -1445,13 +1474,14 @@ key 形如 `1.work/T-001`，与 `tasks` 的 `feature/taskId` 一致。省略该�
 N6 与串行任务相同、按固定检查点判定，触发时在该工作树里执行 QA，通过后才封存合并。批次没有 QA 修复出口，所以生成器只把
 不会在中途触发固定检查点的任务单独成组：范围（加 `AGENTS.md` 与 `applicableAgentFiles`）不命中工作流 `qa.criticalPaths`
 （`cm-ai-batch-plan.mjs --workflow-config` 传入），且按日志推算不会成为连续第 5 个未 QA 的任务。推算（`soloQaCounter`）沿批次顺序记下
-计数可能的取值：1 人组不触发，加一；留在主目录的任务计数到 5 时 QA 一定触发，回到保底数（从无 QA 记录的已完成任务，触发也不清零）；
+计数可能的取值：1 人组不触发，加一；留在主目录的任务计数到 5 时 QA 一定触发，回到保底数（从无 QA 记录的已完成任务，触发也不清零）。
+新批次成员冻结 `feature-v1`，推算只计本功能；升级前开始、或已有旧版本建的成员运行的批次整批沿用旧计数；
 范围命中关键路径的主目录任务可能触发也可能不触发（判定看实际改动文件），两种都保留；n 人组成员延后 QA 各加一，但被阻断的成员在组收尾前
 改回主目录重做、可能触发，所以组后还可能是保底数加 0 到 n-1。只有宿主策略判定 QA 时（工作流配置的 `qa` 不为 `null`，或有控制策略）才按
 这些规则推算，否则会话给的结论可能是任意一种。判断复用 `host-qa-policy.mjs` 的 `decideHostQaPolicy` 与同一份日志计数
 （`qaUnassessedTaskCounts`）。新批次宿主按实际 `workflows` 与控制策略、按批次顺序再核，不符报 `parallel_solo_qa_checkpoint`；
 有 1 人组时组员必须在批次顺序里相邻（被阻断的成员在它成为第一个未完成任务时才重做，隔开的成员会晚于中间的组外任务），否则报
-`parallel_solo_split_group`；批次含多个功能时不产生 1 人组（计数跨功能累计、功能收尾会改变保底数），报 `parallel_solo_multi_feature`。工作树从 HEAD 检出，所以主目录的项目配置文件（`.cm-workflow.yml` 等）必须与 HEAD 中该路径的 blob
+`parallel_solo_split_group`；批次含多个功能时不产生 1 人组（推算只按单个功能计数；旧计数还跨功能累计），报 `parallel_solo_multi_feature`。工作树从 HEAD 检出，所以主目录的项目配置文件（`.cm-workflow.yml` 等）必须与 HEAD 中该路径的 blob
 （`git cat-file blob HEAD:./<文件>`，不经过滤器）逐字节相同才产生 1 人组；只看「已跟踪且 `git status` 干净」不够，`skip-worktree`／
 `assume-unchanged` 下的本地改动不会显示。不在提交里报 `parallel_solo_config_untracked`，内容不同报 `parallel_solo_config_diverged`；
 生成器与新批次宿主（`validateGroups`）调用同一个函数 `soloWorktreeBlocker`。这只是预筛（Git 检出过滤器、或提交里有两份配置文件而
@@ -1676,6 +1706,8 @@ node scripts/cm-ai-drive.mjs --plan abandon-effect.json abandon_effect
 再激活 Skill 入口及后续阶段调度。上述进程内组装不等于真实 provider 或实装验收。
 
 ## cm-prd：规格生成、需求变更与恢复
+
+新建模式的新会话在创建时记下 `specDrafting: "ai-draft-v1"`：AI 直接起草接口、数据结构、任务拆分和测试合同并写明依据，只向用户问产品取舍（问题须带产品类别标签，技术类别以 `prd_technical_question_forbidden` 拒绝）；摘要多出产品取舍决策清单与 AI 起草摘要（`decisionCard`）。审批门禁、manifest 与审批位不变。之前开的会话、`--change` 与受控修订沿原行为。合同见 `skills/cm-prd/references/ai-draft.md`。
 
 原材料在审查中途真正改变时，可经用户明确授权执行 `replace_inputs`，保留不可覆盖的旧批次记录并终止它；以 `--predecessor` 关联独立的新 specs 目录，从分析开始全量重审。旧批次只读，不继承旧批准；具体参数、恢复方式和限制见 `skills/cm-prd/references/js-change-recovery.md` 的“原材料改变”章节。
 

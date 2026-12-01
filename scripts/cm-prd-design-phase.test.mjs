@@ -24,13 +24,14 @@ import {writeApprovalSnapshot} from '../runtime/js/cm-ai/spec-amendment.mjs';
 import {writeSpecsStatus} from '../runtime/js/specs-status.mjs';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {recordPrdHostDisposition,createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
+import {aiDraftAnalyzed,aiDraftSummaryFields,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
 const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
 const riskSignals=high=>({greenfieldAdr:false,architectureOrDataFlow:high,newRuntimeDependencyOrToolchain:false,
   publicContractDataOrSecurity:false,fiveOrMoreFunctions:false});
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const design=()=>({status:'design',summary:'Synthetic design before tasks',features:[{name:'guide',documents:[
-  {path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'},
-  {path:'design.md',content:'## 方案摘要\nSynthetic new architecture'}]}]});
+  {path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'+AI_DRAFT_REQUIREMENTS_NOTE},
+  {path:'design.md',content:'## 方案摘要\nSynthetic new architecture'+AI_DRAFT_DESIGN_BASIS}]}]});
 function fixture(t){
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-design-phase-')));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));fs.mkdirSync(path.join(dir,'docs'));
@@ -155,7 +156,7 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
       if(message.type==='host_ready'){sessionId=message.sessionId;send({requestId:'start',operation:'start',text:'Analyze'});}
       else if(message.type==='host_request'){
         let result;
-        if(message.kind==='prd_analyze')result={status:'analyzed',summary:'Architecture',sourcePaths:['docs/input.md'],openQuestions:[]};
+        if(message.kind==='prd_analyze')result=aiDraftAnalyzed({status:'analyzed',summary:'Architecture',sourcePaths:['docs/input.md'],openQuestions:[]});
         else if(message.kind==='prd_generate'){
           if(message.payload.phase==='design'||message.payload.phase==='full_draft'){
             assert.equal(message.payload.phase,mode==='late-risk'||promotes?'full_draft':'design');
@@ -187,20 +188,20 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
           assert.deepEqual(message.payload.review.findings.map(item=>item.id),['N1']);
           result={decisions:[{id:'N1',status:'applied',evidence:['Narrow fix'],changedPaths:['1.guide/design.md']}],
             documents:message.payload.documents.map(item=>({path:item.path,content:item.path==='1.guide/design.md'?
-              '## 方案摘要\nCorrected architecture boundary after narrow review':item.content}))};
+              '## 方案摘要\nCorrected architecture boundary after narrow review'+AI_DRAFT_DESIGN_BASIS:item.content}))};
         }
         else if(message.kind==='prd_correct'){
           const correctionPath=['split-requirements','split-failed-requirements'].includes(mode)&&message.payload.review.stage==='split'?'1.guide/requirements.md':'1.guide/design.md';
           result={decisions:[{id:'R1',status:'applied',evidence:['Clarified boundary'],changedPaths:[correctionPath]}],
             documents:message.payload.documents.map(item=>({path:item.path,content:item.path===correctionPath?
-              (correctionPath.endsWith('/requirements.md')?item.content+'\nFailure scenario: explain invalid setup.':`## 方案摘要\nCorrected architecture boundary${message.payload.review.stage==='split'?' after split':''}`):item.content}))};
+              (correctionPath.endsWith('/requirements.md')?item.content+'\nFailure scenario: explain invalid setup.':`## 方案摘要\nCorrected architecture boundary${message.payload.review.stage==='split'?' after split':''}${AI_DRAFT_DESIGN_BASIS}`):item.content}))};
         }else if(message.kind==='prd_summary'){
           result={evidenceDigest:message.payload.evidenceDigest,deliveryForm:'Synthetic architecture documentation',
             estimatedTime:'Needs human review',openQuestions:'None in fixture',risks:'Synthetic host responses only',
             contextScope:'One feature',platformReadiness:'Not live verified',uiBaseline:'Not applicable',
             designRisk:[{feature:'1.guide',signals:{greenfieldAdr:false,architectureOrDataFlow:true,
               newRuntimeDependencyOrToolchain:false,publicContractDataOrSecurity:false,fiveOrMoreFunctions:false},
-              evidence:['Synthetic new architecture requirement']}]};
+              evidence:['Synthetic new architecture requirement']}],...aiDraftSummaryFields()};
         }else{
           assert.equal(message.kind,'prd_review');reviews++;
           const isDesign=message.payload.package.stage==='design';
@@ -282,7 +283,7 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
       }else if(message.requestId==='split'){
         assert.equal(message.result.reviewState.status,'review_recorded');
         if(mode==='split-manual'){
-          const content='## 方案摘要\nManual split architecture correction';fs.writeFileSync(path.join(dir,'1.guide/design.md'),content);
+          const content='## 方案摘要\nManual split architecture correction'+AI_DRAFT_DESIGN_BASIS;fs.writeFileSync(path.join(dir,'1.guide/design.md'),content);
           pendingSplit={packageDigest:splitPackage.packageDigest,decisions:[{id:'R1',status:'applied',evidence:['Manual saved correction'],changedPaths:['1.guide/design.md']}],
             artifacts:splitPackage.artifacts.map(a=>a.path==='1.guide/design.md'?{...a,sha256:sha(content)}:a)};
         }

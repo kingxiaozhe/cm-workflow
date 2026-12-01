@@ -2,7 +2,7 @@
 
 普通任务最多两轮独立 Review。第二轮 `blocked` 保留原 a1/r1/a2/r2；不得改成第三轮、重置 task/run 或覆盖旧报告。主执行者收到用户对具体补正范围的明确确认后，可使用一次性的人工补正入口。原因与原证据摘要记录补正请求；旧格式的 `authorization: explicit-human-confirmation` 保留为来源标签，不验证实际人工交互，也不自造批准。
 
-这个入口适用于本地 task-gate 证据链；不会自动改变 cm-ai/cm-fix 宿主 journal 的 blocked 状态、恢复 provider 或提交代码。带宿主的运行仍需其既有恢复合同，不能用 checkbox 反向证明宿主完成。
+cm-ai 运行不用本入口；新版单任务运行改走运行自己的「第三次受控审查」（`docs/cm-control-policy-v2.md`）。这个入口适用于本地 task-gate 证据链；不会自动改变 cm-ai/cm-fix 宿主 journal 的 blocked 状态、恢复 provider 或提交代码。带宿主的运行仍需其既有恢复合同，不能用 checkbox 反向证明宿主完成。
 
 先准备最终补正 handoff 草稿：保留原 task、`attempt: 2`、完整且相同的 `changed_files`，所有验证通过，当前实现哈希正确，并完成 Learning。补正可以改这些文件的内容；扩大文件范围需另行确认设计。原始 handoff 和报告留在同一真实 `.reviews` 目录。
 

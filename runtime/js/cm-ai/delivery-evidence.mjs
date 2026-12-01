@@ -91,7 +91,9 @@ function currentDeliveryOwner({specsDir,repositoryId,runId,feature}){
   const pkg=state.reviewPackage,baseline=attemptBaseline(history.original,state.attempt);
   need(baseline.specification?.feature===feature&&init.config.completion?.owner?.specsRoot===specsDir,'delivery_candidate_mismatch');
   verifyReviewPackage({root:init.config.root,baseline,checks:pkg.checks,reviewPackage:pkg,expectedDigest:pkg.packageDigest,
-    ...(pkg.handoff?{handoffPath:init.config.completion.handoffs[state.attempt-1]}:{})});
+    // A third controlled review completed on its own correction handoff.
+    ...(pkg.handoff?{handoffPath:history.reviewContinuation!==null
+      ?path.join(init.config.completion.reviewsDir,pkg.handoff.path):init.config.completion.handoffs[state.attempt-1]}:{})});
   const manifest=verifyApprovedManifest(specsDir,path.join(specsDir,'.cm-specs-status'));
   return {version:1,feature,identity:pkg.identity,packageDigest:pkg.packageDigest,specificationDigest:digest(manifest),runnerRevision:snapshot.revision};
 }

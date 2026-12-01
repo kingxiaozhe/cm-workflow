@@ -310,6 +310,7 @@ function loadProjectRunState(file){
   try{
     for(const value of readJsonLines(file)){
       if(!value||typeof value!=='object'||typeof value.run_id!=='string'||!RUN_ID.test(value.run_id)||typeof value.event!=='string')continue;
+      if(value.diagnostic===true)continue; // appended to a named run; never selects or reopens one
       latestProjectRun=value.run_id;
       if(!Object.hasOwn(projectWorkflows,value.run_id)&&typeof value.workflow==='string')projectWorkflows[value.run_id]=value.workflow;
       if(value.event==='run_start'||value.event==='resume')projectStates[value.run_id]='running';
@@ -591,6 +592,11 @@ export function writeLogEvent(rawInput,{environment=process.env,now=new Date(),u
   const pointer=loadPointer(pointerPath),runState=loadProjectRunState(projectLog);
   let built=buildEvent(input,{pointer,...runState,now,uuid}),event=built.event,{at}=event;
   const terminal=TERMINAL_EVENTS.has(event.event),globalLocked=environment.CM_LOG_GLOBAL_LOCKED==='1';
+  // A diagnostic row is appended to an explicitly named run only: it never opens,
+  // ends or re-points a run, so default routing of later writes is unchanged.
+  const diagnostic=event.diagnostic===true;
+  if(Object.hasOwn(event,'diagnostic')&&(!diagnostic||!input.runId||built.newRun||terminal||event.event==='resource'||event.event==='test_run'))
+    throw new UsageError('diagnostic rows need an explicit --run-id and a non-lifecycle event');
   let globalLog=projectLog?null:selectGlobalLog({globalHome,runId:built.runId,at,pointer});
   const authoritativeLog=projectLog??globalLog;
   if(event.event==='model_usage'){
@@ -672,12 +678,14 @@ export function writeLogEvent(rawInput,{environment=process.env,now=new Date(),u
     degraded=true;
     const degradation=degradeEvent({runId:built.runId,at,workflow:event.workflow,runtime:event.runtime,project:event.project,
       projectRoot:input.projectRoot,specsDir:input.specsDir,phase:'global_log',detail:'全局日志镜像写入失败，项目日志继续作为权威来源',errorType:error.name});
-    if(!findJsonlEvent(projectLog,degradation.event_id))appendLine(projectLog,degradation);
+    // A diagnostic write reports its degradation on stderr only: a degrade row
+    // would select the named run for later writes that carry no --run-id.
+    if(!diagnostic&&!findJsonlEvent(projectLog,degradation.event_id))appendLine(projectLog,degradation);
     process.stderr.write('cm-log-event: global mirror unavailable; project log retained\n');
   }
 
   let pointerWritten=null;
-  if(pointerPath){
+  if(pointerPath&&!diagnostic){
     try{
       const currentStatus=loadProjectRunState(projectLog).projectStates[built.runId]??(terminal?'done':'running');
       writePointer(pointerPath,{schema_version:1,run_id:built.runId,workflow:event.workflow,status:currentStatus,

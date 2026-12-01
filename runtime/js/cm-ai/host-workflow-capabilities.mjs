@@ -114,7 +114,7 @@ export function createHostWorkflowCapabilities({definition,configuration,bridge,
 export function createParallelMemberQaDecisionProvider(){
   return Object.freeze({timeoutMs:60000,async decide(raw,signal){
     const binding=json(raw);shape(binding,['specsDir','codeProject','feature','identity','packageDigest',
-      ...(Object.hasOwn(binding,'changedFiles')?['changedFiles']:[])]);
+      ...(Object.hasOwn(binding,'changedFiles')?['changedFiles']:[]),...(Object.hasOwn(binding,'qaCadence')?['qaCadence']:[])]);
     validIdentity(binding.identity);hex(binding.packageDigest);need(!signal.aborted,'cancelled');
     return {decisionId:`qa-${digest({identity:binding.identity,packageDigest:binding.packageDigest}).slice(0,48)}`,
       identity:binding.identity,packageDigest:binding.packageDigest,status:'skipped',

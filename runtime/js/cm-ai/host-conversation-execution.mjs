@@ -35,7 +35,7 @@ import {validateDocumentationPaths} from './host-documentation.mjs';
 import {verifySpecificationMaterial} from './specification-material.mjs';
 import {isFinalCmAiTask} from './cm-ai-admission.mjs';
 import {createHostBootstrap} from './host-bootstrap.mjs';
-import {withHostProgress} from './host-progress.mjs';
+import {withHostProgress,recordCheckReuse} from './host-progress.mjs';
 import {digest,id,json,need,shape,freeze,arrayItems,boundedReason} from './effect-contract.mjs';
 export const protectedTextInstructions='\nProtected current-host mode: do not write files or run commands. Return {status,value,edits} on success; '
   +'value retains the original implementation/Learning contract. edits is [{path,beforeSha256,content[,mode]}], complete UTF-8 text or null for deletion; '
@@ -289,6 +289,7 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
   const progress=(request,control,stage,run,selectedRuntime=runtime)=>withHostProgress({definition,
     identity:request.identity,runtime:selectedRuntime,stage,signal:control.signal},run);
   const execution={configuration,timeoutMs:outerTimeoutMs,excludedContexts:[durableHostContextId],applicableAgentFiles:[],
+    onChecksReused:({identity,checkCount})=>recordCheckReuse({definition,identity,runtime,checkCount}),
     ...(verificationGate?{verificationGate:(request,control)=>progress(request,control,'verifying',()=>verificationGate(request,control))}:{}),
     ...(bootstrap?{bootstrap}:{}),
     ...(provider&&!controlPolicy?{developmentAttempt:provider.attempt}:{}),

@@ -443,14 +443,15 @@ export function captureReviewInventory(root,baseline,{withMode=false}={}){
 // file record. The default keeps the historical content-only comparison.
 // probe: one path also reported from this same scan, changed or not, flagged
 // probe:true (sha256 null when the current inventory does not contain it).
-export function compareReviewInventoryToBaseline(root,baseline,{withMode=false,probe=null}={}){
+export function compareReviewInventoryToBaseline(root,baseline,{withMode=false,probe=null,protectScope=false}={}){
   validBaseline(baseline);
   const stable=baseline.ignorePolicy?.version===2;
   const policy=stable?stableSnapshotPolicy(root,baseline.ignorePolicy)
     :Object.hasOwn(baseline,'ignorePolicy')?ignorePolicy(root):null;
-  const before=stable?comparableFiles(baseline.files,policy,new Set([...baseline.scope,...baseline.requirements])):baseline.files;
+  const protectedPaths=new Set([...baseline.scope,...baseline.requirements]);
+  const before=stable?comparableFiles(baseline.files,policy,protectedPaths):baseline.files;
   const after=snapshot(root,baseline.specsPath??null,baseline.codeProjectPaths??null,
-    stable?[]:baseline.files.map(file=>file.path),new Set(),policy,false,baseline.version===SYMLINK_BASELINE_VERSION);
+    stable?[]:baseline.files.map(file=>file.path),protectScope?protectedPaths:new Set(),policy,false,baseline.version===SYMLINK_BASELINE_VERSION);
   const key=file=>withMode?`${file.sha256}:${file.mode??null}`:file.sha256;
   const previous=new Map(before.map(file=>[file.path,key(file)]));
   const current=new Map(after.map(file=>[file.path,key(file)]));
@@ -800,6 +801,14 @@ function packageSnapshot(root,b,policy){
     ...b.files.filter(f=>Object.hasOwn(f,'contentBase64')).map(f=>f.path)]);
   return snapshot(root,b.specsPath??null,b.codeProjectPaths??null,b.ignorePolicy?.version===2?[]:b.files.map(f=>f.path),selected,policy,false,b.version===SYMLINK_BASELINE_VERSION);
 }
+// Read-only: the identity (path, type, mode, content or link target) of every
+// file a package built from the current tree would hold, from the very same
+// selection, so callers can tell whether that package's files changed.
+export function reviewPackageFileIdentities(options){
+  const v=plain(options);keys(v,['root','baseline']);const b=v.baseline;validBaseline(b);
+  const root=rootPath(v.root);need(sha(root)===b.rootDigest,'invalid_baseline');
+  return freeze(packageSnapshot(root,b,packagePolicy(root,b)).map(({contentBase64,size,...identity})=>identity));
+}
 // Read-only: path and size of every material body a package built from the
 // current tree would carry. Callers use it to refuse a delivery before writing it.
 export function reviewMaterialSizes(options){
@@ -1089,4 +1098,4 @@ export function readReviewPackage(raw) {
 // Reuse the same bounded scanner and two-sided stable policy for compatibility
 // inventories; the default snapshot mode above is unchanged for JS callers.
 export {snapshot,rootPath,stableIgnorePolicy,stablePublicPolicy,stableSnapshotPolicy,
-  comparableFiles,validateStablePolicy,filePath,INVENTORY_COUNT,INVENTORY_LIMIT};
+  comparableFiles,validateStablePolicy,filePath,readHandoffSnapshot,INVENTORY_COUNT,INVENTORY_LIMIT};

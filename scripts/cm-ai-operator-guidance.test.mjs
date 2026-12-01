@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {operatorGuidance,guidanceText} from '../runtime/js/cm-ai/operator-guidance.mjs';
+import {operatorGuidance,guidanceText,reviewLimitCard} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {batchMemberResult} from './cm-ai-batch-run.mjs';
 
 const identity={repositoryId:'fixture',runId:'guidance-run',taskId:'T-001',attempt:1};
@@ -187,4 +187,68 @@ test('invalid checkpoint package material remains a preservation-only diagnostic
     assert.equal(guidance.recoveryOperation,null);assert.equal(guidance.authorizationGranted,false);
     assert.equal(JSON.stringify(input),before);
   }
+});
+
+// Regression: review_limit used to fall through to the generic "当前流程受阻" text with no decision support.
+const limitEvidence=()=>({rounds:[
+  {attempt:1,packageDigest:'p1',verdict:'changes_requested',summary:'r1 summary',findings:[{id:'F1',severity:'P2',path:'a.js',message:'fix a'}]},
+  {attempt:2,packageDigest:'p2',verdict:'changes_requested',summary:'r2 summary',findings:[{id:'F2',severity:'P1',path:'a.js',message:'still wrong'},
+    {id:'F3',severity:'P2',path:'b.js',message:'new file issue'}]}],
+  packageAttempt:2,packageDigest:'p2',checks:[{id:'content',outcome:'passed'},{id:'lint',outcome:'failed'}],changes:[{path:'a.js',kind:'modified'}],
+  files:[1,2].flatMap(round=>['handoff','review'].map(kind=>({round,kind,present:true})))});
+test('review_limit gives a read-only decision card instead of the generic blocked fallback',()=>{
+  for(const protocol of ['legacy','v2']){
+    const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:reviewLimitCard(limitEvidence())});
+    const before=JSON.stringify(input);
+    input.guidance=operatorGuidance(input,{protocol});
+    assert.doesNotMatch(input.guidance.summary,/当前流程受阻/);assert.match(input.guidance.summary,/两轮审查已用完/);
+    assert.equal(input.guidance.recoveryOperation,null);assert.equal(input.guidance.authorizationGranted,false);
+    assert.equal(input.reviewLimitCard.authorizationGranted,false);assert.equal(input.reviewLimitCard.dispatchedCalls,0);
+    const text=guidanceText(input);
+    assert.match(text,/决策卡（只读，不放行/);assert.match(text,/content PASS；lint FAIL/);assert.match(text,/a\.js（修改）/);
+    assert.match(text,/第 1 次审查 changes_requested，1 条意见：r1 summary/);assert.match(text,/1\/2 条落在第 1 次已指出的文件/);
+    assert.match(text,/检查实跑（第 2 次审查的审查包）/);
+    assert(text.indexOf('可用出口')<text.indexOf('第 1 次审查'),'exits come before reviewer text');
+    assert.match(text,/第 2 次审查 P1 a\.js：still wrong/);
+    assert(text.indexOf('第 2 次审查 changes_requested')<text.indexOf('第 1 次审查 P2'),'all round summaries precede details');assert.doesNotMatch(text,/缺少：/);
+    assert.match(text,/可用出口：supersede/);assert.match(text,/human_correction（人工补正/);
+    assert.match(text,/review_continuation（当前运行未提供第三次受控审查（仅新版单任务运行））/);
+    assert.match(text,protocol==='v2'?/supersedeTarget/:/--supersede-reviewed-evidence/);
+    const {guidance,...rest}=input;assert.equal(JSON.stringify(rest),before,'card rendering cannot mutate the result');
+  }
+});
+test('review_limit decision card names every missing fact and never invents evidence',()=>{
+  const evidence=limitEvidence();evidence.rounds.pop();evidence.checks=null;evidence.changes=null;evidence.files[3].present=false;
+  const card=reviewLimitCard(evidence);
+  assert.deepEqual([...card.missing],['审查回执（只找到 1 份，应有 2 份）','最后一轮审查包（检查实跑结果）',
+    '最后一轮审查包（改动清单）','第 2 轮审查报告文件']);
+  assert.equal(card.checks,null);assert.equal(card.changes,null);
+  assert.deepEqual([...reviewLimitCard(null).missing],['运行回放证据（无法读取，以下各项均未确认）']);
+  const input=result('blocked','review_limit','none',{reviewLimitCard:reviewLimitCard(null)});input.guidance=operatorGuidance(input);
+  assert.match(guidanceText(input),/检查实跑：UNKNOWN/);assert.match(guidanceText(input),/改动文件：UNKNOWN/);
+  const forged={...reviewLimitCard(limitEvidence()),authorizationGranted:true};
+  const other=result('blocked','review_limit','none',{reviewLimitCard:forged});other.guidance=operatorGuidance(other);
+  assert.doesNotMatch(guidanceText(other),/决策卡（只读/,'a card claiming authority is not rendered');
+  const blocked=result('blocked','review_blocked','none',{reviewLimitCard:reviewLimitCard(limitEvidence())});
+  blocked.guidance=operatorGuidance(blocked);assert.doesNotMatch(guidanceText(blocked),/决策卡（只读/);
+});
+test('review_limit card bounds and sanitizes reviewer text',()=>{
+  const evidence=limitEvidence();
+  evidence.rounds[1].findings=Array.from({length:12},(_,i)=>({id:`F${i}`,severity:'P2',path:'a.js',message:`line\u001b[31m${'x'.repeat(400)}`}));
+  const card=reviewLimitCard(evidence);
+  assert.equal(card.rounds[1].findings.length,8);assert.equal(card.rounds[1].findingsTotal,12);
+  assert(card.rounds[1].findings.every(f=>!/[\x00-\x1f]/.test(f.message)&&f.message.length<=241));
+  const input=result('blocked','review_limit','none',{reviewLimitCard:card});input.guidance=operatorGuidance(input);
+  assert.match(guidanceText(input),/第 2 次审查另有 4 条，见原审查回执/);
+});
+
+test('a batch member card never offers the third controlled review the batch entry cannot grant',()=>{
+  const evidence=limitEvidence();
+  const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},
+    reviewLimitCard:reviewLimitCard(evidence,{continuation:{available:true,reason:null}})});
+  input.guidance=operatorGuidance(input,{protocol:'v2'});
+  assert.match(input.guidance.nextStep,/--review-continuation-reason/,'single-task entry offers it');
+  const member=batchMemberResult(input,{protocol:'v2',taskKey:'1.work/T-001'});
+  assert.equal(member.reviewLimitCard.exits.find(e=>e.id==='review_continuation').available,false);
+  assert.doesNotMatch(guidanceText(member),/--review-continuation/);assert.match(guidanceText(member),/批次成员不提供第三次受控审查/);
 });

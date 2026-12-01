@@ -41,7 +41,7 @@ const prefix=(a,b)=>{need(b.length>=a.length,'runner_history_mismatch');same(a,b
 const uuid=s=>need(typeof s==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(s),'runner_session');
 const states=['ready','awaiting_review','approved','changes_requested','fixture_completed','blocked','unknown','cancelled','pending_review'];
 export const stageAllowed=(kind,state,code=null,reviewVerdict=null)=>
-  kind==='develop'&&state==='blocked'&&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout','develop_answer_invalid',...RECHECK_CODES,DEVELOP_REDO_CODE,DISPATCH_RETRY_CODE,DEVELOP_INTERRUPTED_CODE,...DOCUMENTATION_SYNC_CODES].includes(code)
+  kind==='develop'&&state==='blocked'&&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout','develop_answer_invalid',...RECHECK_CODES,DEVELOP_REDO_CODE,DISPATCH_RETRY_CODE,DEVELOP_INTERRUPTED_CODE,...DOCUMENTATION_SYNC_CODES].includes(code)
   ||kind==='review'&&state==='pending_review'&&REVIEW_RETRY_CODES.includes(code)
   ||kind==='complete'&&state==='blocked'&&(['completion_checks_changed','completion_package_changed',COMPLETE_RECHECK_CODE].includes(code)
     ||code==='review_package_changed'&&reviewVerdict==='approved')
@@ -546,7 +546,7 @@ export const effectSlotFree=(kind,cache,calls,recheckEffects=[],rework=null,effe
 };
 export const verificationBlockCount=(cache,recheckEffects=[])=>cache.filter(entry=>entry.effect.kind==='develop'
   &&entry.result?.state==='blocked'
-  &&['verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout'].includes(entry.result?.code)
+  &&['verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout'].includes(entry.result?.code)
   ||developTimeoutEffect(entry)||developAnswerInvalidEffect(entry)||developRecheckSource(entry)||developRedoSource(entry)||developDispatchFailedEffect(entry)
   ||documentationSyncSource(entry)||recheckEffects.includes(entry.effect.id)).length;
 // A delivery is only worth starting while it could still be reviewed: its own
@@ -640,6 +640,44 @@ export function applyDevelopmentRework(records,s,config,original,record,rechecks
   need(typeof record.at==='string'&&Number.isFinite(Date.parse(record.at))&&new Date(record.at).toISOString()===record.at,
     'development_rework_unavailable');
   return {...s,state:'blocked',code:'develop_checks_not_passed',reason:null};
+}
+// Third controlled review (review-continuation-authorized). Like development_rework
+// it is derived from history: any v2 single-task run stopped on review_limit may be
+// explicitly authorized at launch. The authorization keeps attempt 2, both original
+// receipts and every count; it only lets one more in-scope correction delivery
+// reach one more fresh review.
+export const REVIEW_CONTINUATION_REJECTED='review_continuation_rejected';
+export function reviewContinuationBinding(records,s,config,used=null){
+  const [first,second]=s.receipts??[];
+  need(used===null&&config.controlPolicy?.version===2
+    &&config.controlPolicy.development==='conversation'&&config.controlPolicy.bootstrap==='disabled'&&config.bootstrap==null
+    &&(config.parallelSelection??null)===null&&!config.codeProjectPaths&&!config.externalModels&&!config.executionPolicy
+    &&config.developer.requestedModel==='current-session'
+    // Batch members (cm-ai-batch-run.mjs batchTaskRunId, both generations) are
+    // refused by their fixed run-ID shape: the batch entry has no grant path.
+    &&!/^task-[0-9a-f]{48}$/.test(config.identity.runId)
+    &&s.state==='blocked'&&s.code==='review_limit'&&s.attempt===2
+    &&s.taskCommit==null&&!s.cancellationRequested&&!s.cancelAfterCommit&&!s.workflowError
+    &&s.receipts.length===2&&first.identity.attempt===1&&second.identity.attempt===2
+    &&first.result.verdict==='changes_requested'&&second.result.verdict==='changes_requested'
+    &&s.priorReview?.verdict==='changes_requested'&&digest(s.receipt)===digest(second)
+    &&s.reviewPackage?.identity.attempt===2&&s.reviewPackage.packageDigest===second.packageDigest,'review_continuation_unavailable');
+  const budget=developBudget(s);
+  need(budget.calls+2<=MAX_RUNNER_CALLS&&budget.effects+2<=MAX_RUNNER_EFFECTS,'review_continuation_budget_exhausted');
+  return {fromDigest:records.at(-1).digest,packageDigest:second.packageDigest,
+    receiptDigests:[first.receiptDigest,second.receiptDigest]};
+}
+export function applyReviewContinuation(records,s,config,record,used=null){
+  const binding=reviewContinuationBinding(records,s,config,used);
+  for(const key of Object.keys(binding))same(record[key],binding[key]);
+  hex(record.markerSha256);
+  need(typeof record.reason==='string'&&record.reason.trim().length>0&&Buffer.byteLength(record.reason,'utf8')<=500
+    &&!/[\r\n\0]/.test(record.reason),'review_continuation_reason_required');
+  need(typeof record.at==='string'&&Number.isFinite(Date.parse(record.at))&&new Date(record.at).toISOString()===record.at,
+    'review_continuation_unavailable');
+  // Back to the second round's revision state: the r2 findings stay the prior
+  // review the correction answers; attempt and both receipts stay as recorded.
+  return {...s,state:'changes_requested',code:null,reason:null,receipt:null,reviewInvocation:null};
 }
 export const MAX_COMPLETION_RETRIES=3;
 export const completionRetriesExhausted=s=>s.state==='blocked'&&COMPLETION_RETRY_CODES.includes(s.code)
@@ -947,7 +985,7 @@ function invocationCall(call,registration,started,result,before) {
     &&call.resultDigest===digest(result.outcome==='observed'?result.inspection.review:result)
     &&before.sequence+1===Number(request.invocationId.split('.').at(-1)),'runner_call');
 }
-function checkpoint(before,raw,effect,config,original,session,controls,version=1,taskCommit=null,invocation=null,carried=null,documentation=null,recheckEffects=[],rework=null) {
+function checkpoint(before,raw,effect,config,original,session,controls,version=1,taskCommit=null,invocation=null,carried=null,documentation=null,recheckEffects=[],rework=null,continuation=null) {
   const s=json(raw,LIMIT);
   shape(s,['state','code','attempt','session','sequence','reviewPackage','currentChecks','receipt','receipts','calls','cache',
     ...(Object.hasOwn(s,'reason')?['reason']:[]),
@@ -975,7 +1013,7 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
   // its checkpoint still has to pass the unchanged-call/Learning checks below.
   const rechecks=version===3&&effect.kind==='develop'&&before.state==='blocked'&&RECHECK_CODES.includes(before.code)
     ?[...recheckEffects,effect.id]:recheckEffects;
-  need(Array.isArray(s.receipts) && s.receipts.length<=2 && Array.isArray(s.cache) && completedEffectCount(s.cache,s.calls,rechecks)<=MAX_RUNNER_EFFECTS+(rework?.developerConsumed?1:0),'runner_limits');
+  need(Array.isArray(s.receipts) && s.receipts.length<=(continuation?3:2) && Array.isArray(s.cache) && completedEffectCount(s.cache,s.calls,rechecks)<=MAX_RUNNER_EFFECTS+(rework?.developerConsumed?1:0),'runner_limits');
   prefix(before.calls,s.calls);prefix(before.receipts,s.receipts);prefix(before.cache,s.cache);
   need(s.cache.length===before.cache.length+1,'runner_cache');
   const entry=s.cache.at(-1);shape(entry,['effect','digest','result']);same(entry.effect,effect);same(entry.digest,digest(effect));
@@ -1072,13 +1110,14 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
     // between the checks and the review package. No package exists, so no review
     // round was spent; the attempt counter does not move either.
     // develop_unchanged_after_review: attempt 2 matched the rejected attempt-1 artifact.
-    if(developerCall?.terminal==='succeeded'&&['verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_empty_changes','develop_requirement_missing','develop_package_too_large'].includes(s.code)) {
+    if(developerCall?.terminal==='succeeded'&&['verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large'].includes(s.code)) {
       // s.receipt is null for every develop checkpoint (above); at attempt 2 the
       // state before still holds the attempt-1 receipt, so only receipts compare.
       need(digest(s.reviewPackage)===digest(before.reviewPackage),'runner_develop');
       same(s.receipts,before.receipts);
       if(s.code==='develop_unchanged_after_review')
         need(before.attempt===2&&['changes_requested','approved'].includes(before.priorReview?.verdict),'runner_develop');
+      if(s.code==='develop_continuation_scope_mismatch')need(continuation!==null&&before.attempt===2,'runner_develop');
       expectedState='blocked';expectedCode=s.code;
     }
     if(added[0]?.terminal==='succeeded'&&s.code==='bootstrap_review_mismatch'){
@@ -1126,6 +1165,7 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
       same(rawReceipt,accepted);same(s.receipt,accepted);same(s.priorReview,result);
       if(result.verdict==='approved')expectedState='approved';
       else if(result.verdict==='changes_requested'&&before.attempt===1){expectedState='changes_requested';expectedAttempt=2;}
+      else if(continuation){expectedState='blocked';expectedCode=REVIEW_CONTINUATION_REJECTED;}
       else {expectedState='blocked';expectedCode=result.verdict==='changes_requested'?'review_limit':'review_blocked';}
       if(s.code==='review_package_changed'){
         need(typeof s.reason==='string'&&s.reason.length>0,'runner_diagnostic');
@@ -1256,7 +1296,9 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
 function completionConfig(config,version){
   shape(config,['root','identity','scope','requirements','excludedContexts','timeoutMs','developer','reviewers','completion',
     ...(version===3?['reviewInvocation']:[]),...(Object.hasOwn(config,'taskLearning')?['taskLearning']:[]),
-    ...['bootstrap','codeProjectPaths','knowledgeCloseout','externalModels','executionPolicy','controlPolicy','parallelSelection'].filter(key=>Object.hasOwn(config,key))]);
+    ...['bootstrap','codeProjectPaths','knowledgeCloseout','externalModels','executionPolicy','controlPolicy','parallelSelection','completionCheckReuse','qaCadence'].filter(key=>Object.hasOwn(config,key))]);
+  if(Object.hasOwn(config,'completionCheckReuse'))need(config.completionCheckReuse==='reviewed-unchanged-v1'&&version===3,'runner_config');
+  if(Object.hasOwn(config,'qaCadence'))need(config.qaCadence==='feature-v1'&&version===3,'runner_config');
   if(Object.hasOwn(config,'controlPolicy')){same(config.controlPolicy,readControlPolicy(config.controlPolicy));need(version===3,'runner_version');}
   if(Object.hasOwn(config,'parallelSelection')){
     shape(config.parallelSelection,['version','group']);need(config.parallelSelection.version===1&&Array.isArray(config.parallelSelection.group)
@@ -1355,7 +1397,7 @@ export function readRunnerHistory(raw,config,version=1) {
   let acceptedIntegration=null;
   let invocation={registration:null,started:null,result:null};let registrationRecord=null,startedRecord=null,resultRecord=null,lastReview=null;
   const acceptedFixes=[],joinedHosts=[],reviewerThreads=[];let qaAttachment=null,qaRevision=null,joinedForInvocation=false,supersession=null;
-  let scopeRevisions=0,developmentRework=null;
+  let scopeRevisions=0,developmentRework=null,reviewContinuation=null;
   const answerGaps={developRecheck:0,completeRecheck:0,developRedo:0,developDispatch:0,documentationSync:0,reviewRedispatch:{1:0,2:0}};
   const developRecheckEffects=[];
   // Q16: documentation-sync-started records by digest, and the pending develop's.
@@ -1533,7 +1575,7 @@ export function readRunnerHistory(raw,config,version=1) {
         if(['packageMaterial','packageRef'].some(key=>Object.hasOwn(p,key)))need(packageMaterialEligible(config,version),'checkpoint_package_material_invalid');
         const recovered=resolveCheckpointPackage(p,records.slice(0,index),lastReview.effect.identity);
         state=checkpoint(lastReview.before,recovered,lastReview.effect,config,original,session,lastReview.controls,version,
-          state.taskCommit??null,{...lastReview.invocation,result:lastReview.reconciliation.result},supersession?.carriedReview??null,null,developRecheckEffects,developmentRework);
+          state.taskCommit??null,{...lastReview.invocation,result:lastReview.reconciliation.result},supersession?.carriedReview??null,null,developRecheckEffects,developmentRework,reviewContinuation);
         lastReview=null;
       }
     } else if(version===3&&p.type==='develop-retry-limit') {
@@ -1572,7 +1614,7 @@ export function readRunnerHistory(raw,config,version=1) {
       state.state='blocked';state.code=code;state.reason=developRecheckReason(code,state.cache.at(-1).result.code,state.cache.at(-1).result.reason);lastReview=null;
     } else if(version===3&&p.type==='scope-revised') {
       shape(p,[...common,'fromDigest','effectId','failedCheckpointDigest','previousScopeDigest','baselineDigest','scope','files','reason','at']);
-      need(r.kind==='result'&&pending===null&&transaction===null&&p.fromDigest===records[index-1].digest,'scope_revision_unavailable');
+      need(r.kind==='result'&&pending===null&&transaction===null&&reviewContinuation===null&&p.fromDigest===records[index-1].digest,'scope_revision_unavailable');
       need(!developBudgetExhausted(state,developRecheckEffects,developmentRework),'scope_revision_budget_exhausted');
       const next=applyScopeRevision(state,config,original,p,scopeRevisions);
       original=next.baseline;config={...config,scope:next.scope};scopeRevisions++;
@@ -1580,10 +1622,18 @@ export function readRunnerHistory(raw,config,version=1) {
       shape(p,[...common,'fromDigest','effectId','failedCheckpointDigest','limitDigest','deliveryDigest','packageDigest',
         'receiptDigest','baselineDigest','scopeDigest','configDigest','developerEffectId','reviewEffectId',
         'effectCredit','sourceDigest','reason','at']);
-      need(r.kind==='result'&&pending===null&&transaction===null,'development_rework_unavailable');
+      need(r.kind==='result'&&pending===null&&transaction===null&&reviewContinuation===null,'development_rework_unavailable');
       state=applyDevelopmentRework(records.slice(0,index),state,config,original,p,developRecheckEffects,developmentRework);
       developmentRework={developerEffectId:p.developerEffectId,reviewEffectId:p.reviewEffectId,sourceDigest:p.sourceDigest,
         authorizationDigest:r.digest,developerConsumed:false,reviewConsumed:false};lastReview=null;
+    } else if(version===3&&p.type==='review-continuation-authorized') {
+      // Third controlled review pilot: one per run, only from the replayed
+      // review_limit with both receipts and the remaining develop+review budget.
+      shape(p,[...common,'fromDigest','packageDigest','receiptDigests','markerSha256','reason','at']);
+      need(r.kind==='result'&&pending===null&&transaction===null&&scopeRevisions===0&&developmentRework===null
+        &&p.fromDigest===records[index-1].digest,'review_continuation_unavailable');
+      state=applyReviewContinuation(records.slice(0,index),state,config,p,reviewContinuation);
+      reviewContinuation={authorizationDigest:r.digest,markerSha256:p.markerSha256,fromDigest:p.fromDigest,at:p.at,reason:p.reason};lastReview=null;
     } else if(version===3&&p.type==='completion-rework-requested') {
       shape(p,[...common,'effectId','failedCheckpointDigest','packageDigest','receiptDigest','artifactDigest','handoffDigest',
         'fromAttempt','toAttempt','reason','at']);
@@ -1860,7 +1910,7 @@ export function readRunnerHistory(raw,config,version=1) {
       if(material||reference)need(packageMaterialEligible(config,version),'checkpoint_package_material_invalid');
       const checkpointValue=resolveCheckpointPackage(p,records.slice(0,index),pending.identity);
       state=checkpoint(beforeIntent,checkpointValue,pending,config,original,session,controls,version,state.taskCommit??null,invocation,
-        supersession?.carriedReview??null,pendingDocumentation,developRecheckEffects,developmentRework);pendingDocumentation=null;
+        supersession?.carriedReview??null,pendingDocumentation,developRecheckEffects,developmentRework,reviewContinuation);pendingDocumentation=null;
       if(version===3&&pending.kind==='develop'&&beforeIntent.state==='blocked'&&RECHECK_CODES.includes(beforeIntent.code))
         developRecheckEffects.push(pending.id);
       lastReview=version===3&&pending.kind==='review'&&invocation.result?{effect:pending,request:invocation.registration.request,
@@ -1955,7 +2005,7 @@ export function readRunnerHistory(raw,config,version=1) {
   const workerVoidable=pending!==null&&pendingWorkerVoidable(pending,lastIntentIndex,records.length);
   return {original,effectiveScope:config.scope,scopeRevisions,session,state,pending,acceptedFixes,qaAttachment,answerGaps,
     ...(acceptedIntegration===null?{}:{acceptedIntegration}),
-    developmentRework,developRecheckEffects,developRecheckRecovery:pending===null?developRecheckCancellationBinding(records,state,config):null,
+    developmentRework,reviewContinuation,developRecheckEffects,developRecheckRecovery:pending===null?developRecheckCancellationBinding(records,state,config):null,
     ...(version===3?{joinedHosts,reviewerThreads,supersession,pendingAbandonable,reviewResultAbandon,
       interrupted,workers,pendingInterruptible:interruptible,pendingReviewExhausted:pendingReviewExhausted(),
       pendingResultAbandonable:pending!==null&&pendingResultAbandonable(),

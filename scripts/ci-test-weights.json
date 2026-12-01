@@ -164,6 +164,7 @@
   "cm-notify-command.test.mjs": 10,
   "cm-notify.test.mjs": 28,
   "cm-patrol.test.mjs": 2,
+  "cm-prd-ai-draft.test.mjs": 3,
   "cm-prd-analysis.test.mjs": 1,
   "cm-prd-answer-gaps.test.mjs": 12,
   "cm-prd-completion.test.mjs": 25,

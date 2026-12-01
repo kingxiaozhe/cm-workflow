@@ -9,6 +9,7 @@ import {openControlRun} from './cm-ai-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
 import {readRunnerHistory,projectedRunnerStatus,developRecheckCancellationBinding,controlledState,developBudget,completedEffectCount,effectSlotFree} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
 const cancelled=()=>Object.assign(new Error('cancelled'),{code:'cancelled'});
 async function sameHost(f,execution,operations,mode='create'){
@@ -151,12 +152,23 @@ test('near the six-effect cap a recovered check reaches approved Review and comp
     assert.throws(()=>readRunnerHistory(altered,config,3),'a checkpoint cannot self-report budget exemptions');
   }
 });
-test('a completion check timeout also gets a fresh signal on its existing check-only recheck',async t=>{
+// Since 2026-11-28 an approved, unchanged candidate completes on its reviewed
+// command checks, so the completion check that used to hang here is never run
+// (the fresh-signal recheck itself stays covered by the develop-phase tests above).
+test('an unchanged approved candidate completes without running the completion check that would hang',async t=>{
+  const f=gapFixture(t,'complete-signal'),{execution,signals}=signalChecks(f,{developer:['delivered\n'],checks:['ok','hang','ok'],verdicts:['approved']});
+  const [done]=await sameHost(f,execution,['advance']);
+  assert.equal(done.state,'fixture_completed',JSON.stringify(done));
+  assert.equal(f.calls.developer,1);assert.equal(signals.length,1,'only the develop-phase check ran');
+});
+// A run created with fresh completion checks keeps the original guarantee: a
+// completion check timeout gets a fresh signal on its existing check-only recheck.
+test('a completion check timeout also gets a fresh signal on its existing check-only recheck',t=>withFreshCompletionChecks(async()=>{
   const f=gapFixture(t,'complete-signal'),{execution,signals}=signalChecks(f,{developer:['delivered\n'],checks:['ok','hang','ok'],verdicts:['approved']});
   const [missing,done]=await sameHost(f,execution,['advance','advance']);
   assert.equal(missing.code,'complete_recheck_failed');assert.equal(done.state,'fixture_completed',JSON.stringify(done));
   assert.equal(f.calls.developer,1);assert.notEqual(signals[1],signals[2]);
-});
+}));
 test('check-only cancellation excludes idle blocks and unrelated outstanding states',()=>{
   const original={state:'blocked',code:'check_answer_missing',cancellationRequested:false,cancelAfterCommit:false,workflowError:null};
   assert.deepEqual(controlledState(original,'cancel',false,3),original);
@@ -244,4 +256,13 @@ test('real v2 CLI with admission task and feature selection emits a second check
   assert.equal(checkRequests,2);assert.equal(developRequests,1);assert.ok(fs.readFileSync(config).equals(original));
   const rows=records(f),history=readRunnerHistory(rows,rows[0].payload.config,3);
   assert.equal(history.answerGaps.developRecheck,1);assert.equal(history.state.calls.length,1);assert.equal(history.state.attempt,1);
+});
+// The run entry forwards the execution's reuse hook to the runner: an approved,
+// unchanged candidate completes on the reviewed checks and the hook hears it once.
+test('completion reuse reaches the execution hook through the run entry',async t=>{
+  const f=gapFixture(t,'reuse-hook'),execution=gapExecution(f,{developer:['delivered\n'],checks:['ok'],verdicts:['approved']});
+  const heard=[];execution.onChecksReused=event=>heard.push(event);
+  const outcomes=await sameHost(f,execution,['advance','advance','advance']);
+  assert.equal(outcomes.at(-1).state,'fixture_completed',JSON.stringify(outcomes));
+  assert.deepEqual(heard.map(event=>[event.identity.taskId,event.checkCount]),[[identity(1).taskId,1]]);
 });

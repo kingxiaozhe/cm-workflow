@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchMemberWorktree,batchMemberBranch} from '../runtime/js/cm-ai/batch-location.mjs';
+import {BATCH_SEGMENT_FIELD,batchSegment,batchSegments,batchMemberWorktree,batchMemberBranch,batchQaCadence} from '../runtime/js/cm-ai/batch-location.mjs';
+import {soloQaBase} from '../runtime/js/cm-ai/batch-plan.mjs';
 
 function specs(t,rows=[]){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-batch-location-')));
@@ -54,4 +55,24 @@ test('rows of other batches and other workflows do not decide the segment',t=>{
 test('the segment is a safe single path component and ref component',()=>{
   for(const id of ['a','a.b.c.d.e.f.g.h','....----','batch_2026.10.23-x'])
     assert.match(batchSegment(id),/^[A-Za-z0-9_-]{1,8}-[a-f0-9]{12}$/,id);
+});
+
+// Reviews q2/q3: one N6 count per batch. batch_start fixes it; before that, a member run an
+// older host already initialized (e.g. by a status call) keeps the batch on the old count.
+test('the batch QA cadence: batch_start first, then members already initialized',t=>{
+  const specsDir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-batch-cadence-')));
+  t.after(()=>fs.rmSync(specsDir,{recursive:true,force:true}));
+  const log=path.join(specsDir,'运行日志.jsonl');
+  const snapshots={};const read=runId=>snapshots[runId]??null;
+  const cadence=()=>batchQaCadence({specsDir,batchId:'batch-cadence',runIds:['m1','m2'],readSnapshot:read});
+  assert.equal(cadence(),'feature-v1');
+  snapshots.m1={records:[]};assert.equal(cadence(),'feature-v1','an empty store froze nothing');
+  snapshots.m2={records:[{payload:{config:{qaCadence:'feature-v1'}}}]};assert.equal(cadence(),'feature-v1');
+  snapshots.m1={records:[{payload:{config:{}}}]};assert.equal(cadence(),'legacy');
+  const start={workflow:'cm-ai',event:'decision',phase:'batch_start',run_id:'batch-cadence'};
+  fs.writeFileSync(log,JSON.stringify({...start,qa_cadence:'feature-v1'})+'\n');
+  assert.equal(cadence(),'feature-v1','batch_start decides once written');
+  fs.writeFileSync(log,JSON.stringify(start)+'\n');delete snapshots.m1;
+  assert.equal(cadence(),'legacy');
+  assert.throws(()=>soloQaBase({specsDir,codeProject:specsDir,feature:'1.work',repositoryId:'r',qaCadence:'other'}),{code:'invalid_input'});
 });

@@ -76,6 +76,37 @@ test('approve writes only after a whitelisted reply and preserves the original r
   assert.equal(JSON.parse(fs.readFileSync(status,'utf8')).approval.response,'开始吧！');
 }));
 
+// Approval wait is logged on the cm-prd run that published the specs, as data
+// (wait_ms), so the time a person took to approve can be counted later.
+test('approve logs how long the published specs waited, on the publishing cm-prd run',()=>fixture(({root,specs,code})=>{
+  fs.writeFileSync(path.join(specs,'.cm-specs-status'),JSON.stringify({status:'awaiting_review',at:'2026-11-01T00:00:00.000Z',features:['1.login'],testCases:[]}));
+  const log=path.join(specs,'运行日志.jsonl');
+  fs.writeFileSync(log,JSON.stringify({schema_version:1,run_id:'prd-publish-1',at:'2026-11-01T00:00:00+00:00',workflow:'cm-prd',
+    event:'spec_lifecycle',phase:'awaiting_review',runtime:'claude',project:'code',detail:'published'})+'\n');
+  const env={...process.env,CM_WORKFLOW_LOG_HOME:path.join(root,'log-home')};
+  const result=spawnSync(process.execPath,[entry,'--specs-dir',specs,'--code-project',code,'--approve','--approval-response','开始'],{encoding:'utf8',env});
+  assert.equal(result.status,0,result.stderr);
+  const approvedAt=JSON.parse(fs.readFileSync(path.join(specs,'.cm-specs-status'),'utf8')).approval.at;
+  const rows=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse).filter(row=>row.event==='spec_approval');
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].run_id,'prd-publish-1');assert.equal(rows[0].approval_kind,'response');
+  assert.equal(rows[0].wait_ms,Date.parse(approvedAt)-Date.parse('2026-11-01T00:00:00.000Z'));
+  assert.equal(rows[0].diagnostic,true);assert.equal(Object.hasOwn(rows[0],'published_at'),false);
+  // A diagnostic row never re-points the default run.
+  assert.equal(fs.existsSync(path.join(specs,'.cm-run.json')),false);
+}));
+
+test('approve records no wait when no awaiting_review row matches the publication time',()=>fixture(({root,specs,code})=>{
+  fs.writeFileSync(path.join(specs,'.cm-specs-status'),JSON.stringify({status:'awaiting_review',at:'2026-11-01T00:00:05.000Z',features:['1.login'],testCases:[]}));
+  const log=path.join(specs,'运行日志.jsonl');
+  fs.writeFileSync(log,JSON.stringify({schema_version:1,run_id:'prd-older',at:'2026-11-01T00:00:00+00:00',workflow:'cm-prd',
+    event:'spec_lifecycle',phase:'awaiting_review',runtime:'claude',project:'code',detail:'older publication'})+'\n');
+  const result=spawnSync(process.execPath,[entry,'--specs-dir',specs,'--code-project',code,'--approve','--approval-response','开始'],
+    {encoding:'utf8',env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(root,'log-home')}});
+  assert.equal(result.status,0,result.stderr);assert.equal(result.stderr,'');
+  assert.equal(fs.readFileSync(log,'utf8').includes('spec_approval'),false,'an older publication never takes the approval');
+}));
+
 test('approve bound to a change proposal writes only for that saved proposal and its unchanged bytes',()=>fixture(({specs,code})=>{
   const status=path.join(specs,'.cm-specs-status'),digest='a'.repeat(64),other='b'.repeat(64);
   const saved=()=>fs.writeFileSync(status,JSON.stringify({status:'awaiting_review',revisionDigest:digest,

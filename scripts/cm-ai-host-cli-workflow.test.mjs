@@ -106,7 +106,8 @@ for(const runtime of ['codex','claude'])for(const initialWorkflow of ['absent','
     }
     const bin=path.join(f.root,'bin');fs.mkdirSync(bin);
     const fake=path.join(bin,runtime);fs.copyFileSync(fileURLToPath(new URL(`./fixtures/${runtime}-review-process.mjs`,import.meta.url)),fake);
-    fs.chmodSync(fake,0o700);f.env={...process.env,PATH:bin+path.delimiter+process.env.PATH};
+    // Pin completion-check reuse on (its default): an inherited `off` would change the expected calls.
+    fs.chmodSync(fake,0o700);f.env={...process.env,PATH:bin+path.delimiter+process.env.PATH};delete f.env.CM_AI_COMPLETION_CHECK_REUSE;
     // Actual separate CLI and loopback diagnostic process; the executable is synthetic.
     let review;
     const preview=spawnSync(process.execPath,[cli,'preflight','--config',f.config,'--review-model','fixture',
@@ -165,7 +166,8 @@ for(const runtime of ['codex','claude'])for(const initialWorkflow of ['absent','
     assert(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8').includes('[ ] T-001'));
     f.operation='advance';
     const completed=await runCli(f,'authorized-review','resume');assert.equal(completed.code,0,completed.stderr);
-    assert.deepEqual(completed.calls,workflow?['check','qa_assess','documentation_inspect']:['check']);
+    // A new run completes on its reviewed command checks (completionCheckReuse): no fresh check call.
+    assert.deepEqual(completed.calls,workflow?['qa_assess','documentation_inspect']:[]);
     const result=completed.rows.find(row=>row.requestId==='advance').result;
     assert.equal(result.state,workflow?'run_done':'fixture_completed');assert.equal(result.code,workflow?'run_done':'qa_decision_required');
     assert(fs.readFileSync(path.join(f.specsDir,'1.work','tasks.md'),'utf8').includes('[x] T-001'));

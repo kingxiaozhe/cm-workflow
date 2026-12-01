@@ -8,6 +8,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {runPrdContextChecks} from './cm-prd-drive.mjs';
 import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
+import {aiDraftAnalyzed,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const driver=path.join(root,'scripts/cm-prd-drive.mjs');
@@ -30,7 +31,7 @@ function fixture(t,{pdf=false}={}){
   };
   return {dir,project,answers,plan,write,drive,store:id=>path.join(project,'.reviews/prd-sessions',id,'state.json')};
 }
-const analyzed={status:'analyzed',summary:'Developer need',sourcePaths:['docs/input.md'],openQuestions:[]};
+const analyzed=aiDraftAnalyzed({status:'analyzed',summary:'Developer need',sourcePaths:['docs/input.md'],openQuestions:[]});
 for(const format of ['pdf','html'])test(`${format} live material request is hash-bound and an unavailable reader stops honestly`,async t=>{
   const f=fixture(t,{pdf:format==='pdf'});
   if(format==='html')fs.writeFileSync(path.join(f.project,'docs/input.html'),'<button>Fixture</button>');
@@ -46,8 +47,8 @@ for(const format of ['pdf','html'])test(`${format} live material request is hash
   assert.equal(JSON.parse(out.stdout).result.stage,'blocked');
 });
 const draft={status:'draft',summary:'Synthetic documentation draft',features:[{name:'guide',testCasesReason:'no_observable_behavior',
-  documents:[{path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'},
-    {path:'design.md',content:'## 方案摘要\nSynthetic design'},
+  documents:[{path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'+AI_DRAFT_REQUIREMENTS_NOTE},
+    {path:'design.md',content:'## 方案摘要\nSynthetic design'+AI_DRAFT_DESIGN_BASIS},
     {path:'tasks.md',content:'- [ ] T-001: Update guide\n  - 范围: `README.md`'}]}]};
 test('contextChecks with stdout and stderr record a passed command',async t=>{
   const f=fixture(t);
@@ -98,7 +99,7 @@ test('real host: start, draft, read-only status, and a command-backed self-check
 test('preflight refuses missing and malformed answers before creating a session',t=>{
   const f=fixture(t);const missing=f.drive('start');assert.equal(missing.status,2);assert.match(missing.stderr,/analyze\.json/);
   assert.equal(fs.existsSync(path.join(f.project,'.reviews/prd-sessions')),false);
-  f.write('analyze.json',{status:'analyzed',summary:'x',sourcePaths:[],openQuestions:[]});
+  f.write('analyze.json',aiDraftAnalyzed({status:'analyzed',summary:'x',sourcePaths:[],openQuestions:[]}));
   const invalid=f.drive('start');assert.equal(invalid.status,2);assert.match(invalid.stderr,/analyze.json.sourcePaths/);
   assert.equal(fs.existsSync(path.join(f.project,'.reviews/prd-sessions')),false);
 });

@@ -9,10 +9,10 @@ export function reviewPaths(pkg) {
 export function allowedFindingPaths(pkg,paths=reviewPaths(pkg)) {
   return [...paths,pkg.handoff?.path].filter(Boolean);
 }
-export function reviewResult(raw,pkg) {
-  return reviewResultForPaths(raw,pkg,reviewPaths(pkg));
+export function reviewResult(raw,pkg,options={}) {
+  return reviewResultForPaths(raw,pkg,reviewPaths(pkg),options);
 }
-export function reviewResultForPaths(raw,pkg,paths) {
+export function reviewResultForPaths(raw,pkg,paths,{strictBlocked=false}={}) {
   const r=json(raw);shape(r,['verdict','packageDigest','examinedPaths','findings','summary']);
   need(['approved','changes_requested','blocked'].includes(r.verdict));text(r.summary);
   need(r.packageDigest===pkg.packageDigest,'review_package_mismatch');
@@ -32,7 +32,8 @@ export function reviewResultForPaths(raw,pkg,paths) {
   }
   const blocking=r.findings.filter(f=>f.severity!=='P3').length;
   need(r.verdict!=='approved'||blocking===0,'contradictory_verdict');
-  need(r.verdict!=='changes_requested'||blocking>0,'contradictory_verdict');return r;
+  need(r.verdict!=='changes_requested'||blocking>0,'contradictory_verdict');
+  need(!strictBlocked||r.verdict!=='blocked'||r.findings.length===0||blocking>0,'contradictory_verdict');return r;
 }
 // A reviewer result is journaled many times (see developCheckpointReserve), so its
 // text is bounded before any record is written. Rule, applied only when the result

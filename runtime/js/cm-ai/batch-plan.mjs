@@ -67,8 +67,12 @@ export function soloQaCheckpoint({scope,count,workflow=null}){
     unassessedTasks:count});
   return decision.status==='triggered'?decision.reason:null;
 }
-// {count,floor} before the batch (qaUnassessedTaskCounts).
-export const soloQaBase=({specsDir,codeProject,feature,repositoryId})=>qaUnassessedTaskCounts({specsDir,codeProject,feature,repositoryId});
+// {count,floor} before the batch (qaUnassessedTaskCounts), by the count the batch's member
+// runs freeze (batch-location batchQaCadence; a new batch: feature-v1, 'legacy': none).
+export const soloQaBase=({specsDir,codeProject,feature,repositoryId,qaCadence='feature-v1'})=>{
+  need(['feature-v1','legacy'].includes(qaCadence),'invalid_input');
+  return qaUnassessedTaskCounts({specsDir,codeProject,feature,repositoryId,cadence:qaCadence==='legacy'?null:qaCadence});
+};
 
 // The five_tasks_without_qa count along the batch order, as the set of values it may
 // have before the next task. A triggered QA leaves floor counted (tasks with no QA row

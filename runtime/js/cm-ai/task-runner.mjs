@@ -10,7 +10,7 @@ import {readCloseoutPolicy} from './knowledge-closeout.mjs';
 import {readQaAttachment} from './qa-attachment.mjs';
 import {acceptanceProblems,encodeAcceptanceEvidence,acceptanceCoverage,describeAcceptanceProblems} from './acceptance-contract.mjs';
 // Trusted synthetic fixture host; explicit V2 supports isolated task-file writes.
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { types } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +18,7 @@ import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
   readSpecificationRebind} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
+import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
   JOURNAL_PAYLOAD_LIMIT,JOURNAL_REASON_LIMIT,developCheckpointReserve,taskReviewScope,boundedReason } from './effect-contract.mjs';
 import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review-runner.mjs';
@@ -35,7 +35,10 @@ import { runnerPayload,runnerPayloadV3,readRunnerHistory,attemptBaseline,boundRu
   DEVELOP_REDO_CODE,developAnswerMissingEffect,developRedoCause,developRedoRequiredReason,developRedoReason,
   DISPATCH_RETRY_CODE,developDispatchFailedEffect,developDispatchBasis,developDispatchReason,answerGapLimit,
   pendingDevelopStart,redoDevelopStart,workerGoneBinding,EFFECT_INTERRUPT_LIMIT_CODE,effectInterruptLimitReason,developRedoSource,COMMIT_INTERRUPTED_CODE,COMMIT_INTERRUPTED_REASON,
-  DOCUMENTATION_SYNC_CODES,documentationSyncSource,documentationSyncRetryCode,documentationSyncStopReason } from './durable-runner-state.mjs';
+  DOCUMENTATION_SYNC_CODES,documentationSyncSource,documentationSyncRetryCode,documentationSyncStopReason,
+  REVIEW_CONTINUATION_REJECTED,reviewContinuationBinding,applyReviewContinuation } from './durable-runner-state.mjs';
+import {continuationPaths,continuationMarkerBytes,continuationUsedElsewhere,writeContinuationMarker,continuationDeliveryProblem,
+  prepareContinuationCorrection,publishContinuationReview} from './review-continuation.mjs';
 import {splitDocumentationState} from './host-documentation.mjs';
 import {readControlPolicy} from './control-policy.mjs';
 import {encodeRequirementEvidence} from './requirement-evidence.mjs';
@@ -44,7 +47,7 @@ import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revi
 import {readProcessStartTime,inspectWorkerGroup} from './worker-process-identity.mjs';
 import {recoverRunnerCommitImage} from './task-commit.mjs';
 import {commitRunnerFixture} from './task-commit.mjs';
-import {inspectProviderReview,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
+import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
 import {attachCmAiTaskLearningApplicationEvidence,attachCmAiTaskLearningEvidence,
   readCmAiTaskLearningApplication} from './cm-ai-context-refresh.mjs';
 import {readCmAiProjectLearningWriteback,writeCmAiProjectLearning} from './cm-ai-learning-writer.mjs';
@@ -149,6 +152,13 @@ const safeReason=error=>{
     &&descriptor.value.length<=8192&&!/[\r\n\0]/.test(descriptor.value)?descriptor.value:null;
 };
 
+// Checks that ran against the very candidate the reviewer approved are reused
+// at completion while the live tree still rebuilds that package byte for byte.
+export const COMPLETION_CHECK_REUSE='reviewed-unchanged-v1';
+// N6 counts five_tasks_without_qa within the task's own feature, and a periodic
+// QA (that trigger alone) defers browser cases to feature completion.
+export const QA_CADENCE='feature-v1';
+const CHECKS_REWROTE_FILES='[cm] checks rewrote existing files, completion reruns them:';
 export function createTaskRunner(options) {
   const taskMode=options && Object.hasOwn(options,'taskCompletion');
   const requestedVersion=taskMode&&options?.persistence?.version;
@@ -163,12 +173,16 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'verificationGate'))optionKeys.push('verificationGate');
   if(options && Object.hasOwn(options,'providerDevelopment'))optionKeys.push('providerDevelopment');
   if(options && Object.hasOwn(options,'protectedDevelopment'))optionKeys.push('protectedDevelopment');
+  if(options && Object.hasOwn(options,'diskEdits'))optionKeys.push('diskEdits');
   if(options && Object.hasOwn(options,'knowledgeCloseout'))optionKeys.push('knowledgeCloseout');
   if(options && Object.hasOwn(options,'executionPolicy'))optionKeys.push('executionPolicy');
   if(options && Object.hasOwn(options,'externalModels'))optionKeys.push('externalModels');
   if(options && Object.hasOwn(options,'controlPolicy'))optionKeys.push('controlPolicy');
   if(options && Object.hasOwn(options,'parallelSelection'))optionKeys.push('parallelSelection');
   if(options && Object.hasOwn(options,'batchCompletionGate'))optionKeys.push('batchCompletionGate');
+  if(options && Object.hasOwn(options,'onChecksReused'))optionKeys.push('onChecksReused');
+  if(options && Object.hasOwn(options,'completionCheckReuse'))optionKeys.push('completionCheckReuse');
+  if(options && Object.hasOwn(options,'qaCadence'))optionKeys.push('qaCadence');
   if(invocationMode)optionKeys.push('reviewInvocation');
   shape(options,optionKeys);
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
@@ -176,6 +190,20 @@ export function createTaskRunner(options) {
   // development applies proposals in a sandbox, so a stuck develop there may be a
   // partial write and gets no develop_redo exit (durable-runner-state.mjs).
   need(options.protectedDevelopment===undefined||typeof options.protectedDevelopment==='boolean','invalid_input');
+  // Transient launch option for native disk editing in non-protected conversation
+  // runs: the session edits the code root directly after freezing the create baseline,
+  // and post-develop createReviewPackage still verifies scope and snapshot changes.
+  need(options.diskEdits===undefined||typeof options.diskEdits==='boolean','invalid_input');
+  const diskEdits=options.diskEdits===true;
+  need(!diskEdits||(!options.providerDevelopment&&!options.protectedDevelopment),'invalid_input');
+  // Transient diagnostic hook, never journaled: told when completion reuses the
+  // reviewed checks. It cannot change the verdict and its failure is ignored.
+  need(options.onChecksReused===undefined||typeof options.onChecksReused==='function','invalid_input');
+  // Transient creation choice, never journaled itself: false creates a run whose
+  // completion always runs fresh checks (the frozen setting is then absent).
+  need(options.completionCheckReuse===undefined||typeof options.completionCheckReuse==='boolean','invalid_input');
+  // Same kind of creation choice: false creates a run with the historical QA cadence.
+  need(options.qaCadence===undefined||typeof options.qaCadence==='boolean','invalid_input');
   const {check,commit}=options;need(typeof check==='function' && (taskMode||typeof commit==='function'));
   // Opt-in gate between the task's own checks and the independent review. It may
   // only block: passing it grants nothing and never substitutes for that review.
@@ -242,7 +270,16 @@ export function createTaskRunner(options) {
     ...(Object.hasOwn(options,'controlPolicy')?{controlPolicy:readControlPolicy(options.controlPolicy)}:{}),
     ...(Object.hasOwn(options,'parallelSelection')&&
       (options.persistence?.mode==='create'||options.persistence?.store?.snapshot().records[0]?.payload.config.parallelSelection)
-      ?{parallelSelection:json(options.parallelSelection)}:{})});
+      ?{parallelSelection:json(options.parallelSelection)}:{}),
+    // Frozen at creation, never added on resume: only NEW native task runs may
+    // complete on their reviewed checks (see the complete branch below).
+    ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.completionCheckReuse!==false
+      ||options.persistence?.mode==='resume'&&options.persistence?.store?.snapshot().records[0]?.payload.config.completionCheckReuse)
+      ?{completionCheckReuse:COMPLETION_CHECK_REUSE}:{}),
+    // Frozen at creation as well: older runs keep the cross-feature QA count.
+    ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.qaCadence!==false
+      ||options.persistence?.mode==='resume'&&options.persistence?.store?.snapshot().records[0]?.payload.config.qaCadence)
+      ?{qaCadence:QA_CADENCE}:{})});
   const taskLearning=metadata.taskLearning??null;
   if(taskLearning!==null){need(taskMode,'runner_learning');
     shape(taskLearning,['feature',...(Object.hasOwn(taskLearning,'hostHandoff')?['hostHandoff']:[])]);
@@ -308,6 +345,8 @@ export function createTaskRunner(options) {
   let learningResult=null;
   // Journaled supersession context: shown, never counted as a review verdict.
   let carriedReview=restored?.supersession?.carriedReview??null;
+  // Journaled third controlled review authorization (null when never granted).
+  let continuation=restored?.reviewContinuation??null;
   const acceptedFixes=structuredClone(restored?.acceptedFixes??[]);
   let acceptedIntegration=restored?.acceptedIntegration??null;
   let qaAttachment=restored?.qaAttachment??null;
@@ -318,11 +357,19 @@ export function createTaskRunner(options) {
     const {baselineDigest,...data}={...fresh,specification:boundSpecificationMaterial(original,fresh.specification)};
     return {...data,baselineDigest:digest(data)};
   };
+  const continuationFiles=()=>continuationPaths(completion.reviewsDir,completion.owner.feature,config.identity.taskId);
+  // After a review continuation every attempt-2 delivery is the correction one.
+  const deliveryHandoff=()=>continuation!==null&&attempt===2?continuationFiles().handoff:completion.handoffs[attempt-1];
   const handoffBinding=(pkg=reviewPackage)=>pkg&&Object.hasOwn(pkg,'handoff')
-    ?{handoffPath:completion.handoffs[pkg.identity.attempt-1]}:{};
+    ?{handoffPath:continuation!==null&&pkg.identity.attempt===2&&pkg.handoff.path===path.basename(continuationFiles().handoff)
+      ?continuationFiles().handoff:completion.handoffs[pkg.identity.attempt-1]}:{};
   function publishRegisteredReview(inspectOnly=false){
     if(!invocationMode||taskLearning?.hostHandoff!==true||!receipt||!reviewPackage?.handoff)return;
     need(inspectOnly||!busy,'busy');
+    // The authorization cleared the r2 receipt: any receipt now is the third review's.
+    if(continuation!==null){publishContinuationReview({reviewsDir:completion.reviewsDir,feature:completion.owner.feature,
+      projectRoot:config.root,inspectOnly,allowSymlinks:base.version===SYMLINK_BASELINE_VERSION,reviewPackage,receipt,registered:registered.get(receipt.id),
+      at:reviewInvocation.registration.registeredAt});return;}
     publishHostReview({reviewsDir:completion.reviewsDir,feature:completion.owner.feature,inspectOnly,
       ...handoffBinding(),reviewPackage,receipt,registered:registered.get(receipt.id),
       at:reviewInvocation.registration.registeredAt});
@@ -655,7 +702,8 @@ export function createTaskRunner(options) {
           :'缺少原调用的可信终态或本地清理证据。保留本 run、attempt、journal 和快照；按 invocationId / providerThreadId 向原宿主或 provider 核对结果及终止状态，并确认本地后代已退出。当前适配器没有远端状态查询入口，人工说明、PID 消失或重启均不能解锁；不要删 journal、换 runId 或重派。'});
     }
     if(!busy&&!poisoned)try{publishRegisteredReview(true);}
-    catch{return freeze({...current,code:'review_publication_required'});}
+    catch{return freeze({...current,code:'review_publication_required',
+      ...(current.state==='blocked'?{publicationBlockedCode:current.code}:{})});}
     // Every next effect re-verifies the bound specification. When it no longer
     // verifies, report that and its real exits instead of the refused action.
     if(!busy&&!poisoned&&specificationLive(current.state,current.code)){
@@ -665,7 +713,12 @@ export function createTaskRunner(options) {
     }
     if(current.state==='blocked'&&current.code==='spec_drift'&&!current.reason)
       return freeze({...current,reason:HALTED_SPEC_DRIFT});
-    if(!busy&&reviewPackage&&(['awaiting_review','approved','changes_requested'].includes(current.state)
+    if(!busy&&reviewPackage&&current.state==='changes_requested'&&diskEdits){
+      try{assertReviewPackageHandoff();}
+      catch(error){return freeze({...current,state:'blocked',code:'review_package_changed',reason:error.message});}
+    }
+    if(!busy&&reviewPackage&&(['awaiting_review','approved'].includes(current.state)
+      ||current.state==='changes_requested'&&!diskEdits
       ||current.state==='blocked'&&['review_package_changed','completion_package_changed'].includes(current.code))){
       try{
         verifyReviewPackage({root:config.root,baseline:attemptBaseline(original,reviewPackage.identity.attempt),
@@ -673,9 +726,11 @@ export function createTaskRunner(options) {
         if(current.state==='blocked'&&current.code==='review_package_changed'){
           const {reason:oldReason,...rest}=current;
           if(priorReview?.verdict==='approved')return freeze({...rest,state:'approved',code:null});
-          if(priorReview?.verdict==='changes_requested'&&attempt===2&&reviewPackage.identity.attempt===1)
+          if(priorReview?.verdict==='changes_requested'&&attempt===2&&(reviewPackage.identity.attempt===1
+            ||continuation!==null&&receipts.length===2))
             return freeze({...rest,state:'changes_requested',code:null});
-          return freeze({...rest,state:'blocked',code:priorReview?.verdict==='changes_requested'?'review_limit':'review_blocked'});
+          return freeze({...rest,state:'blocked',code:continuation!==null?REVIEW_CONTINUATION_REJECTED
+            :priorReview?.verdict==='changes_requested'?'review_limit':'review_blocked'});
         }
         if(current.code==='completion_package_changed')return freeze({...current,retryReady:true});
       }catch(error){return freeze({...current,state:'blocked',
@@ -724,6 +779,38 @@ export function createTaskRunner(options) {
     }
   };
   const halt=(next,why,detail=null)=>{state=next;code=why;reason=detail;};
+  function assertReviewPackageHandoff(pkg=reviewPackage){
+    if(!pkg||!Object.hasOwn(pkg,'handoff'))return;
+    const {handoffPath}=handoffBinding(pkg);
+    if(!handoffPath)return;
+    need(readHandoffSnapshot(handoffPath).sha256===pkg.handoff.sha256,'handoff_changed');
+  }
+  function assertDiskEditsPrecheck(){
+    const originalFiles=new Map((original.files??[]).map(file=>[file.path,file]));
+    const allowedAgents=new Map();
+    if(attempt>1&&reviewPackage?.changes){
+      for(const change of reviewPackage.changes){
+        if(!effectiveScope.includes(change.path)&&(change.path==='AGENTS.md'||change.path.endsWith('/AGENTS.md'))){
+          allowedAgents.set(change.path,change.after);
+        }
+      }
+    }
+    const diffs=compareReviewInventoryToBaseline(config.root,original,{withMode:true,protectScope:true});
+    for(const row of diffs){
+      if(allowedAgents.has(row.path)){
+        const expected=allowedAgents.get(row.path);
+        const matches=expected===null?row.sha256===null:row.sha256===expected.sha256&&row.mode===expected.mode;
+        if(matches)continue;
+      }
+      need(effectiveScope.includes(row.path),'out_of_scope');
+      if(row.sha256!==null&&row.mode!==null){
+        const before=originalFiles.get(row.path)??null;
+        if(!before||before.mode!==row.mode){
+          need([0o644,0o755].includes(row.mode),'unsupported_file');
+        }
+      }
+    }
+  }
   function assertReadyBaseline(){
     compareReviewBaseline(withBoundSpecification(captureReviewBaseline({...configToBaseline(effectiveMetadata()),version:original.version,
       ...(Object.hasOwn(original,'specification')?{specification:{specsRoot:original.specificationRoot,feature:original.specification.feature}}:{})},
@@ -770,7 +857,7 @@ export function createTaskRunner(options) {
         'review-invocation-abandoned':'result','review-invocation-receipt':'result','review-invocation-reconciled':'result','effect-abandoned':'result',
         'host-joined':'result','qa-fix-accepted':'result','reviewed-integration-accepted':'result','qa-attached':'result','qa-config-revised':'result',
         'evidence-superseded':'result','develop-retry-limit':'result','develop-worker':'result','effect-interrupted':'result','develop-timeout-retry':'result','develop-answer-retry':'result','develop-recheck':'result','complete-recheck':'result','develop-answer-redo':'result','develop-dispatch-retry':'result','review-redispatch':'result','review-dispatch-confirmed':'result','completion-retry-limit':'result','specification-rebound':'result','documentation-sync-started':'result','documentation-sync-retry':'result',
-        'completion-rework-requested':'result','development-rework-authorized':'result','scope-revised':'result','bootstrap-review-recovered':'result'}[type],
+        'completion-rework-requested':'result','development-rework-authorized':'result','review-continuation-authorized':'result','scope-revised':'result','bootstrap-review-recovered':'result'}[type],
       payload:version===3?runnerPayloadV3(type,fields):runnerPayload(type,fields,version)};
     const body={version:1,seq:journal.length+1,...basic,previousDigest:journal.at(-1)?.digest??null};
     const record={...body,digest:digest(body)};boundRunnerRecord(record,body.seq);
@@ -810,7 +897,8 @@ export function createTaskRunner(options) {
   }
   function nativeCompletion(fresh){
     const input=json({selectors:{tasksPath:completion.owner.tasksPath,feature:completion.owner.feature,
-      reviewsDir:completion.reviewsDir,handoff:completion.handoffs[attempt-1]},root:config.root,
+      reviewsDir:completion.reviewsDir,handoff:deliveryHandoff(),
+      ...(continuation!==null?{correction:continuationFiles().record}:{})},root:config.root,
       identity:{...config.identity,attempt},baseline:base,reviewPackage,checks:fresh,receipt,
       registered:registered.get(receipt?.id),execution:calls.find(c=>c.invocationId===receipt?.id)},16*1024*1024);
     need(completeEffect?.effect.identity.attempt===attempt&&state==='committing'&&busy,'commit_phase_invalid');
@@ -931,8 +1019,8 @@ export function createTaskRunner(options) {
       return {request,response,call};
     } catch(error){call.terminal=state==='cancelled'?'cancelled':'unknown';throw error;}
   }
-  function acceptReview(request,call,rawResult,fallbackReasons=[]) {
-    const result=reviewResult(rawResult,reviewPackage);
+  function acceptReview(request,call,rawResult,fallbackReasons=[],{strictBlocked=true}={}) {
+    const result=reviewResult(rawResult,reviewPackage,{strictBlocked});
     let drift=null;
     try{verifyReviewPackage({root:config.root,baseline:base,checks:currentChecks,
       reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});}
@@ -943,6 +1031,8 @@ export function createTaskRunner(options) {
     receipt=reviewReceipt({request,call,result,reviewPackage,developerProvider:developer.provider,fallbackReasons});
     registered.set(receipt.id,receipt);receipts.push(receipt);priorReview=result;
     if(result.verdict==='approved'){state='approved';code=null;}
+    else if(continuation!==null)halt('blocked',REVIEW_CONTINUATION_REJECTED,verdictReason(
+      'review_continuation_rejected: 第三次受控审查仍未通过，本任务的续审额度已用完',result.summary));
     else if(result.verdict==='changes_requested' && attempt===1) {
       state='changes_requested';code=null;attempt=2;
       const {baselineDigest:old,...data}=original,newData={...data,identity:{...config.identity,attempt}};
@@ -1117,7 +1207,7 @@ export function createTaskRunner(options) {
         providerResult=json({status:'succeeded',value:bounded});
       }
       let recorded,inspection;
-      try{recorded=observation(providerResult);inspection=inspectProviderReview(JSON.stringify(recorded),JSON.stringify(expectation));}
+      try{recorded=observation(providerResult);inspection=inspectProviderReviewLive(JSON.stringify(recorded),JSON.stringify(expectation));}
       catch{
         const failure=recorded===undefined?null:inspectProviderReviewFailure(JSON.stringify(recorded),JSON.stringify(expectation));
         if(failure){reviewerFailed(recorded,failure);return;}
@@ -1148,13 +1238,49 @@ export function createTaskRunner(options) {
       if(cancelReject)controller.signal.removeEventListener('abort',cancelReject);}
   }
   async function collectChecks(){
-    const before=new Map(captureReviewInventory(config.root,base).map(file=>[file.path,file.sha256]));
+    const reuse=metadata.completionCheckReuse===COMPLETION_CHECK_REUSE;
+    // Reuse runs compare the files the review package itself selects (scope paths
+    // matched by ignore rules included), by full identity: type, mode, content or
+    // link target. Deletions and permission-only changes therefore count too.
+    // A package that cannot be built yet (an oversized delivery) is reported by the
+    // package step after the checks as before; here it only means "not provable",
+    // so the checks still run and completion reruns them.
+    const identities=()=>{try{return new Map(reviewPackageFileIdentities({root:config.root,baseline:base})
+      .map(file=>[file.path,JSON.stringify(file)]));}catch{return null;}};
+    const before=new Set(captureReviewInventory(config.root,base).map(file=>file.path));
+    const reviewedBefore=reuse?identities():null;
     const results=json(await bounded(check,json({identity:{...config.identity,attempt},
       ...(parsedHistory?.scopeRevisions?{scope:effectiveScope}: {})})));
     validChecks(results);
-    const after=captureReviewInventory(config.root,base);
-    checkNewPaths=new Set(after.filter(file=>!before.has(file.path)).map(file=>file.path));
-    return results;
+    checkNewPaths=new Set(captureReviewInventory(config.root,base).filter(file=>!before.has(file.path)).map(file=>file.path));
+    if(!reuse)return results;
+    // Files the checks themselves rewrote, removed or re-permissioned (generators,
+    // --fix, cleanup): the results then describe other files than the package will
+    // hold. The note travels in the reviewed evidence, so completion never reuses
+    // such results. Runs without reuse keep their evidence byte for byte.
+    const reviewedAfter=identities();
+    const rewritten=reviewedBefore===null||reviewedAfter===null?['(package files unavailable)']
+      :[...reviewedBefore.keys()].filter(file=>reviewedAfter.get(file)!==reviewedBefore.get(file));
+    if(!rewritten.length)return results;
+    const shown=rewritten.slice(0,5).map(file=>file.length>100?`${file.slice(0,100)}…`:file);
+    const notes=[`\n${CHECKS_REWROTE_FILES} ${rewritten.length}: ${shown.join(', ')}${rewritten.length>5?' ...':''}`,
+      `\n${CHECKS_REWROTE_FILES} ${rewritten.length}`];
+    // Stay inside the 64 KiB check-result bound: trim the longest evidence tail,
+    // always keeping one non-blank character, and fall back to the short note.
+    const limit=64*1024;let marked=null;
+    for(const note of notes){
+      marked=json(results).map((item,index)=>index===0?{...item,evidence:item.evidence+note}:{...item});
+      const body=index=>index===0?marked[0].evidence.slice(0,-note.length):marked[index].evidence;
+      for(let over=Buffer.byteLength(JSON.stringify(marked))-limit;over>0;over=Buffer.byteLength(JSON.stringify(marked))-limit){
+        const index=marked.map((_,i)=>i).reduce((a,b)=>body(b).length>body(a).length?b:a,0);
+        const text=body(index);if(text.length<=1)break;
+        let kept=text.slice(0,Math.max(1,text.length-over));
+        if(!kept.trim())kept=text.trimStart().slice(0,1);
+        marked[index].evidence=index===0?kept+note:kept;
+      }
+      if(Buffer.byteLength(JSON.stringify(marked))<=limit)break;
+    }
+    return json(marked);
   }
   const failedChecks=checks=>checks.filter(item=>item.outcome!=='passed'||item.kind!=='visual'&&item.exitCode!==0);
   const checkFailureReason=(checks,code='checks_not_passed')=>{
@@ -1237,7 +1363,7 @@ export function createTaskRunner(options) {
   // last review round; the same attempt may deliver again under a new effect id.
   function unchangedSinceRejection(){
     if(attempt!==2||!['changes_requested','approved'].includes(priorReview?.verdict))return null;
-    const rejected=receipts.findLast(item=>item.identity.attempt===1&&['changes_requested','approved'].includes(item.result.verdict));
+    const rejected=receipts.findLast(item=>item.identity.attempt===(continuation!==null?2:1)&&['changes_requested','approved'].includes(item.result.verdict));
     if(!rejected)return null;
     const candidate=createReviewPackage({root:config.root,baseline:base,checks:currentChecks});
     return candidate.artifactDigest===rejected.artifactDigest
@@ -1286,7 +1412,7 @@ export function createTaskRunner(options) {
     try{unchanged=unchangedSinceRejection();}catch(error){emptyDelivery(error);return false;}
     if(unchanged){halt('blocked','develop_unchanged_after_review',unchanged);return false;}
     try{createHostHandoff({root:config.root,baseline:base,checks:currentChecks,
-      handoffPath:completion.handoffs[attempt-1],evidence:[...journal.filter(row=>row.payload.type==='completion-rework-requested')
+      handoffPath:deliveryHandoff(),evidence:[...journal.filter(row=>row.payload.type==='completion-rework-requested')
         .map(row=>'cm-completion-rework-v1: '+JSON.stringify({identity:{...config.identity,attempt:2},recordDigest:row.digest})),
         ...(requirementEvidence===null?[]:[requirementEvidence]),...(hostReplayEvidence===null?[]:[hostReplayEvidence]),
         ...(acceptanceEvidence===null?[]:[acceptanceEvidence])]});}
@@ -1298,7 +1424,7 @@ export function createTaskRunner(options) {
   // (requirement evidence makes that reachable) is the same retryable package
   // block as an oversized initial handoff, never an unknown effect.
   function appendLearningHandoff(v,{application,retrospective,writeback}){
-    try{writeCmAiTaskLearningHandoff({handoffPath:completion.handoffs[attempt-1],feature:taskLearning.feature,
+    try{writeCmAiTaskLearningHandoff({handoffPath:deliveryHandoff(),feature:taskLearning.feature,
       identity:{...config.identity,attempt},learningInput:v.learningInput,application,retrospective,writeback});}
     catch(error){emptyDelivery(error);return false;}
     return true;
@@ -1307,8 +1433,18 @@ export function createTaskRunner(options) {
     active();
     let nextPackage;
     try{nextPackage=createReviewPackage({root:config.root,baseline:base,checks:currentChecks,
-      ...(taskLearning?.hostHandoff===true?{handoffPath:completion.handoffs[attempt-1]}:{})});}
+      ...(taskLearning?.hostHandoff===true?{handoffPath:deliveryHandoff()}:{})});}
     catch(error){emptyDelivery(error);return;}
+    // The controlled correction keeps the reviewed file set and needs a real
+    // revision; refuse before any record exists so the same attempt may redo.
+    if(continuation!==null&&taskLearning?.hostHandoff===true){
+      const problem=continuationDeliveryProblem({reviewedHandoff:completion.handoffs[1],correctionHandoff:deliveryHandoff(),
+        task:config.identity.taskId});
+      if(problem?.code==='develop_unchanged_after_review'){halt('blocked',problem.code,
+        'develop_unchanged_after_review: 第三次受控审查的补正与第 2 轮已审代码相同；按第 2 轮 findings 修改后重新交付');return;}
+      if(problem){halt('blocked',problem.code,boundedReason('develop_continuation_scope_mismatch: 第三次受控审查只允许修改第 2 轮已审的同一批文件：',
+        problem.paths,'；还原多出的文件或补回缺少的改动后重新交付'));return;}
+    }
     if(taskLearning!==null)validateTaskLearningReviewPackage(nextPackage,learningResult.writeback,v.learningInput,
       learningResult.bootstrap??null,metadata.bootstrap??null);
     reviewPackage=nextPackage;
@@ -1347,7 +1483,7 @@ export function createTaskRunner(options) {
     }
     if(taskLearning!==null)try {
       const learningInput=currentLearningInput();
-      verifyCmAiTaskLearningHandoff({handoffPath:completion.handoffs[attempt-1],feature:taskLearning.feature,
+      verifyCmAiTaskLearningHandoff({handoffPath:deliveryHandoff(),feature:taskLearning.feature,
         identity:{...config.identity,attempt},learningInput,
         ...(Object.hasOwn(learningResult,'application')?{application:learningResult.application}:{}),
         retrospective:learningResult.retrospective,
@@ -1471,6 +1607,7 @@ export function createTaskRunner(options) {
     if(v.kind==='review') {
       state='reviewing';verifyReviewPackage({root:config.root,baseline:base,checks:currentChecks,
         reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
+
       if(invocationMode){await invokeObserved(reviewers[0],reviewers[0].contexts[attempt-1],{reviewPackage,priorReview,
         ...supersededReviewPayload(carriedReview,attempt)},v.id);return;}
       const fallbackReasons=[];
@@ -1489,7 +1626,30 @@ export function createTaskRunner(options) {
       halt('pending_review','review_channels_unavailable');return;
     }
     if(v.kind==='complete') {
-      const fresh=await collectChecks();active();
+      // The reviewed package already holds passing command checks of this exact
+      // candidate. When the live tree still rebuilds that package byte for byte,
+      // completion reuses them instead of running the same commands again (5
+      // projects: 2.54 check batches per task, 2026-11-28). Visual checks (device,
+      // browser) always run fresh: a second walkthrough has caught real defects.
+      // A run already inside a task commit keeps the original fresh path so its
+      // recorded commit input stays reproducible on recovery. Only runs created
+      // with completionCheckReuse reuse (older runs and the legacy commit contract
+      // keep their guaranteed final check), and only on the first completion
+      // attempt: after any earlier complete result the checks run fresh. A parallel
+      // batch member completing after its merge (batchCompletionGate) always runs
+      // fresh: those are the post-merge checks the merge proof stands on.
+      let fresh=null;
+      if(metadata.completionCheckReuse===COMPLETION_CHECK_REUSE&&taskCommit===null&&!batchCompletionGate
+        &&![...cache.values()].some(entry=>entry.effect.kind==='complete')
+        &&!reviewPackage.checks.some(item=>item.evidence.includes(CHECKS_REWROTE_FILES))&&reviewPackage.checks.every(item=>item.kind!=='visual'&&item.outcome==='passed'))try {
+        verifyCompletionReviewPackage({root:config.root,baseline:base,checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
+        fresh=reviewPackage.checks;
+      } catch {fresh=null;}
+      if(fresh!==null){
+        if(options.onChecksReused)try{options.onChecksReused({identity:{...config.identity,attempt},checkCount:fresh.length});}
+        catch{/* diagnostics never change completion */}
+      // Cancellation after the checks propagates as before, never as a blocked check.
+      } else {fresh=await collectChecks();active();}
       const block=verifyCompletion(fresh);
       if(block){halt('blocked',block.code,block.reason);return;}
       active();requireBatchMerge();state='committing';
@@ -1615,7 +1775,12 @@ export function createTaskRunner(options) {
     if(v.kind==='complete'&&completionLimitDue()){try{return Promise.resolve(recordCompletionLimit());}catch{return Promise.resolve(poison());}}
     if(store) {
       try {
-        if(state==='ready')assertReadyBaseline();
+        const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested'
+          ||(state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)&&stageAllowed('develop',state,code,priorReview?.verdict)));
+        if(allowPreEditedDisk){
+          if(reviewPackage!==null)assertReviewPackageHandoff();
+          assertDiskEditsPrecheck();
+        }else if(state==='ready')assertReadyBaseline();
         // A rejected first delivery has no review package yet. Every later
         // developer effect must recheck the reviewed tree before dispatch,
         // except one that redoes a delivery this attempt already made: that
@@ -1627,6 +1792,16 @@ export function createTaskRunner(options) {
           checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
       } catch(error){return Promise.resolve(freeze({outcome:'rejected',code:failureCode(error),
         ...(safeReason(error)?{reason:safeReason(error)}:{})}));}
+      // Third controlled review: the one correction record binds this exact
+      // handoff before any review intent, so a gate refusal journals nothing.
+      if(v.kind==='review'&&continuation!==null)try{
+        ensureContinuationMarker();
+        prepareContinuationCorrection({reviewsDir:completion.reviewsDir,feature:completion.owner.feature,
+          task:config.identity.taskId,projectRoot:config.root,reason:continuation.reason,
+          allowSymlinks:base.version===SYMLINK_BASELINE_VERSION});
+      }catch(error){return Promise.resolve(freeze({outcome:'rejected',code:'review_continuation_evidence_invalid',
+        reason:boundedReason('review_continuation_evidence_invalid: ',[String(error?.message??error).slice(0,300)],
+          '；保留现场核对 .reviews 下的补正文件，不覆盖或删除')}));}
       try{const record=persist('effect-intent',{effect:v,...(v.kind==='develop'&&workerJournaling()?{workerJournal:true}:{})});
         if(taskMode&&v.kind==='complete')completeEffect={effect:v,digest:record.digest};
       }catch{return Promise.resolve(poison());}
@@ -1727,7 +1902,9 @@ export function createTaskRunner(options) {
       &&row.payload.reviewPackage.packageDigest===reviewPackage?.packageDigest)??false;
     const develop=[...cache.values()].filter(entry=>entry.effect.kind==='develop'
       &&digest(entry.effect.identity)===digest(currentIdentity)
-      &&(entry.result.state==='awaiting_review'||recovered&&['unknown','blocked'].includes(entry.result.state)));
+      &&(entry.result.state==='awaiting_review'||recovered&&['unknown','blocked'].includes(entry.result.state))
+      // A review continuation delivers attempt 2 again: bind the reviewed package's own delivery.
+      &&(continuation===null||entry.result.packageDigest===reviewPackage?.packageDigest));
     need(develop.length===1&&Object.hasOwn(develop[0].effect,'learningInput'),'runner_learning');
     return develop[0].effect.learningInput;
   }
@@ -2145,6 +2322,71 @@ export function createTaskRunner(options) {
       ({state,code,reason}=parsedHistory.state);publication=privateStatus();return status();
     }catch(error){return freeze({outcome:'rejected',code:poisoned?'store_failure':error.code??'development_rework_unavailable'});}
   };
+  // Third controlled review pilot. Same launch-only discipline as
+  // development_rework: the journal record is the authority, the per-task marker
+  // makes the one continuation visible to every other run of the task.
+  const continuationMarker=record=>continuationMarkerBytes({feature:completion.owner.feature,task:config.identity.taskId,
+    repositoryId:config.identity.repositoryId,runId:config.identity.runId,fromDigest:record.fromDigest,at:record.at});
+  // The marker must be exactly the bytes the journal bound (markerSha256).
+  function ensureContinuationMarker(){
+    const bytes=continuationMarker(continuation);
+    need(createHash('sha256').update(bytes).digest('hex')===continuation.markerSha256,'review_continuation_marker_mismatch');
+    writeContinuationMarker(completion.reviewsDir,completion.owner.feature,config.identity.taskId,bytes);
+  }
+  const continuationRefusal=()=>{
+    need(invocationMode&&store&&taskMode&&taskLearning?.hostHandoff===true,'review_continuation_unavailable');
+    need(continuation===null,'review_continuation_used');
+    const history=readRunnerHistory(journal,metadata,3);
+    need(history.pending===null&&history.transaction===null&&history.scopeRevisions===0&&history.developmentRework===null,
+      'review_continuation_unavailable');
+    const binding=reviewContinuationBinding(journal,history.state,{...metadata,scope:effectiveScope},history.reviewContinuation);
+    need(!continuationUsedElsewhere(completion.reviewsDir,completion.owner.feature,config.identity.taskId),'review_continuation_used');
+    return {history,binding};
+  };
+  const CONTINUATION_REASONS={review_continuation_used:'该任务已用过第三次受控审查或补正（每任务最多一次）',
+    review_continuation_budget_exhausted:'本运行剩余的调用名额不够再开发和审查各一次',
+    review_continuation_unavailable:'当前状态或运行配置不满足试点条件（仅 v2 单任务、当前会话开发、单代码根，且停在 review_limit）'};
+  const reviewContinuationAvailability=()=>{
+    try{need(!busy&&!poisoned,'review_continuation_unavailable');continuationRefusal();return freeze({available:true,reason:null});}
+    catch(error){return freeze({available:false,code:error.code??'review_continuation_unavailable',
+      reason:CONTINUATION_REASONS[error.code]??CONTINUATION_REASONS.review_continuation_unavailable});}
+  };
+  const reviewContinuationActive=()=>continuation!==null;
+  // Same deterministic projection executeEffect repairs before any effect: a
+  // terminal block (review_limit, review_continuation_rejected) has no next
+  // effect, so a crash before its review file was written must still heal.
+  const repairReviewPublication=()=>{
+    if(busy||poisoned)return;
+    try{publishRegisteredReview(true);}catch{publishRegisteredReview();}
+  };
+  const authorizeReviewContinuation=raw=>{
+    try{
+      need(!busy&&!poisoned&&options.persistence?.mode==='resume'&&options.providerDevelopment!==true
+        &&options.protectedDevelopment!==true,'review_continuation_unavailable');
+      const value=json(raw);shape(value,['allowed','reason']);need(value.allowed===true,'review_continuation_authorization_required');
+      need(typeof value.reason==='string'&&value.reason.trim().length>0&&Buffer.byteLength(value.reason,'utf8')<=500
+        &&!/[\r\n\0]/.test(value.reason),'review_continuation_reason_required');
+      const {history,binding}=continuationRefusal();
+      const rows=taskDeclarations(fs.readFileSync(completion.owner.tasksPath,'utf8'),
+        {grammar:approvedTaskGrammar(completion.owner.specsRoot)}).filter(item=>item.id===config.identity.taskId);
+      need(rows.length===1&&!rows[0].completed,'review_continuation_task_completed');
+      if(Object.hasOwn(original,'specification'))verifySpecificationMaterial(original);
+      // The r2 evidence the gate's correction history binds must already be published.
+      publishRegisteredReview(true);
+      const at=new Date().toISOString(),record={...binding,markerSha256:''.padEnd(64,'0'),reason:value.reason,at};
+      record.markerSha256=createHash('sha256').update(continuationMarker(record)).digest('hex');
+      applyReviewContinuation(journal,history.state,{...metadata,scope:effectiveScope},record,null);
+      // The task-level marker is claimed first and exclusively: a crash before the
+      // journal append leaves the task's one continuation spent, never reusable.
+      writeContinuationMarker(completion.reviewsDir,completion.owner.feature,config.identity.taskId,
+        continuationMarker(record),{exclusive:true});
+      persist('review-continuation-authorized',record);
+      const next=readRunnerHistory(journal,metadata,3);
+      continuation=next.reviewContinuation;ensureContinuationMarker();
+      ({state,code,attempt,receipt,reviewInvocation,reason}=next.state);
+      base=attemptBaseline(original,attempt);publication=privateStatus();return status();
+    }catch(error){return freeze({outcome:'rejected',code:poisoned?'store_failure':error.code??'review_continuation_unavailable'});}
+  };
   const reworkCompletion=raw=>{
     try{
       need(invocationMode&&store&&!busy&&!poisoned&&options.persistence.mode==='resume'
@@ -2226,7 +2468,30 @@ export function createTaskRunner(options) {
       checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
     return freeze(structuredClone(reviewPackage.checks));
   };
-  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),qaChangedFiles,qaCompletionChecks,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
+  // The frozen N6 cadence (null for runs created before it); entry passes it on.
+  const qaCadence=()=>metadata.qaCadence??null;
+  // Read-only facts for the review_limit decision card: replayed receipts and the
+  // last reviewed package, plus which evidence files exist. Never dispatches,
+  // runs checks, publishes or repairs anything; absent facts stay absent.
+  const reviewLimitEvidence=()=>{
+    if(!taskMode||!completion?.owner)return null;
+    const present=file=>{try{return fs.lstatSync(file).isFile();}catch{return false;}};
+    const evidenceName=(round,kind)=>kind==='handoff'?completion.handoffs[round-1]
+      :path.join(completion.reviewsDir,`${completion.owner.feature}-${config.identity.taskId}-r${round}.md`);
+    return freeze(structuredClone({
+      rounds:receipts.map(r=>({attempt:r.identity.attempt,verdict:r.result.verdict,summary:r.result.summary,
+        findings:r.result.findings.map(({id,severity,path:file,message})=>({id,severity,path:file,message})),
+        packageDigest:r.packageDigest,receiptDigest:r.receiptDigest})),
+      packageAttempt:reviewPackage?.identity.attempt??null,packageDigest:reviewPackage?.packageDigest??null,
+      checks:reviewPackage?reviewPackage.checks.map(c=>({id:c.id,outcome:c.outcome})):null,
+      changes:reviewPackage?reviewPackage.changes.map(c=>({path:c.path,
+        kind:c.before===null?'created':c.after===null?'deleted':'modified'})):null,
+      files:[...[1,2].flatMap(round=>['handoff','review'].map(kind=>({round,kind,present:present(evidenceName(round,kind))}))),
+        // The third controlled review's own evidence once it has a receipt.
+        ...(continuation!==null&&receipts.length===3?Object.entries({handoff:'handoff',correction_record:'record',
+          review:'review',receipt:'receipt'}).map(([kind,key])=>({round:3,kind,present:present(continuationFiles()[key])})):[])]}));
+  };
+  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
   if(bootstrap!==null)api.inspectBootstrapAdmission=()=>bootstrap.inspectAdmission(original);
   if(taskLearning!==null)api.attachLearningEvidence=attachLearningEvidence;
   // A terminal reviewer observation is durable even if the host died before
@@ -2239,7 +2504,7 @@ export function createTaskRunner(options) {
       resultDigest:digest(result.inspection.review),providerThreadId:observed.started};
     sequence++;calls.push(call);
     reviewInvocation=json({registration:observed.registration,started:observed.started,result});
-    acceptReview(request,call,result.inspection.review);
+    acceptReview(request,call,result.inspection.review,[],{strictBlocked:false});
     const effect=restored.pending,response=privateStatus();
     cache.set(effect.id,{effect,digest:digest(effect),result:response});
     persist('effect-checkpoint',{effectId:effect.id,checkpoint:frame()});

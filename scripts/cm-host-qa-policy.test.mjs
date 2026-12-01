@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {inspectCmAiQaTaskContext} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
-import {createHostQaDecisionProvider,decideHostQaPolicy,readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
+import {createHostQaDecisionProvider,decideHostQaPolicy,qaUnassessedTaskCounts,readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
+import {soloQaBase} from '../runtime/js/cm-ai/batch-plan.mjs';
 
 const low=()=>({confirmed:true});
 const basePolicy=()=>({changedFiles:['src/ordinary.mjs'],criticalPaths:{},pending:2,mergeEligible:false,unassessedTasks:1});
@@ -110,6 +111,59 @@ test('step30 unseen excludes closed features, includes other open features, and 
     fs.writeFileSync(log,JSON.stringify(row)+'\n');await decide();assert.equal(seen.at(-1),3);
     fs.appendFileSync(log,JSON.stringify({...row,feature:'2.closed-b',status:'triggered',score:null})+'\n');
     await decide();assert.equal(seen.at(-1),2);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+// wue dogfood: 28 of 34 QA runs triggered only because other features' rowless
+// tasks kept five_tasks_without_qa at five; N6 executes the current feature alone.
+test('feature-v1 cadence counts only the current feature; its rowless tasks stay counted',async()=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-qa-policy-')));
+  try{
+    const specsDir=path.join(root,'specs'),codeProject=path.join(root,'code');fs.mkdirSync(codeProject);
+    fs.writeFileSync(path.join(codeProject,'source.js'),'// fixture\n');
+    const features=['1.other','2.current'];
+    const tasks={'1.other':'- [x] T-001: a\n- [x] T-002: b\n- [x] T-003: c\n- [x] T-004: d\n- [x] T-005: e\n- [x] T-006: f\n- [ ] T-007: g\n',
+      '2.current':'- [x] T-001: a\n- [x] T-002: b\n- [x] T-003: c\n- [ ] T-004: d\n'};
+    for(const feature of features){
+      const dir=path.join(specsDir,feature);fs.mkdirSync(dir,{recursive:true});
+      for(const name of ['requirements.md','design.md'])fs.writeFileSync(path.join(dir,name),'# Fixture\n');
+      fs.writeFileSync(path.join(dir,'tasks.md'),tasks[feature]);
+    }
+    fs.writeFileSync(path.join(specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features}));
+    const log=path.join(specsDir,'运行日志.jsonl');fs.writeFileSync(log,'');
+    const binding={specsDir,codeProject,feature:'2.current',identity:{repositoryId:'fixture',runId:'run-current',taskId:'T-003',attempt:1},packageDigest:'a'.repeat(64)};
+    const seen=[],provider=createHostQaDecisionProvider({timeoutMs:1000,assess:async input=>{seen.push(input.unassessedTasks);return low();}});
+    const decide=(cadence=true)=>provider.decide(cadence?{...binding,qaCadence:'feature-v1'}:binding,new AbortController().signal);
+    const counts=cadence=>qaUnassessedTaskCounts({specsDir,codeProject,feature:'2.current',repositoryId:'fixture',...(cadence?{cadence:'feature-v1'}:{})});
+    // Older runs keep the historical cross-feature count.
+    assert.equal((await decide(false)).reason,'five_tasks_without_qa');assert.equal(seen.at(-1),9);
+    assert.deepEqual(counts(false),{count:9,floor:9});
+    assert.equal((await decide()).status,'skipped');assert.equal(seen.at(-1),3);
+    assert.deepEqual(counts(true),{count:3,floor:3});
+    // The batch walk starts from the batch's count (batch-location batchQaCadence).
+    const base=qaCadence=>soloQaBase({specsDir,codeProject,feature:'2.current',repositoryId:'fixture',...(qaCadence?{qaCadence}:{})});
+    assert.deepEqual(base(),counts(true));assert.deepEqual(base('legacy'),counts(false));
+    const row={schema_version:1,workflow:'cm-ai',event:'qa',node:'N6',repository_id:'fixture',attempt:1,
+      package_digest:'b'.repeat(64),reason:'fixture',at:'2026-09-07T01:00:00Z'};
+    // Another feature's QA rows, triggered or not, neither count nor reset this feature.
+    fs.writeFileSync(log,[{...row,feature:'1.other',task:'T-001',run_id:'o1',decision_id:'o1',status:'skipped',score:4},
+      {...row,feature:'1.other',task:'T-002',run_id:'o2',decision_id:'o2',status:'triggered',score:null}].map(item=>JSON.stringify(item)).join('\n')+'\n');
+    await decide();assert.equal(seen.at(-1),3);
+    // A triggered QA in this feature resets since; its rowless tasks (T-001, T-003) stay.
+    fs.appendFileSync(log,JSON.stringify({...row,feature:'2.current',task:'T-002',run_id:'c2',decision_id:'c2',status:'triggered',score:null})+'\n');
+    await decide();assert.equal(seen.at(-1),2);
+    assert.deepEqual(counts(true),{count:2,floor:2});
+    await decide(false);assert.equal(seen.at(-1),6);
+    // Reviews q1/q2: when a rowless task was finished relative to a QA is unknown, so a
+    // trigger listed before or after them never clears them.
+    fs.writeFileSync(path.join(specsDir,'2.current','tasks.md'),Array.from({length:7},(_,i)=>`- [${i<6?'x':' '}] T-00${i+1}: t\n`).join(''));
+    const late=()=>provider.decide({...binding,identity:{...binding.identity,taskId:'T-006'},qaCadence:'feature-v1'},new AbortController().signal);
+    for(const trigger of ['T-001','T-005']){
+      fs.writeFileSync(log,JSON.stringify({...row,feature:'2.current',task:trigger,run_id:'c1',decision_id:'c1',status:'triggered',score:null})+'\n');
+      assert.equal((await late()).reason,'five_tasks_without_qa');assert.equal(seen.at(-1),5);
+    }
+    await assert.rejects(provider.decide({...binding,qaCadence:'feature-v2'},new AbortController().signal),{code:'qa_policy_unavailable'});
+    assert.throws(()=>qaUnassessedTaskCounts({specsDir,codeProject,feature:'2.current',repositoryId:'fixture',cadence:'other'}),{code:'qa_policy_unavailable'});
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 

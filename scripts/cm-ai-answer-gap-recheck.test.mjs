@@ -8,8 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {gapFixture,gapExecution,gapSession,records,added} from './cm-ai-answer-gap-fixture.mjs';
+import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
-test('check_answer_missing: a timed-out check after a delivered develop re-runs only the checks, then complete_recheck_failed re-runs only completion',async t=>{
+test('check_answer_missing: a timed-out check after a delivered develop re-runs only the checks, then complete_recheck_failed re-runs only completion',t=>withFreshCompletionChecks(()=>(async t=>{
   const f=gapFixture(t,'recheck');
   // Round 1 delivers; its check never answers (the runner limit stops it).
   const [stuck]=await gapSession(f,'create',gapExecution(f,{developer:['round-1\n'],checks:['hang']}),[['advance',1]]);
@@ -45,7 +46,7 @@ test('check_answer_missing: a timed-out check after a delivered develop re-runs 
   assert.equal(final.state.state,'fixture_completed');
   assert.deepEqual([final.answerGaps.developRecheck,final.answerGaps.completeRecheck],[1,1]);
   assert.equal(final.state.receipts.length,1,'one review round');
-});
+})(t)));
 
 test('check_answer_invalid: a malformed check answer is re-checked at most twice per run, then shows check_answer_retry_limit',async t=>{
   const f=gapFixture(t,'invalid');

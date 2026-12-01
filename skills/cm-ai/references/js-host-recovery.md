@@ -117,6 +117,8 @@ requirements 与树中全部 AGENTS.md 正文）合计超过 2 MiB 或 256 个�
 
 ## 重试名额与完成前复查
 
+新建运行第一次完成时，代码与已审一致且只有命令检查就复用已审检查，不会出现完成前复查阻断；下文适用于旧运行、含视觉检查、开发检查改动过已有文件、已有完成结果或创建时设了 `CM_AI_COMPLETION_CHECK_REUSE=off` 的运行。
+
 **v2：**本节可恢复的 `completion_checks_changed/completion_package_changed` 用原配置 resume 后 `complete/advance`，不带 token、不重审已接受包。终态 `develop_retry_limit/completion_retry_limit/package_mismatch` 不可无限重试；v2 supersede 未开放，不删记录或改用 legacy。
 
 一个运行最多 6 次计数调用（本地拒绝的开发结果、自动重派的审查和被放弃的调用不计）和 6 个计数 effect（只有 develop、review；complete、
@@ -378,6 +380,7 @@ node scripts/cm-ai-host.mjs serve --config run-new.json --mode create \
 
 新运行先在自己的 journal 追加 `evidence-superseded`，绑定原因、旧 runId、文件名和 SHA-256，然后用先硬链接再解除原链接的方式把该任务同名 handoff、review 及具名 correction／QA 文件移至 `.reviews/.superseded/{原文件名}.{摘要前16位}`，并写 `supersede` 运行日志。归档中断后以同一新 runId 执行 `resume` 会按记录补齐；未用此旗标的运行不增加记录或改动旧证据。历史 QA 的 UUID 报告仍由旧 runId 日志引用，保持原位。新 handoff 和 review 使用原文件名，旧证据只在归档中留史。
 
+停在 `review_limit` 时先读结果里的只读决策卡 `reviewLimitCard`；新版单任务运行经用户批准还可走一次「第三次受控审查」（`docs/cm-control-policy-v2.md`），否则用下面的 supersede 重开。
 旧运行因 `review_limit`／`review_blocked` 等停下时，`evidence-superseded` 另存 `carriedReview`：直接前驱最后一份审查回执的 verdict、summary 与 findings（按审查文本上限截断；前驱没有回执时沿用它自己带过来的那份）。新运行仍从第 1 轮开始、名额不变，只在第 1 轮开发与第 1 轮独立审查请求中附上只读的 `supersededReview`，提示注明它是上个运行的发现、不是结论；回放按请求摘要绑定，事后替换即拒绝。没有该字段的旧记录照原格式回放。
 
 ## 批次成员的恢复操作

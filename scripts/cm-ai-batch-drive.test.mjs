@@ -123,6 +123,9 @@ test('real batch host advances with authored edit and actual check, then resumes
   const before=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'));
   const state=path.join(f.store,fs.readdirSync(f.store).find(name=>name.startsWith('task-')),'state.json');
   const stateBefore=fs.readFileSync(state);
+  // A new batch records the feature-v1 QA count, and its member runs freeze it.
+  assert.equal(JSON.parse(stateBefore).records[0].payload.config.qaCadence,'feature-v1');
+  assert.equal(before.toString().trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.phase==='batch_start').qa_cadence,'feature-v1');
   const resumed=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'status');
   assert.equal(resumed.status,0,resumed.stderr);
   assert.equal(JSON.parse(resumed.stdout).result.batchId,'batch-drive-run');
@@ -411,8 +414,8 @@ test('optimized real batch driver shares only a declared same-plan check and rej
   const denied=f.drive(f.plan({checks}), 'advance');assert.equal(denied.status,2);noStore(f);assert(!fs.existsSync(counter));
   const out=f.drive(f.plan({permissions:['--allow-qa','--execution-optimizations'],checks}), 'advance');
   assert.equal(out.status,0,out.stderr);assert.equal(JSON.parse(out.stdout).result.state,'run_done',out.stdout+out.stderr);
-  // One physical command per phase: development and the required completion recheck.
-  assert.equal(fs.readFileSync(counter,'utf8'),'xx');
+  // One physical command for development; a new run completes on the reviewed checks.
+  assert.equal(fs.readFileSync(counter,'utf8'),'x');
 });
 
 // Q24 driver: develop_redo goes through the batch host to the stopped member; the

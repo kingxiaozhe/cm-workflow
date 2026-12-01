@@ -18,6 +18,7 @@ import {need,json,shape,digest} from '../cm-ai/effect-contract.mjs';
 import {inspectPrdFailedCorrection} from './failed-correction.mjs';
 import {prdDesignRiskSignals} from './design-risk.mjs';
 import {summaryAcceptancePreview} from './acceptance-preview.mjs';
+import {inspectPrdAiDraftSummary,PRD_AI_DRAFT_CHECKLIST,PRD_AI_DRAFT_SUMMARY_INSTRUCTIONS} from './ai-draft.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 export function inspectPrdSummaryEvidence(specs,{currentFeatures}={}){
@@ -173,14 +174,21 @@ export function createPrdSummaryOwner({summarize}){
     if(typeof options.aborted==='boolean'){signal=options;options={};}
     const scope={currentFeatures:Array.isArray(options.currentFeatures)?options.currentFeatures.slice():options.currentFeatures};
     need(!signal.aborted,'cancelled');const evidence=inspectPrdSummaryEvidence(specs,scope),evidenceDigest=digest(evidence);
+    // options.aiDraft = {analysisDecisions} only for an AI-draft session (ai-draft.mjs).
+    const aiDraft=options.aiDraft??null;need(aiDraft===null||Array.isArray(aiDraft.analysisDecisions)
+      &&(aiDraft.asked===undefined||Array.isArray(aiDraft.asked)),'prd_summary_details_invalid');
     const details=json(await summarize({evidence,evidenceDigest,
-      instructions:'Prepare original cm-prd Step 11 human summary. Read actual source/context as needed. Return {evidenceDigest,deliveryForm,estimatedTime,openQuestions,risks,contextScope,platformReadiness,uiBaseline,designRisk:[{feature,signals:{greenfieldAdr,architectureOrDataFlow,newRuntimeDependencyOrToolchain,publicContractDataOrSecurity,fiveOrMoreFunctions},evidence:[specific references]}]}. designRisk must cover exactly the current features (historical !== true); historical reviews are registration notes only, never new blockers. Signals are booleans and must cover original Step 9.5 criteria; unknown facts must remain explicit in openQuestions/risks, never infer approval. All descriptive fields are non-empty strings. Do not claim review or tests beyond supplied evidence, write files, dispatch reviewers/providers, approve specs or start development.'},signal),64*1024);
+      instructions:'Prepare original cm-prd Step 11 human summary. Read actual source/context as needed. Return {evidenceDigest,deliveryForm,estimatedTime,openQuestions,risks,contextScope,platformReadiness,uiBaseline,designRisk:[{feature,signals:{greenfieldAdr,architectureOrDataFlow,newRuntimeDependencyOrToolchain,publicContractDataOrSecurity,fiveOrMoreFunctions},evidence:[specific references]}]}. designRisk must cover exactly the current features (historical !== true); historical reviews are registration notes only, never new blockers. Signals are booleans and must cover original Step 9.5 criteria; unknown facts must remain explicit in openQuestions/risks, never infer approval. All descriptive fields are non-empty strings. Do not claim review or tests beyond supplied evidence, write files, dispatch reviewers/providers, approve specs or start development.'
+      +(aiDraft?PRD_AI_DRAFT_SUMMARY_INSTRUCTIONS:'')},signal),64*1024);
     need(!signal.aborted,'cancelled');
-    shape(details,['evidenceDigest','deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline','designRisk']);
+    shape(details,['evidenceDigest','deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline','designRisk',
+      ...(aiDraft?['productDecisions','aiDraftSummary']:[])]);
     need(details.evidenceDigest===evidenceDigest,'prd_summary_binding');
     for(const field of ['deliveryForm','estimatedTime','openQuestions','risks','contextScope','platformReadiness','uiBaseline'])
       need(typeof details[field]==='string'&&details[field].trim(),'prd_summary_details_invalid');
     const current=evidence.features.filter(item=>!item.historical),historical=evidence.features.filter(item=>item.historical);
+    const decisionCard=aiDraft?inspectPrdAiDraftSummary(details,{analysisDecisions:aiDraft.analysisDecisions,asked:aiDraft.asked??[],
+      documents:evidence.documents.filter(item=>current.some(feature=>feature.directory===item.directory))}):null;
     need(Array.isArray(details.designRisk)&&details.designRisk.length===current.length,'prd_summary_risk_coverage');
     const seen=new Set(),blockers=[],notes=[];
     for(const feature of historical)for(const [stage,review] of Object.entries(feature.reviews)){
@@ -207,7 +215,8 @@ export function createPrdSummaryOwner({summarize}){
       risk.feature===finding.feature&&risk.failedChecks.some(check=>digest(check)===digest(finding))));
     if(evidence.mechanical.status==='failed'&&unrecorded.length)blockers.push('mechanical_self_check_failed');
     need(digest(inspectPrdSummaryEvidence(specs,scope))===evidenceDigest,'prd_summary_inputs_changed');
-    const checklist=['跨feature产物不重复','依赖完整且无环','AC可验证','功能粒度合规且每feature≤15任务',
+    // An AI-draft batch shows product checks; technical ones stay with self-check and review.
+    const checklist=decisionCard?[...PRD_AI_DRAFT_CHECKLIST]:['跨feature产物不重复','依赖完整且无环','AC可验证','功能粒度合规且每feature≤15任务',
       '开放问题和敏感决策已经人工确认','交付形态符合需求','存在原型时功能与交互覆盖完整'];
     const totals=evidence.mechanical.features.reduce((sum,item)=>({tasks:sum.tasks+item.tasks,
       acceptanceCriteria:sum.acceptanceCriteria+item.acceptanceCriteria}),{tasks:0,acceptanceCriteria:0});
@@ -221,6 +230,7 @@ export function createPrdSummaryOwner({summarize}){
     need(digest(inspectPrdSummaryEvidence(specs,scope))===evidenceDigest,'prd_summary_inputs_changed');
     const summary=json({...(evidence.predecessor?{predecessor:evidence.predecessor}:{}),status:'human_summary_prepared',evidenceDigest,details:humanDetails,features:evidence.features,totals,
       acceptancePreview,
+      ...(decisionCard?{decisionCard}:{}),
       ...(riskCard.length?{riskCard}:{}),
       ...(evidence.currentFeatures===undefined?{}:{currentFeatures:evidence.currentFeatures}),
       notes,historicalSummary:`历史 feature：${historical.length} 个已登记，${historical.filter(item=>Object.values(item.reviews).some(review=>review.archive)).length} 个含旧版归档说明`,

@@ -1,5 +1,6 @@
 // JSONL host driver transport shared by cm-fix and cm-ai. Policy stays in each driver.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import readline from 'node:readline';
@@ -11,6 +12,8 @@ import {applyRateLimitResume,nextRateLimitRetry,rateLimitedReview,rateLimitRetri
 export const stderr=line=>process.stderr.write(`[drive] ${line}\n`);
 const waitWords=ms=>ms<60000?`${Math.max(1,Math.ceil(ms/1000))} 秒`:`${Math.round(ms/60000)} 分钟`;
 export const stop=(code,line)=>{stderr(line);process.exit(code);};
+// Set only on a timed re-run of a cm-ai driver: the file the re-run creates once it wrote its verdict.
+export const NEXT_STEP_MARK_ENV='CM_DRIVE_NEXT_STEP_MARK';
 // An error's code, plus the operator reason it was tagged with (for example an upgrade or reinstall hint).
 // Only text reasons are appended; structured ones (PRD review diagnostics) stay with their own printers.
 export const errorLine=error=>{const code=error?.code??error?.message,reason=diagnosticReason(error);return typeof reason==='string'&&reason?`${code}: ${reason}`:code;};
@@ -97,7 +100,7 @@ export const DRIVE_LIVENESS_DEFAULTS=Object.freeze({startupMs:180000,operationMs
 // rate limited is redispatched by re-running this same driver command after a
 // wait, without printing the interim result or notifying; the re-run's result is
 // the one printed. Only the runner's automatic pending_review state qualifies.
-export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false}){
+export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null}){
   const budget={...DRIVE_LIVENESS_DEFAULTS,...liveness};
   for(const value of Object.values(budget))if(!Number.isSafeInteger(value)||value<1)throw Error('driver_liveness_invalid');
   const ownGroup=process.platform!=='win32';
@@ -106,7 +109,8 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   const child=spawn(process.execPath,[host,...args],{cwd,stdio:['pipe','pipe','pipe'],detached:ownGroup,
     env:{...process.env,CM_HOST_HEARTBEAT:'1'}});
   const control=new AbortController();
-  child.stderr.on('data',chunk=>process.stderr.write(chunk));
+  let hostStderrOpenLine=false; // the verdict line written at exit must not join a half host line
+  child.stderr.on('data',chunk=>{if(chunk.length)hostStderrOpenLine=chunk[chunk.length-1]!==0x0a;process.stderr.write(chunk);});
   let done=false,refused=false,rejected=null,unanswered=false,finalRow=null,finalAt=null,noticed=false,failureCode=null,retry=null;
   const retriesDone=rateLimitRetriesDone();
   let sessionId=null,ready=false,heartbeat=false,lastBeat=0,waitingFor='drive',stopping=false,closed=false;
@@ -142,7 +146,28 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     }).catch(()=>{});
   };
   // The interim rate-limited result is printed only if the re-run cannot start.
+  // nextStep (cm-ai drivers only): one verdict line written when this process
+  // exits, after the host closed and the real exit code is known, so it is the
+  // last stderr line. A timed retry that handed over to a re-run prints nothing
+  // here; the re-run prints its own.
+  // A re-run proves it wrote its own verdict through a marker file; a re-run that
+  // stops before reaching driveHost (preflight stop) leaves none, and then this
+  // process writes the verdict for it.
+  let printedRow=null,delegatedRetry=false;
+  const retryMark=path.join(os.tmpdir(),`cm-next-step-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const markVerdictWritten=()=>{const mark=process.env[NEXT_STEP_MARK_ENV];if(mark)try{fs.writeFileSync(mark,'1');}catch{}};
+  if(typeof nextStep==='function')process.once('exit',code=>{
+    if(delegatedRetry&&printedRow===null){
+      let reRunWrote=false;try{reRunWrote=fs.existsSync(retryMark);fs.rmSync(retryMark,{force:true});}catch{}
+      if(reRunWrote){markVerdictWritten();return;}
+    }
+    let verdict=null;
+    try{verdict=nextStep(printedRow,{operation,exitCode:deliberateStop?2:code});}catch{verdict='[drive] 下一步：需要你｜下一步判定失败，按上面的结果和恢复指引核对。向用户说明并等待回答，不要自行恢复。';}
+    // Host stderr may end mid-line; the verdict must start its own line.
+    if(typeof verdict==='string'&&verdict)try{fs.writeSync(2,(hostStderrOpenLine?'\n':'')+verdict+'\n');markVerdictWritten();}catch{}
+  });
   const printFinal=row=>{
+    printedRow=row;
     process.stdout.write(JSON.stringify(row,null,2)+'\n');
     // The driver prints the session-boundary verdict itself so the model only relays it;
     if(typeof sessionBoundary==='function'&&!row.error){let block=null;try{block=sessionBoundary(row.result,operation);}catch{stderr('会话边界结论生成失败；请按技能输出模板手写三行结论（业务结果不受影响）');}
@@ -186,7 +211,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
       let child;
       try{child=spawn(process.execPath,[...process.execArgv,process.argv[1],...process.argv.slice(2)],{cwd:process.cwd(),stdio:'inherit',
         env:{...process.env,[RATE_LIMIT_PLAN_DIGEST_ENV]:frozenPlan,[RATE_LIMIT_EXPECTED_ENV]:JSON.stringify(expected),
-          [RATE_LIMIT_RETRY_ENV]:String(pending.attempt)}});}
+          [RATE_LIMIT_RETRY_ENV]:String(pending.attempt),[NEXT_STEP_MARK_ENV]:retryMark}});}
       catch{child=null;}
       const failed=()=>{
         stderr('自动重派没能启动：下面是限流时的原结果，请回到会话说「继续」');
@@ -195,6 +220,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
           return fields?mod.notify({...fields,rateLimitWaiting:true}):null;}).catch(()=>{});
       };
       if(!child){failed();return;}
+      child.once('spawn',()=>{delegatedRetry=true;});
       child.once('error',failed);
       child.once('exit',(code,signal)=>{process.exitCode=code??(signal?1:0);});
     },pending.delayMs);

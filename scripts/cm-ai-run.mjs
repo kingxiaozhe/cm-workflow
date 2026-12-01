@@ -227,6 +227,14 @@ export function assertCreatableRunId(identity){
   if(!validRunId(identity?.runId))fail(`invalid_config: identity.runId must be ${RUN_ID_RULE} (run log requirement)`);
 }
 
+// The runner's qaCadence creation choice. An older empty store finished on resume keeps
+// the historical count; a batch member takes its batch's (batch-run open), empty store or not.
+export function runnerQaCadence({runnerMode,mode,batchQaCadence=null}){
+  if(![null,'legacy','feature-v1'].includes(batchQaCadence))fail('invalid_config: batchQaCadence');
+  if(runnerMode!=='create')return {};
+  return (batchQaCadence===null?mode!=='create':batchQaCadence==='legacy')?{qaCadence:false}:{};
+}
+
 // Definition is data, never an import path, command, grant or executable callback.
 // legacyQa rebuilds the historical QA executor form for stores created before
 // the built-in plan left the fingerprint; it is never used to create a store.
@@ -298,7 +306,7 @@ export async function openControlRun(definition,mode,execution=null,options={}){
     return {...result,close:()=>{try{close();}finally{guard?.close();}}};
   }catch(error){releaseHolds();guard?.close();throw error;}
 }
-async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewedIntegration=null,batchCompletion=null}={},acquireGuard=async()=>{}){
+async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,diskEdits=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewContinuationReason=null,reviewedIntegration=null,batchCompletion=null,batchQaCadence=null}={},acquireGuard=async()=>{}){
   // Check before importing node:sqlite: legacy Node users get a useful error.
   if(!isSupportedExecutionPlatform())fail('unsupported_runner_platform');
   if(batchCompletion!==null&&(execution===null||parallelSelection?.group?.length<2||!parallelSelection
@@ -307,6 +315,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
   if(batchCompletion!==null&&batchCompletionBinding===null)fail('invalid_input');
   const {conversationProtection,externalConversationDefinition}=await import('../runtime/js/cm-ai/host-conversation-execution.mjs');
   if(!['create','resume'].includes(mode))fail('invalid_mode');
+  runnerQaCadence({runnerMode:mode,mode,batchQaCadence});
   if(mode==='create')assertCreatableRunId(definition?.identity);
   // The developer adapter refuses these paths on every dispatch. Refuse the
   // run here, before any journal, intent or execution directory exists, so it
@@ -319,6 +328,8 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
   if(allowBootstrapReviewRecovery&&mode!=='resume')fail('bootstrap_review_recovery_unavailable');
   if(allowDevelopRedo&&mode!=='resume')fail('develop_redo_unavailable');
   if(typeof holdRevision!=='boolean')fail('invalid_input');
+  if(typeof diskEdits!=='boolean')fail('invalid_input');
+  if(diskEdits&&(mode!=='resume'||execution===null||protectedExecutions.has(execution)||execution.configuration.providerDevelopment||conversationProtection(execution)!==null))fail('invalid_arguments');
   if(specRebindReason!==null&&(mode!=='resume'||execution===null||typeof specRebindReason!=='string'||!specRebindReason.trim()
     ||Buffer.byteLength(specRebindReason,'utf8')>500||/[\r\n\0]/.test(specRebindReason)))fail('spec_rebind_unavailable');
   if(typeof acceptSupersededCodeDrift!=='boolean'||acceptSupersededCodeDrift&&supersedeReason===null)
@@ -330,13 +341,13 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
     ||(rerunUnknownQa||rerunBlockedQa)&&(mode!=='resume'||!execution?.qaExecutor))fail('qa_recovery_authorization_required');
   const {openTaskExecutionStore}=await import('../runtime/js/cm-ai/task-owner.mjs');
   const controlPolicy=execution?.configuration?.controlPolicy??null;
-  const elevatedRecovery=scopeRevision!==null||developmentReworkReason!==null;
+  const elevatedRecovery=scopeRevision!==null||developmentReworkReason!==null||reviewContinuationReason!==null;
   const launchRecovery=qaConfigRevision!==null||rerunUnknownQa||rerunBlockedQa||specRebindReason!==null||elevatedRecovery||reviewedIntegration!==null;
   if(elevatedRecovery){
     if(!controlPolicy||mode!=='resume'||parallelSelection!==null||conversationProtection(execution)!==null
       ||protectedExecutions.has(execution)||execution.configuration.providerDevelopment)fail('recovery_launch_unavailable');
-    if([scopeRevision!==null,developmentReworkReason!==null,qaConfigRevision!==null,rerunUnknownQa,rerunBlockedQa,specRebindReason!==null].filter(Boolean).length!==1)fail('invalid_input');
-    const reason=scopeRevision?.reason??developmentReworkReason;
+    if([scopeRevision!==null,developmentReworkReason!==null,reviewContinuationReason!==null,qaConfigRevision!==null,rerunUnknownQa,rerunBlockedQa,specRebindReason!==null].filter(Boolean).length!==1)fail('invalid_input');
+    const reason=scopeRevision?.reason??developmentReworkReason??reviewContinuationReason;
     if(typeof reason!=='string'||!reason.trim()||Buffer.byteLength(reason,'utf8')>500||/[\r\n\0]/.test(reason))fail('invalid_input');
   }
   if(reviewedIntegration!==null){
@@ -380,7 +391,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
   if(execution!==null){
     const {shape,json,validCallTimeout}=await import('../runtime/js/cm-ai/effect-contract.mjs');
     shape(execution,['configuration','developer','reviewers','reviewInvocation','check','excludedContexts','timeoutMs',
-      ...['bootstrap','developmentAttempt','qaDecisionProvider','qaLogHome','qaExecutor','applicableAgentFiles','documentationProvider','documentationResult','documentationSync','verificationGate'].filter(key=>Object.hasOwn(execution,key))]);
+      ...['bootstrap','developmentAttempt','qaDecisionProvider','qaLogHome','qaExecutor','applicableAgentFiles','documentationProvider','documentationResult','documentationSync','verificationGate','onChecksReused'].filter(key=>Object.hasOwn(execution,key))]);
     json(execution.configuration);validCallTimeout(execution.timeoutMs);
     if(Object.hasOwn(execution.configuration,'codeProject'))
       if(execution.configuration.codeProject!==definition.codeProject)fail('execution_root_mismatch');
@@ -580,12 +591,20 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
         reviewers:[],check:unavailable,taskCompletion:{reviewsDir,handoffs},taskLearning:{feature},
         persistence:{store,mode:runnerMode,version:execution===null?2:3},
         ...(execution===null?{}:{providerDevelopment:protectedExecutions.has(execution)
-          ||Boolean(execution.configuration.providerDevelopment),protectedDevelopment:conversationProtection(execution)!==null}),
+          ||Boolean(execution.configuration.providerDevelopment),protectedDevelopment:conversationProtection(execution)!==null,
+          ...(diskEdits?{diskEdits:true}:{})}),
         ...(execution===null?{}:{developer,reviewers:execution.reviewers,
           ...(execution.bootstrap?{bootstrap:execution.bootstrap}:{}),
           reviewInvocation:execution.reviewInvocation,check:execution.check,
           excludedContexts:execution.excludedContexts,timeoutMs:execution.timeoutMs,
           ...(Object.hasOwn(execution,'verificationGate')?{verificationGate:execution.verificationGate}:{}),
+          ...(typeof execution.onChecksReused==='function'?{onChecksReused:execution.onChecksReused}:{}),
+          // Escape hatch for checks that read inputs outside the code (env files,
+          // services): a run created with this off always reruns checks at completion.
+          // An older empty store finished on resume keeps the old default (no reuse).
+          ...(runnerMode==='create'&&(mode!=='create'||process.env.CM_AI_COMPLETION_CHECK_REUSE==='off')?{completionCheckReuse:false}:{}),
+          // Same rule for the N6 cadence: an older empty store keeps the historical count.
+          ...runnerQaCadence({runnerMode,mode,batchQaCadence}),
           taskLearning:{feature,hostHandoff:true}})},
       // The entry validates the declaration (single line, with --rerun-blocked-qa) before any durable write.
       entry:{specsDir,codeProject,feature,identity,rerunUnknownQa,rerunBlockedQa,
@@ -599,6 +618,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
     if(elevatedRecovery||reviewedIntegration!==null){
       const result=reviewedIntegration!==null?host.acceptReviewedIntegration({allowed:true,...reviewedIntegration})
         :scopeRevision!==null?host.reviseScope({allowed:true,...scopeRevision})
+        :reviewContinuationReason!==null?host.authorizeReviewContinuation({allowed:true,reason:reviewContinuationReason})
         :host.reworkDevelopment({allowed:true,reason:developmentReworkReason});
       if(result.outcome==='rejected')fail(result.code);
     }

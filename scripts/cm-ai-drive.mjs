@@ -47,6 +47,7 @@ import {inspectCmAiQaTaskContext} from '../runtime/js/cm-ai/cm-ai-admission.mjs'
 import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-context-refresh.mjs';
 import {inspectFixInvestigation} from '../runtime/js/cm-fix/investigation.mjs';
 import {readRunDefinition,assertCreatableRunId} from './cm-ai-run.mjs';
+import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
@@ -94,13 +95,13 @@ const FIX_REASONED=['abandon_step','abandon_review','rediagnose','rerun_blocked_
 const FILES={develop:'develop.json',qa_assess:'qa-assess.json',documentation_inspect:'documentation-inspect.json',
   documentation_sync:'documentation-sync.json',fix_learning:'learning.json',fix_diagnose:'diagnosis.json',
   fix_test_author:'test-edits.json',fix_repair:'repair-edits.json',fix_retrospective:'retrospective.json'};
-const PAIR_FLAGS=new Set(['--integration-evidence','--accept-integration-digest','--expected-control','--revise-scope','--scope-revision-reason','--development-rework-reason','--external-models-config','--review-config','--workflow-config',
+const PAIR_FLAGS=new Set(['--integration-evidence','--accept-integration-digest','--expected-control','--revise-scope','--scope-revision-reason','--development-rework-reason','--review-continuation-reason','--external-models-config','--review-config','--workflow-config',
   '--input-limit','--call-timeout-minutes',
   '--protected-conversation-config','--protected-config','--revise-qa-config','--qa-config-revision-reason','--qa-environment-failure',
   '--qa-fix-owner-config','--qa-fix-template-config','--qa-fix-review-config','--browser-qa',
   '--bootstrap-config','--allow-provider-development-attempt','--supersede-reason','--supersede-target','--spec-rebind-reason',
   '--review-runtime','--feature','--qa-fix-final-review-recovery-invocation']);
-const FLAG_FLAGS=new Set(['--development-rework','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
+const FLAG_FLAGS=new Set(['--development-rework','--review-continuation','--execution-optimizations','--external-models','--allow-development','--allow-qa','--allow-qa-fix-start','--auto-qa-fix',
   '--verification-precheck',
   '--allow-bootstrap-write','--allow-abandon-review','--allow-abandon-effect','--allow-bootstrap-review-recovery','--allow-develop-redo','--rerun-unknown-qa','--rerun-blocked-qa','--failover',
   '--supersede-reviewed-evidence','--accept-superseded-code-drift','--rebind-spec-material',
@@ -178,6 +179,8 @@ function requireShape(ok,label){if(!ok)stop(2,`答案格式错误：${label}`);}
 function exact(value,allowed,label){requireShape(object(value)&&Object.keys(value).every(key=>allowed.includes(key)),label);}
 function answerPath(root,file){return path.join(root,file);}
 export const developFilename=(root,attempt)=>attemptAnswerName(root,'develop',attempt);
+// A third controlled review delivers attempt 2 again; it never reuses the round-2 answer.
+export const CONTINUATION_DEVELOP_FILE='develop-a2-continuation.json';
 // develop.json.edits maps an approved scope path to one of:
 //   "content-file"                 write these bytes (existing mode kept, new file 0644)
 //   {file:"content-file",mode}     write, then set mode
@@ -441,8 +444,11 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
   const delivered=diskChecks?null:new Map();
   for(const {file,value,attempt=1} of deliveries){
     if(value.status!=='succeeded')continue;
-    const label=path.basename(file);let entries;
-    try{
+    const label=path.basename(file);
+    const isDisk=value.edits==='disk';
+    if(isDisk&&protectedMode)stop(2,`${label}: 受保护模式不能使用 edits:"disk"，必须通过 answers 文件提供显式修改`);
+    let entries=[];
+    if(!isDisk)try{
       entries=developEntries(value.edits,answersRoot,`${label}.edits`);
       if(allowSymlinks)assertDisjointEditPaths(entries.map(([file])=>file));
     }catch(error){stop(2,`答案格式错误：${error.message}`);}
@@ -523,13 +529,27 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
     // The develop checkpoint journals the review package as one record. Build the
     // package this delivery would produce with the runner's own assembly code and
     // check it, plus the rest of the checkpoint, against the same budget.
-    const projectable=material&&entries.every(([target])=>!next.get(target)?.unsupported);
+    if(isDisk&&next&&base){
+      for(const target of scope){
+        const before=base.get(target)??null,after=next.get(target)??null;
+        if(after&&!after.unsupported&&after.type!=='symlink'&&(!before||before.mode!==after.mode)){
+          if(![0o644,0o755].includes(after.mode))
+            stop(2,`${label}: 磁盘文件 ${target} 的权限位为 ${after.mode.toString(8)}，新增或变更权限的文件仅允许 0644 或 0755`);
+        }
+      }
+    }
+    const projectedTargets=isDisk
+      ?scope.filter(target=>{
+        const a=base?.get(target)??null,b=next.get(target)??null;
+        return !(a===null&&b===null||a!==null&&b!==null&&!a.unsupported&&!b.unsupported&&a.sha256!==null&&a.sha256===b.sha256&&a.mode===b.mode);
+      }):entries.map(([target])=>target);
+    const projectable=material&&projectedTargets.every(target=>!next.get(target)?.unsupported);
     if(projectable){
-      for(const [target] of entries){
+      for(const target of projectedTargets){
         const after=next.get(target);
         projected.set(target,after===null?{path:target,contentBase64:null,mode:null}
           :after.type==='symlink'?{path:target,symlink:after.target}
-          :{path:target,contentBase64:fs.readFileSync(after.source).toString('base64'),mode:after.mode});
+          :{path:target,contentBase64:fs.readFileSync(after.source??path.join(codeProject,target)).toString('base64'),mode:after.mode});
       }
       const projection=preview.exact?projectDevelopCheckpoint({preview,codeProject,attempt,value,projected,checks}):null;
       if(projection){
@@ -659,8 +679,10 @@ export function validateCmAiAnswer(kind,value,root){
       if(value.value.application)exact(value.value.application,['status','note'],'develop.json.value.application');
       if(value.value.outcome==='implemented')try{readLearningRetrospectiveContent(value.value.retrospective);}
       catch{stop(2,'答案格式错误：develop.json.value.retrospective');}
-      requireShape(object(value.edits),'develop.json.edits');
-      try{developEntries(value.edits,root,'develop.json.edits');}catch(error){stop(2,`答案格式错误：${error.message}`);}
+      if(value.edits!=='disk'){
+        requireShape(object(value.edits),'develop.json.edits');
+        try{developEntries(value.edits,root,'develop.json.edits');}catch(error){stop(2,`答案格式错误：${error.message}`);}
+      }
     }else {exact(value,['status','code'],'develop.json');requireShape(nonempty(value.code),'develop.json.code');}
   }else if(kind==='qa_assess'){
     try{readQaAssessment(value);}
@@ -737,7 +759,7 @@ function load(){
       ||!permissions.includes('--expected-control')
       ||!/^[a-f0-9]{64}$/.test(permissions[permissions.indexOf('--accept-integration-digest')+1]))
       stop(2,'受控集成接纳只允许新版 resume 的 status；需要成对 --integration-evidence、--accept-integration-digest 和原 --expected-control 文件');
-    if(['--revise-scope','--scope-revision-reason','--development-rework','--development-rework-reason',
+    if(['--revise-scope','--scope-revision-reason','--development-rework','--development-rework-reason','--review-continuation','--review-continuation-reason',
       '--revise-qa-config','--qa-config-revision-reason','--rerun-unknown-qa','--rerun-blocked-qa','--qa-environment-failure',
       '--rebind-spec-material','--spec-rebind-reason','--supersede-reviewed-evidence','--supersede-reason',
       '--supersede-target','--accept-superseded-code-drift','--hold-revision'].some(flag=>permissions.includes(flag)))
@@ -806,7 +828,7 @@ function load(){
   const permissionFiles=[];
   for(let i=0;i<permissions.length;i++)if(PAIR_FLAGS.has(permissions[i])
     &&permissions[i]!=='--browser-qa'&&permissions[i]!=='--accept-integration-digest'
-    &&permissions[i]!=='--scope-revision-reason'&&permissions[i]!=='--development-rework-reason'&&permissions[i]!=='--qa-config-revision-reason'&&permissions[i]!=='--qa-environment-failure'&&permissions[i]!=='--allow-provider-development-attempt'
+    &&permissions[i]!=='--scope-revision-reason'&&permissions[i]!=='--development-rework-reason'&&permissions[i]!=='--review-continuation-reason'&&permissions[i]!=='--qa-config-revision-reason'&&permissions[i]!=='--qa-environment-failure'&&permissions[i]!=='--allow-provider-development-attempt'
     &&permissions[i]!=='--supersede-reason'&&permissions[i]!=='--spec-rebind-reason'&&permissions[i]!=='--input-limit'&&permissions[i]!=='--call-timeout-minutes'
     &&permissions[i]!=='--review-runtime'&&permissions[i]!=='--feature'&&permissions[i]!=='--qa-fix-final-review-recovery-invocation'){
     const file=path.resolve(base,permissions[i+1]);if(!fs.existsSync(file))stop(2,`${permissions[i]} 文件不存在: ${file}`);
@@ -888,8 +910,14 @@ function load(){
   const bootstrapAnswers=rules
     ?readBootstrapRulesAnswers({answers,operation,definition,plan,permissions,bootstrap,reachable,controlPolicy:control?.policy??null}):null;
   const developAnswers=new Map(),deliveries=[];let holdRevision=holdBootstrapRevision;
+  // The grant is its own launch: run it with status, then drop the flags and advance.
+  if(permissions.includes('--review-continuation')&&operation!=='status')
+    stop(2,'第三次受控审查的授权与推进分两次：先带 --review-continuation 等参数运行 status 追加授权，再去掉这些参数 advance');
+  const continuing=journal?.history?.reviewContinuation!=null;
   if(asks.includes('develop'))for(const attempt of reachable.attempts){
-    const file=answerPath(answers??'',developFilename(answers??'',attempt));
+    const file=answerPath(answers??'',attempt===2&&continuing?CONTINUATION_DEVELOP_FILE:developFilename(answers??'',attempt));
+    if(attempt===2&&continuing&&(!answers||!fs.existsSync(file)))
+      stop(2,`第三次受控审查的补正答案不存在: ${file}；读取第 2 轮审查 findings 后写 answers/${CONTINUATION_DEVELOP_FILE}（不复用 develop-a2.json）再 advance`);
     if(!answers||!fs.existsSync(file)){
       const reviewFile=`.reviews/${definition.feature.replace(/^\d+\./,'')}-${definition.identity.taskId}-r1.md`;
       // Resuming a retryable block: let the redo and its review run, then stop
@@ -904,9 +932,21 @@ function load(){
       stop(2,`步骤 ${operation} 会反问 develop，但答案文件不存在: ${file}`);
     }
     const value=readJson(file,'develop');validateCmAiAnswer('develop',value,answers);
-    if(value.status==='succeeded')for(const target of Object.keys(value.edits))
+    if(value.status==='succeeded'&&value.edits==='disk'){
+      if(protectedMode)stop(2,`${path.basename(file)}: 受保护模式不能使用 edits:"disk"`);
+      if(plan.mode!=='resume')stop(2,`${path.basename(file)}: edits:"disk" 须先以 mode:create 运行 status 冻结任务基线，在工作区直接改完代码后再以 mode:resume 推进`);
+      if(!permissions.includes('--disk-edits'))permissions.push('--disk-edits');
+    }else if(value.status==='succeeded')for(const target of Object.keys(value.edits))
       if(!definition.scope.includes(target))stop(2,`${path.basename(file)}.edits 越过批准 scope: ${target}`);
     developAnswers.set(attempt,value);deliveries.push({file,value,attempt});
+  }
+  if(asks.includes('develop')&&!protectedMode&&plan.mode==='resume'&&RECHECK_CODES.includes(journal?.history?.state?.code)
+    &&!permissions.includes('--disk-edits')&&answers){
+    const currentAttempt=journal.history.state.attempt;
+    const recheckFile=answerPath(answers,currentAttempt===2&&continuing?CONTINUATION_DEVELOP_FILE:developFilename(answers,currentAttempt));
+    if(fs.existsSync(recheckFile)){
+      try{if(readJson(recheckFile,'develop')?.edits==='disk')permissions.push('--disk-edits');}catch{}
+    }
   }
   if(deliveries.length)preflightDevelopDeliveries({deliveries,answersRoot:answers,codeProject:definition.codeProject,
     scope:definition.scope,requirements:definition.requirements,
@@ -994,7 +1034,7 @@ async function answerFor(row,answer,paths,control){
       codeProjects:row.payload.codeProjects};
     if(row.payload.editMode==='protected-text-v1')return {status:'succeeded',value:value.value,
       edits:protectedDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.expected,editOptions)};
-    applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
+    if(value.edits!=='disk')applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
     return {status:'succeeded',value:value.value};
   }
   if(kind==='documentation_sync'){
@@ -1023,6 +1063,14 @@ export function buildCmAiDriveRequest(operation,plan,definition,identity=definit
         ...(FIX_REASONED.includes(plan.fixOperation)?{reason:plan.reason}:{}),
         ...(plan.fixOperation==='recover_final_review'?{invocationId:plan.invocationId,reviewPackageDigest:plan.reviewPackageDigest,
           previousInvocationStopped:plan.previousInvocationStopped}:{})}: {})}: {})};
+}
+// What the next-step verdict may rely on. status runs never load bootstrap rules,
+// so a rules task is recognised from its launch flags and policy as well.
+export function cmAiDriveNextStepFacts(loaded,plan,permissions){
+  return {mode:plan.mode,
+    bootstrap:Boolean(loaded.bootstrapRules)||permissions.includes('--bootstrap-config')||loaded.control?.policy?.bootstrap==='write',
+    v2Conversation:loaded.control?.policy?.development==='conversation'
+      &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config')};
 }
 export function buildCmAiDriveHostArgs(plan,permissions,config,controlConfig=null){
   return ['serve','--config',config,'--mode',plan.mode,'--host-context',plan.hostContext,
@@ -1055,6 +1103,7 @@ async function main(){
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
+    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)}),
     ...(loaded.bootstrapRules?{beforeRequest:()=>loaded.bootstrapRules.prepare(plan.mode)}:{})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))

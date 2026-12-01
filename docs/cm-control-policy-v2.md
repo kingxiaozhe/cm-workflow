@@ -202,6 +202,7 @@ QA 重跑、QA 配置修订、规格换绑、范围追加和一次开发续次�
 | QA 配置修订 | `--revise-qa-config OLD_WORKFLOW.json --qa-config-revision-reason REASON`；当前 `--workflow-config` 提供已核对的新配置 |
 | 原运行范围追加 | `--revise-scope SCOPE.json --scope-revision-reason REASON`；SCOPE.json 是包含全部原路径的完整 JSON 数组 |
 | 一次 a2 开发续次 | `--development-rework --development-rework-reason REASON`；不改变 scope |
+| 第三次受控审查（试点） | `--review-continuation --review-continuation-reason REASON`；见下文「第三次受控审查」 |
 | 已批准规格材料换绑 | `--rebind-spec-material --spec-rebind-reason REASON`；保留原重新批准与漂移门禁 |
 
 例如重跑符合原条件的已阻断 QA：
@@ -255,10 +256,41 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 只读 status 可用于核对历史；执行入口仍必须匹配原协议。迁移需要独立的新运行决定，不能就地换入口规避旧证据。
 单任务 QA 重跑、QA 配置修订、规格换绑、范围追加和一次开发续次使用上节 launchControlTarget；批次出口以实际支持为准（单任务 supersede 见上节），不把单任务恢复合同理解成全部旧出口已开放。
 
+### 第三次受控审查（试点）
+
+新版（control policy v2）单任务、当前会话开发、未受保护、单代码根的运行，与一次 a2 开发续次一样不需要创建时开关：
+是否可用由运行历史推导。批次成员（按批次固定的 `task-` 运行号识别，两代成员都算）、旧入口、provider/外部模型、
+范围追加或开发续次之后都不提供。
+两轮独立审查都要求修改、停在 `blocked/review_limit` 后，先读决策卡（`reviewLimitCard`）；用户批准后，
+把原 `status.launchControlTarget` 保存为文件，以原配置 `serve --mode resume --expected-control FILE
+--review-continuation --review-continuation-reason REASON` 启动一次。原因须为非空单行（最多 500 UTF-8 字节）。
+
+先独占写任务级标记 `{feature}-{task}-review-continuation.json`，再只追加一条 `review-continuation-authorized`，
+绑定前一条记录、原包、两份 r1/r2 回执摘要和标记摘要；两步之间中断时这一次视为已用掉，不会再给。
+门禁的 runner-owned 分支（仅库调用，命令行不可用）读取标记指向的本 specs 运行 journal，用运行自己的回放校验整份记录：
+须是本任务的 v2 运行，且回放得出的授权与标记字节摘要、fromDigest、at 一致，否则拒绝；它不跳过任何兼容入口的检查，只在此时由运行自己核对 Learning。运行回到第 2 轮的 `changes_requested`：attempt 仍为 2，原两份回执、
+次数和 r1/r2/a2 文件都不改写。之后 `advance` 只派一次补正开发（`develop-2-continuation`）：只能改第 2 轮已审的同一批文件，
+必须真的改了代码；补正 handoff 写到受控补正的固定路径。审查前由运行自己按受控补正协议准备记录（来源 `operator`），
+再派一次全新的独立审查（`review-2-continuation`），结论投影成受控补正的结构化审查与封存回执。
+批准后完成门禁按八份证据勾选任务；任何其他结论停在 `blocked/review_continuation_rejected`，回到决策卡，不再开发或审查。
+
+拒绝条件：本任务已有续审标记或任一人工/受控补正证据，含 `.superseded` 归档
+（`review_continuation_used`，跨重开运行也只给一次）；剩余调用名额不够再开发和审查各一次（`review_continuation_budget_exhausted`）；
+有在途操作、范围追加或开发续次、任务已勾选、规格漂移，或不是 `review_limit`（`review_continuation_unavailable`）。
+仍受原 6 calls / 6 effects 上限，没有额外名额：补正交付与第 2 轮相同或检查没过，会直接用完名额（`develop_retry_limit`）。
+启动追加一次记录后，从后续 PLAN.permissions 去掉这三项和 `--expected-control`，再按原配置 `advance`。
+驾驶员的补正答案写在 `answers/develop-a2-continuation.json`，不会复用第 2 轮的 `develop-a2.json`；缺少时启动前停下。
+授权与推进必须分两次：带授权参数的驾驶员调用只允许 `status`。
+宿主在写完补正审查文件与封存回执前中断时，`status` 显示 `review_publication_required`（决策卡照常显示并列出缺的文件）；
+`advance` 会先按 journal 里的回执补写，也会清掉中断留下的同一文件的临时硬链接。
+受控补正的记录、handoff 与封存回执都先写临时文件再一次性链接到位，中断不会留下写了一半的证据文件，
+链接后未删的同一文件临时链接会在下次准备或补写时清掉；
+决策卡的 `missing` 会列出第三次受控审查缺的补正证据文件。
+
 ## 兼容 taskgate 的一次受控补正
 
-**仅支持没有 JS ownership 的兼容 taskgate 任务。** cm-ai 新单任务和批次的第二轮仍正式 blocked，
-本轮没有 runner-owned correction 入口。它们不能通过这里的 prepare/publish/mark-done 完成原 run。
+**仅支持没有 JS ownership 的兼容 taskgate 任务。** cm-ai 新单任务和批次的第二轮仍正式 blocked；
+唯一的 runner-owned 用法是上文经显式授权的「第三次受控审查」，由原运行自己准备和封存，不经这里的命令行。它们不能通过这里的 prepare/publish/mark-done 完成原 run。
 存在保留的 JS journal、JS run 或 unknown ownership 证据时，兼容 writer 正式拒绝；不得删证据、手改 journal/batch 或改走兼容 writer 绕过 owner。
 准备前先核对该任务没有 JS ownership，准备入口也必须在发现这种证据时拒绝，不能先生成无法完成的半套补正材料。
 兼容 writer 自己会拒绝的残留（空数据库、缺少或不匹配的 `writer-ready.json`、孤立证书）同样在准备前拒绝，不自动修复或重新初始化。

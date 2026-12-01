@@ -85,12 +85,14 @@ function timingReport(rows){
     if(!stages.has(id))stages.set(id,{runId:group.runId,workflow:group.workflow,stage:group.stage,durationMs:0,pairedSegments:0,combinedSegments:0,outcomes:{}});
     const stage=stages.get(id);stage.durationMs+=b-a;stage.pairedSegments++;stage.combinedSegments+=Number(isCombined);
     stage.outcomes[last.row.outcome]=(stage.outcomes[last.row.outcome]??0)+1;
-    if(!intervalsByRun.has(group.runId))intervalsByRun.set(group.runId,[]);
-    intervalsByRun.get(group.runId).push([a,b]);
+    if(!intervalsByRun.has(group.runId))intervalsByRun.set(group.runId,{workflow:group.workflow,intervals:[]});
+    intervalsByRun.get(group.runId).intervals.push([a,b]);
   }
+  const runs=[...intervalsByRun.values()],spec=runs.filter(run=>run.workflow==='cm-prd');
   return {status:paired?(incomplete||unrecognized?'partial':'observed'):'unavailable',
     pairedSegments:paired,incompleteSegments:incomplete,unrecognizedEvents:unrecognized,closedForInput:pauses,combinedSegments:combined,
-    activeIntervalUnionMs:paired?[...intervalsByRun.values()].reduce((n,v)=>n+unionDuration(v),0):null,
+    activeIntervalUnionMs:paired?runs.reduce((n,v)=>n+unionDuration(v.intervals),0):null,
+    specActiveMs:spec.length?spec.reduce((n,v)=>n+unionDuration(v.intervals),0):null,specRuns:spec.length,
     waitingMs:null,waitingStatus:'unavailable',stages:[...stages.values()],
     scope:'Only matched progress segments; overlapping stages are not additive; gaps and unpaired time are unknown.'};
 }
@@ -113,6 +115,37 @@ function repetitionReport(rows){
   return {status:groups.size?'observed':'unavailable',groups:repeated,unrecognizedEvents:unrecognized,
     commandReexecution:'unavailable',interpretation:'Repeated recorded starts/claims only; necessity, command equality and waste are not inferred.'};
 }
+// Process facts recorded since 2026-11-28; older logs simply have none of them.
+function processReport(rows){
+  const waits=[],kinds={};let approvals=0;
+  const returned=new Set();let reused=0;
+  const reopens={},causeRecords=new Set();let reopenRows=0;
+  for(const row of rows){
+    if(row.event==='spec_approval'&&row.phase==='written'){
+      approvals++;if(label(row.approval_kind))kinds[row.approval_kind]=(kinds[row.approval_kind]??0)+1;
+      if(Number.isSafeInteger(row.wait_ms)&&row.wait_ms>=0)waits.push(row.wait_ms);
+    }else if(row.event==='progress'&&row.phase==='complete'&&row.workflow==='cm-ai'&&row.phase_name==='checking'
+      &&row.outcome==='returned'&&label(row.operation_id)){
+      returned.add(key([row.run_id,row.operation_id]));
+    }else if(row.event==='check_reuse'&&row.phase==='reused'){
+      reused++;
+    }else if(row.event==='supersede'){
+      reopenRows++;
+    }else if(row.event==='supersede_cause'&&label(row.record_digest)&&row.causes&&typeof row.causes==='object'&&!Array.isArray(row.causes)){
+      const id=key([row.run_id,row.record_digest]);if(causeRecords.has(id))continue;causeRecords.add(id);
+      for(const [cause,count] of Object.entries(row.causes))
+        if(label(cause)&&Number.isSafeInteger(count)&&count>0)reopens[cause]=(reopens[cause]??0)+count;
+    }
+  }
+  waits.sort((a,b)=>a-b);
+  return {
+    approvals:{status:approvals?'observed':'unavailable',count:approvals,kinds,observedWaits:waits.length,
+      totalWaitMs:waits.length?waits.reduce((n,v)=>n+v,0):null,medianWaitMs:waits.length?waits[Math.floor((waits.length-1)/2)]:null,
+      maxWaitMs:waits.length?waits.at(-1):null},
+    checks:{status:returned.size||reused?'observed':'unavailable',returnedCheckCalls:returned.size,reusedBatches:reused},
+    reopens:{status:reopenRows?'observed':'unavailable',count:reopenRows,recordedCauses:causeRecords.size,causes:reopens},
+  };
+}
 export function analyzeRunRows(input,{runId=null}={}){
   if(!Array.isArray(input)||input.length>MAX_ROWS||runId!==null&&!label(runId))fail();
   const seen=new Map(),rows=[];let historicalRows=0,duplicates=0;
@@ -127,10 +160,10 @@ export function analyzeRunRows(input,{runId=null}={}){
     if(runId===null||row.run_id===runId)rows.push(row);
   }
   if(runId!==null&&!rows.length)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
-  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows);
+  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows);
   return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...new Set(rows.map(x=>x.run_id))],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
-    usage,timing,repetitions,
+    usage,timing,repetitions,process,
     authority:'Diagnostic observations only; no acceptance, completion, deployment or permission decision.'};
 }
 export function inspectRunAnalysis({specs,runId=null}){
@@ -147,6 +180,13 @@ export function runAnalysisLines(report){
   lines.push(`阶段耗时：${t.status}；完整配对 ${t.pairedSegments}，未配对/无效 ${t.incompleteSegments+t.unrecognizedEvents}`);
   if(t.activeIntervalUnionMs!==null)lines.push(`已观测活动区间并集：${t.activeIntervalUnionMs} ms；等待时长未知，重叠阶段不相加。`);
   for(const stage of t.stages)lines.push(`${stage.runId} / ${stage.stage}：${stage.durationMs} ms${stage.combinedSegments?'（含共享调用区间）':''}；结束事件 ${Object.entries(stage.outcomes).map(([outcome,count])=>`${outcome}=${count}`).join(', ')}`);
+  if(t.specActiveMs!==null)lines.push(`规格阶段已观测活动时长：${t.specActiveMs} ms（${t.specRuns} 个规格运行）`);
+  const p=report.process;
+  lines.push(p.approvals.count?`规格审批：${p.approvals.count} 次；已记录等待 ${p.approvals.observedWaits} 次，合计 ${p.approvals.totalWaitMs??'未知'} ms，中位 ${p.approvals.medianWaitMs??'未知'} ms，最长 ${p.approvals.maxWaitMs??'未知'} ms`
+    :'规格审批：未记录');
+  lines.push(p.checks.status==='unavailable'?'检查：未记录'
+    :`检查：调用正常返回 ${p.checks.returnedCheckCalls} 次（不等于命令全部执行），完成前复用 ${p.checks.reusedBatches} 批`);
+  lines.push(p.reopens.count?`重开：${p.reopens.count} 次；记录了原因的 ${p.reopens.recordedCauses} 次${p.reopens.recordedCauses?`，旧运行结束原因 ${Object.entries(p.reopens.causes).map(([cause,count])=>`${cause}=${count}`).join(', ')}`:''}`:'重开：未记录');
   lines.push(`重复启动/调用声明组：${report.repetitions.groups.length}；未判断必要性，测试命令重复执行次数未知。`);
   for(const group of report.repetitions.groups)lines.push(`${group.runId} / ${group.kind} / ${group.identity.join(' / ')}：${group.count} 次`);
   lines.push('分析不改变验收、检查、重试或完成门禁。');return lines;

@@ -43,6 +43,7 @@ import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {HOST_ANSWER_TIMEOUT_DEFAULT_MS,hostAnswerTimeoutMs} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
+import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 
 // PLAN.liveEvidence: fresh current-session evidence; see docs/live-evidence-drivers.md.
 const HOST=fileURLToPath(new URL('./cm-ai-batch-host.mjs',import.meta.url));
@@ -361,6 +362,8 @@ function preflight(){
             :`任务 ${key} 已在第 ${attempt} 轮等待修订，但答案文件不存在: ${file}；读取 .reviews/${task.feature.replace(/^\d+\./,'')}-${task.taskId}-r${attempt-1}.md 的 findings 后写入再 advance`);
         }
         const value=readJson(file,'develop');validateCmAiAnswer('develop',value,taskRoot);
+        if(value.status==='succeeded'&&value.edits==='disk')
+          stop(2,`任务 ${key} ${path.basename(file)}: 批次驱动暂不支持 edits:"disk"，请使用 answers 文件`);
         if(value.status==='succeeded')for(const target of Object.keys(value.edits))
           if(!definition.scope.includes(target))stop(2,`任务 ${key} ${path.basename(file)}.edits 越过批准 scope: ${target}`);
         perAttempt.set(attempt,value);deliveries.push({file,value,attempt});
@@ -480,6 +483,7 @@ function main(){
     :buildCmAiBatchDriveRequest(operation,plan);
   driveHost({host:HOST,args:buildCmAiBatchDriveHostArgs(plan,permissions,config,loaded.control?.file,loaded.holds),
     cwd:bundle.batch.codeProject,operation,request,
-    answers:loaded.answers,answerFor,rateLimitRetry:rateLimitRetryEligible(operation,plan)?'batch':false});
+    answers:loaded.answers,answerFor,rateLimitRetry:rateLimitRetryEligible(operation,plan)?'batch':false,
+    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'batch',exitCode,operation:sent})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))main();

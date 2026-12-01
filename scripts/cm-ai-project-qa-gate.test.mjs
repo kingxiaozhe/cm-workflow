@@ -18,6 +18,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {createTaskRunner} from '../runtime/js/cm-ai/task-runner.mjs';
 import {completionSummary} from '../runtime/js/cm-ai/completion-summary.mjs';
+import {outstandingFeatureQa} from '../runtime/js/cm-ai/project-qa-gate.mjs';
 
 const isolated=fs.mkdtempSync(path.join(os.tmpdir(),'cm-project-qa-gate-'));
 const saved={CM_WORKFLOW_HOME:process.env.CM_WORKFLOW_HOME,CM_WORKFLOW_LOG_HOME:process.env.CM_WORKFLOW_LOG_HOME};
@@ -418,6 +419,31 @@ test('#18 a permission-only change to the delivered file still requires correcti
   assert.equal(locked.code,'correction_review_required');assert.equal(locked.reason,'未经审查的改动：a.mjs');
   fs.chmodSync(path.join(p.codeProject,'a.mjs'),0o644);
   assert.equal((await p.advance(p.first,p.firstExecution(),'resume',{rerunBlockedQa:true})).code,'context_refreshed');
+});
+
+// Review q1: a periodic QA leaves browser cases to the feature-completion QA; a feature
+// whose last task was finished outside N6 never had it, so that PASS does not close it.
+test('a terminal feature whose latest PASS was a periodic QA with deferred browser cases stays outstanding',()=>{
+  const specsDir=fs.mkdtempSync(path.join(isolated,'periodic-'));
+  const base={schema_version:1,workflow:'cm-ai',node:'N6',feature:'1.work',repository_id:'r',run_id:'run-5',task:'T-005',
+    attempt:1,package_digest:'a'.repeat(64)};
+  const rows=deferred=>[{...base,event:'qa',decision_id:'qa-5',status:'triggered',reason:'five_tasks_without_qa'},
+    {...base,event:'test_run',qa_decision_id:'qa-5',operation_id:'t-5',phase:'start',...(deferred?{periodic_deferred_cases:[{id:'TC-002'}]}:{})},
+    {...base,event:'test_run',qa_decision_id:'qa-5',operation_id:'t-5',phase:'complete',result:'PASS'}];
+  const write=deferred=>fs.writeFileSync(path.join(specsDir,'运行日志.jsonl'),rows(deferred).map(row=>JSON.stringify(row)).join('\n')+'\n');
+  write(true);
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}]}).map(item=>item.status),['qa_periodic_only']);
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:2}]}),[]);
+  const inspected=outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],inspect:()=>({status:'passed'})});
+  assert.deepEqual(inspected.map(item=>item.status),['qa_periodic_only']);
+  // Review q2: the run finalizing the project is checked too (its own evidence check
+  // only asks for a PASS).
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],currentRunId:'run-5',
+    inspect:()=>({status:'passed'})}).map(item=>item.status),['qa_periodic_only']);
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:1}],currentRunId:'run-5'}),[]);
+  fs.rmSync(path.join(specsDir,'运行日志.jsonl'));write(false);
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}]}),[]);
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],currentRunId:'run-5'}),[]);
 });
 
 test('#17 a feature completed outside N6 has no completion QA and blocks run_done',async()=>{

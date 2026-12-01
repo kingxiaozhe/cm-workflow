@@ -11,11 +11,12 @@ import {inspectCmAiAdmission,inspectCmAiQaTaskContext,identifyApprovedBootstrapF
 import {createHostCheck,reportHostCheckProgress} from './host-check.mjs';
 import {specsPermissionArgs} from './codex-config.mjs';
 import {resolveCodeProjects,codeProjectPaths} from './code-projects.mjs';
-import {findCmAiQaDecision,readCmAiQaRunRound,reportFile} from './cm-ai-qa-log.mjs';
+import {findCmAiQaDecision,readCmAiQaRunRound,reportFile,QA_REPORT_NOTE_SECTIONS} from './cm-ai-qa-log.mjs';
 import {captureReviewBaseline} from './review-package.mjs';
 import {writeCmAiQaStatus} from './cm-ai-run-finalizer.mjs';
 import {digest,freeze,hex,id,json,need,shape,text,validCallTimeout,validIdentity} from './effect-contract.mjs';
 import {isQaEnvironmentCarrier,QA_ENVIRONMENT_SCOPES} from './qa-environment.mjs';
+import {acceptanceCoverage,qaBlockedNeeds,composeQaReport} from './qa-plan-notes.mjs';
 export const QA_DEVICE_UNVERIFIED_REASON='qa_device_unverified: 浏览器用例的宿主请求超时没有拿到应答，会话可能仍在操作设备（浏览器、模拟器或真机），'
   +'宿主无法核实设备已释放，本次 QA 停在这里，不再派发后面的浏览器用例。先确认该会话已停止、设备已空闲，'
   +'再用 --rerun-unknown-qa 重跑本轮（因宿主原因替代的轮次不占三轮预算）。';
@@ -39,7 +40,7 @@ const writer=fileURLToPath(new URL('../../../scripts/cm-log-event.py',import.met
 const order={ 'cm-default':['logic','commands','browser'],
   'java-backend':['commands','logic','browser'],'web-frontend':['commands','browser','logic'] };
 
-function readPlan(configuration,selectCompleted=true) {
+function readPlan(configuration,selectCompleted=true,periodic=false,onCoverage=null) {
   const {codeProject,specsDir,feature,commands}=configuration;
   const admission=inspectCmAiAdmission({specsDir,codeProject});
   need(['ready','complete'].includes(admission.state),admission.reason??'qa_admission_required');
@@ -68,13 +69,19 @@ function readPlan(configuration,selectCompleted=true) {
   const deferred=context.pending===0?[]:applicable.map(item=>({id:item.id,
     taskIds:item.taskIds.filter(taskId=>!completed.has(taskId))})).filter(item=>item.taskIds.length>0);
   const deferredIds=new Set(deferred.map(item=>item.id));
-  const selected=applicable.filter(item=>!deferredIds.has(item.id));
-  const wanted=new Set(selected.filter(item=>item.kind==='logic').map(item=>item.id));
+  const ready=applicable.filter(item=>!deferredIds.has(item.id));
+  // A periodic QA (feature-v1, five_tasks_without_qa alone) defers browser cases to
+  // the feature-completion QA, unless that would leave it nothing to execute.
+  const periodicDeferred=periodic&&context.pending>0?ready.filter(item=>item.kind==='browser').map(item=>({id:item.id})):[];
+  let selected=ready.filter(item=>!periodicDeferred.some(other=>other.id===item.id));
   // A command declared only for such cases is not run for them either.
   const droppedCommands=commands.filter(item=>item.caseIds.length>0&&item.caseIds.every(caseId=>droppedIds.has(caseId)))
     .map(item=>({id:item.id,caseIds:item.caseIds}));
-  const scheduled=commands.filter(item=>!droppedCommands.some(other=>other.id===item.id)&&((config.policies.tests.includes('commands')
-    &&(context.pending===0||item.caseIds.length===0))||item.caseIds.some(caseId=>wanted.has(caseId))));
+  const schedule=()=>{const wanted=new Set(selected.filter(item=>item.kind==='logic').map(item=>item.id));
+    return commands.filter(item=>!droppedCommands.some(other=>other.id===item.id)&&((config.policies.tests.includes('commands')
+      &&(context.pending===0||item.caseIds.length===0))||item.caseIds.some(caseId=>wanted.has(caseId))));};
+  let scheduled=schedule();
+  if(periodicDeferred.length&&selected.length===0&&scheduled.length===0){periodicDeferred.length=0;selected=ready;scheduled=schedule();}
   for(const item of commands)for(const caseId of item.caseIds)
     need(cases.some(candidate=>candidate.id===caseId&&candidate.kind==='logic'),'qa_command_mapping_invalid');
   const modes=order[config.project.workflow].filter(mode=>mode==='commands'
@@ -82,8 +89,13 @@ function readPlan(configuration,selectCompleted=true) {
     :selected.some(item=>item.kind===mode));
   const noApplicableCases=context.pending>0&&selected.length===0&&scheduled.length===0;
   if(noApplicableCases)modes.splice(0,modes.length,'commands');
+  // {coverage:true} (feature-v1 runs): each acceptance criterion and the cases bound to it,
+  // handed to the report only. The plan itself never carries it, so it costs no limit.
+  if(onCoverage&&selectCompleted)onCoverage(acceptanceCoverage({featureRoot,cases,
+    selectedIds:new Set(selected.map(item=>item.id)),applicableIds:new Set(applicable.map(item=>item.id)),droppedIds}));
   return json({config,cases:selected,...(selectCompleted?{deferred_cases:deferred}:{}),commands:scheduled,modes,
     ...(noApplicableCases?{no_applicable_cases:true}:{}),...(droppedCases.length?{dropped_task_cases:droppedCases}:{}),
+    ...(periodicDeferred.length?{periodic_deferred_cases:periodicDeferred}:{}),
     ...(droppedCommands.length?{dropped_task_commands:droppedCommands}:{})});
 }
 
@@ -159,16 +171,28 @@ const notApplicable=plan=>[
   ...(plan.dropped_task_commands??[]).map(item=>({...item,kind:'commands',verdict:'NOT_APPLICABLE',
     reason:`declared only for cases bound only to dropped tasks: ${item.caseIds.join(', ')}`}))];
 
-function saveReport(configuration,binding,rows,summary,plan) {
+const coverageLine=list=>{const ids=status=>list.filter(item=>item.status===status).map(item=>item.id);
+  return `Acceptance coverage at QA start: planned ${ids('planned').join(', ')||'none'}; later ${ids('later').join(', ')||'none'}; `
+    +`not selected ${ids('not_selected').join(', ')||'none'}; dropped ${ids('dropped').join(', ')||'none'}; `
+    +`no test case ${ids('no_case').join(', ')||'none'}\n\n`;};
+function saveReport(configuration,binding,rows,summary,plan,notes=null) {
   const reviews=path.join(configuration.specsDir,'.reviews'),stat=fs.lstatSync(reviews);
   need(stat.isDirectory()&&!stat.isSymbolicLink()&&fs.realpathSync(reviews)===reviews,'qa_report_invalid');
   const target=path.join(reviews,`${binding.testRunId}-execution.md`);
-  const body=Buffer.from(`# CM QA execution report\n\nOverall: ${summary.result}\n\n`
+  const head=`# CM QA execution report\n\nOverall: ${summary.result}\n\n`
     +'Counts are declared command checks plus selected cases, not framework test totals.\n'
     +'Static verdicts are retained separately; only observed command/browser evidence counts as PASS.\n\n'
-    +`## deferred_cases\n\n${JSON.stringify(plan.deferred_cases,null,2)}\n\n`
+    // Header prose, not a `## ` section: readReportCases parses every section as a row.
+    +(plan.periodic_deferred_cases?`Periodic QA (five_tasks_without_qa only); browser cases deferred to feature completion: ${plan.periodic_deferred_cases.map(item=>item.id).join(', ')}\n\n`:'');
+  const coverage=notes?.coverage??null,needs=notes?.needs?.length?notes.needs:null;
+  const notesHead=(coverage?coverageLine(coverage):'')
+    +(needs?`Blocked because:\n${needs.map(item=>`- ${item.detail} (${item.cases.join(', ')})`).join('\n')}\n\n`:'');
+  const notesBody=(coverage?`## ${QA_REPORT_NOTE_SECTIONS.coverage}\n\n${JSON.stringify(coverage,null,2)}\n\n`:'')
+    +(needs?`## ${QA_REPORT_NOTE_SECTIONS.needs}\n\n${JSON.stringify(needs,null,2)}\n\n`:'');
+  const tail=`## deferred_cases\n\n${JSON.stringify(plan.deferred_cases,null,2)}\n\n`
     +(notApplicable(plan).length?`## not_applicable\n\n${JSON.stringify(notApplicable(plan),null,2)}\n\n`:'')
-    +rows.map(row=>`## ${row.id}\n\n${JSON.stringify(row,null,2)}\n`).join('\n'));
+    +rows.map(row=>`## ${row.id}\n\n${JSON.stringify(row,null,2)}\n`).join('\n');
+  const body=composeQaReport({head,notes:notesHead+notesBody,tail});
   need(body.length<=1024*1024,'limit_exceeded');
   const fd=fs.openSync(target,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o600);
   try{fs.writeFileSync(fd,body);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
@@ -220,8 +244,13 @@ export function createHostQaExecutor(options) {
   };
   // Preserve the historical configuration fingerprint across N5 and old-run
   // resume. Selection is invocation data, frozen by prepare at N6 instead.
-  const initial=describe(readPlan(configuration,false));let prepared=null;
-  const prepare=()=>{prepared=describe(readPlan(configuration));return freeze(prepared);};
+  const initial=describe(readPlan(configuration,false));let prepared=null,periodic=false,coverage=false,acceptance=null;
+  // {periodic:true}: the entry's feature-v1 periodic QA (see readPlan).
+  // {coverage:true}: a feature-v1 run's acceptance coverage and blocked-needs notes.
+  const prepare=(choice={})=>{shape(choice,['periodic','coverage'].filter(key=>Object.hasOwn(choice,key)));
+    need([choice.periodic,choice.coverage].every(value=>value===undefined||value===true),'qa_plan_invalid');
+    periodic=choice.periodic===true;coverage=choice.coverage===true;acceptance=null;
+    prepared=describe(readPlan(configuration,true,periodic,coverage?value=>{acceptance=value;}:null));return freeze(prepared);};
   return Object.freeze({...initial,timeoutMs:configuration.timeoutMs,prepare,
     async run(rawBinding,signal){
       const {mode,caseCount,configuration:{plan}}=prepared??prepare();
@@ -236,7 +265,7 @@ export function createHostQaExecutor(options) {
       binding=json({...binding,qaRound});
       need(['specsDir','codeProject','feature'].every(key=>binding[key]===configuration[key])
         &&binding.mode===mode&&binding.caseCount===caseCount,'qa_execution_mismatch');
-      const unchanged=()=>need(digest(readPlan(configuration))===digest(plan),'qa_plan_changed');
+      const unchanged=()=>need(digest(readPlan(configuration,true,periodic))===digest(plan),'qa_plan_changed');
       const notCancelled=()=>need(!signal.aborted,'cancelled');notCancelled();unchanged();
       const snapshot=()=>captureReviewBaseline({root:configuration.codeProject,specsRoot:configuration.specsDir,
         identity:binding.identity,...(allowSymlinks===true?{version:SYMLINK_BASELINE_VERSION}:{}),scope:configuration.bootstrap?.scope??(configuration.requirements.length?configuration.requirements:['AGENTS.md']),requirements:configuration.requirements,
@@ -244,7 +273,7 @@ export function createHostQaExecutor(options) {
           ?{specification:{specsRoot:configuration.specsDir,feature:configuration.feature}}:{}),
         ...(configuration.bootstrap?{bootstrapRequirements:configuration.bootstrap.requirements}:{}),
         ...(roots?{codeProjectPaths:codeProjectPaths(configuration.codeProject,resolveCodeProjects(configuration.codeProject,roots))}:{})});
-      const before=snapshot(),rows=[],commandResults=new Map();
+      const before=snapshot(),rows=[],commandResults=new Map(),reasons=new Map();
       const route=role=>{
         notCancelled();unchanged();
         const result=resolveRole(loadConfig({projectRoot:configuration.codeProject}),role,configuration.runtime);
@@ -388,6 +417,8 @@ export function createHostQaExecutor(options) {
                 // answer; --rerun-unknown-qa reads it after a whole-call timeout.
                 ...(verdict==='BLOCKED'?{host_request_timeout:hostRequestTimeout&&!answered}:{})},
               'QA browser case finished');
+            // feature-v1: the executor's own reason, for the blocked-needs note only (never on the row).
+            if(coverage&&blockedReason)reasons.set(item.id,blockedReason);
             // Q07: an unanswered browser request may leave the session driving the
             // device. Never dispatch the next browser case on top of it: stop this
             // call (no complete row), so the round waits for the operator to confirm
@@ -430,7 +461,8 @@ export function createHostQaExecutor(options) {
         blocked=rows.filter(item=>item.verdict==='BLOCKED').length;
       need(passed+failed+blocked===caseCount,'qa_result_invalid');
       const summary={result:failed>0?'FAIL':blocked>0?'BLOCKED':'PASS',passed,failed,blocked};
-      const report=saveReport(configuration,binding,rows,summary,plan);
+      const report=saveReport(configuration,binding,rows,summary,plan,
+        coverage?{coverage:acceptance,needs:qaBlockedNeeds(rows,environment,reasons)}:null);
       return json({...summary,report});
     }});
 }

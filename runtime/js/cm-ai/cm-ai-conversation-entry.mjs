@@ -3,13 +3,13 @@ import {inspectCmAiAdmission,matchesCmAiTaskSelection,selectedFeature} from './c
 import {inspectCmAiContextRefresh,inspectCmAiTaskLearningInput} from './cm-ai-context-refresh.mjs';
 import {findCmAiQaDecision,inspectCmAiQaDecision,inspectCmAiQaResult,recordCmAiQaDecision,
   latestCmAiQaRun,recordCmAiQaRun,inspectCmAiQaRecovery,inspectCmAiQaConfigurationRecovery,timedOutQaDecision,
-  replacesTimedOutQaDecision,validEnvironmentFailureReason} from './cm-ai-qa-log.mjs';
+  replacesTimedOutQaDecision,validEnvironmentFailureReason,readCmAiQaBlockedNeeds} from './cm-ai-qa-log.mjs';
 import {recordCmAiRunDone} from './cm-ai-run-finalizer.mjs';
 import {releaseVerifiedQaResources} from './qa-resource-release.mjs';
 import {QA_MAX_ROUNDS} from './qa-round-budget.mjs';
 import {qaRoundDeadlineMs} from './host-qa-executor.mjs';
 import {projectHostResult} from './host-progress.mjs';
-import {operatorGuidance} from './operator-guidance.mjs';
+import {operatorGuidance,reviewLimitCard,REVIEW_LIMIT_CARD_CODES} from './operator-guidance.mjs';
 import {outstandingFeatureQa,describeOutstandingQa} from './project-qa-gate.mjs';
 import {REVIEWED_HANDOFF_HINT} from './host-handoff.mjs';
 import {readHostQaFixHandoff} from './host-qa-fix.mjs';
@@ -32,7 +32,7 @@ const retryReview=reviewRetryable;
 // batch driver decides retryability from the same predicate instead of keeping a
 // second copy of the code list that silently drifts.
 export const developmentRetryable=status=>status.state==='blocked'
-  &&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','develop_call_timeout','develop_answer_invalid',
+  &&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','develop_call_timeout','develop_answer_invalid',
     'check_answer_missing','check_answer_invalid','develop_out_of_scope','develop_answer_missing','develop_dispatch_failed','develop_interrupted',
     // Q16/Q17: only documentation_sync is asked again (durable-runner-state.mjs DOCUMENTATION_SYNC_CODES).
     'documentation_sync_answer_missing','documentation_sync_answer_invalid','documentation_sync_answer_blocked','documentation_sync_out_of_scope','documentation_sync_interrupted'].includes(status.code)
@@ -272,6 +272,10 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'qaAllowsSymlinks'))runnerKeys.push('qaAllowsSymlinks');
   if(runner&&Object.hasOwn(runner,'qaChangedFiles'))runnerKeys.push('qaChangedFiles');
   if(runner&&Object.hasOwn(runner,'qaCompletionChecks'))runnerKeys.push('qaCompletionChecks');
+  if(runner&&Object.hasOwn(runner,'qaCadence'))runnerKeys.push('qaCadence');
+  if(runner&&Object.hasOwn(runner,'reviewLimitEvidence'))runnerKeys.push('reviewLimitEvidence');
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
+    if(runner&&Object.hasOwn(runner,key))runnerKeys.push(key);
   if(runner&&Object.hasOwn(runner,'verificationBlocks'))runnerKeys.push('verificationBlocks');
   if(runner&&Object.hasOwn(runner,'completionBlocks'))runnerKeys.push('completionBlocks');
   if(runner&&Object.hasOwn(runner,'reviewEffectIds'))runnerKeys.push('reviewEffectIds');
@@ -300,6 +304,14 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'qaAllowsSymlinks'))need(typeof runner.qaAllowsSymlinks==='function');
   if(Object.hasOwn(runner,'qaChangedFiles'))need(typeof runner.qaChangedFiles==='function');
   if(Object.hasOwn(runner,'qaCompletionChecks'))need(typeof runner.qaCompletionChecks==='function');
+  if(Object.hasOwn(runner,'qaCadence'))need(typeof runner.qaCadence==='function');
+  if(Object.hasOwn(runner,'reviewLimitEvidence'))need(typeof runner.reviewLimitEvidence==='function');
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
+    if(Object.hasOwn(runner,key))need(typeof runner[key]==='function');
+  // Third controlled review deliveries keep attempt 2 under their own effect ids.
+  const round=identity=>`${identity.attempt}${runner.reviewContinuationActive?.()===true?'-continuation':''}`;
+  // The run's frozen N6 cadence; null keeps the historical decision and plan.
+  const qaCadence=()=>{const value=runner.qaCadence?.()??null;need(value===null||value==='feature-v1','invalid_input');return value;};
   for(const name of ['executeEffect','status','cancel','run'])need(typeof runner[name]==='function');
   if(Object.hasOwn(runner,'completionBlocks'))need(typeof runner.completionBlocks==='function');
   if(Object.hasOwn(runner,'reviewEffectIds'))need(typeof runner.reviewEffectIds==='function');
@@ -482,7 +494,13 @@ export function createCmAiConversationEntry(options) {
           // The host is constructed before N5 marks the task complete. Freeze the
           // execution plan only now, then retain it throughout this invocation.
           if(qaExecutor.prepare){
-            const prepared=json(qaExecutor.prepare());shape(prepared,['mode','caseCount','configuration']);
+            // A feature-v1 run whose QA was triggered only by five_tasks_without_qa
+            // runs a periodic plan; the recorded decision fixes it on every resume.
+            const triggeredBy=qaCadence()===null?null:findCmAiQaDecision({specsDir:options.specsDir,feature:options.feature,
+              identity:result.identity,packageDigest:result.packageDigest})?.reason??null;
+            // feature-v1 runs also note acceptance coverage and, when BLOCKED, what is missing.
+            const choice={...(triggeredBy==='five_tasks_without_qa'?{periodic:true}:{}),...(qaCadence()===null?{}:{coverage:true})};
+            const prepared=json(Object.keys(choice).length?qaExecutor.prepare(choice):qaExecutor.prepare());shape(prepared,['mode','caseCount','configuration']);
             need(['commands','browser','all'].includes(prepared.mode)
               &&Number.isSafeInteger(prepared.caseCount)&&prepared.caseCount>0,'qa_plan_invalid');
             qaExecutor={...qaExecutor,...prepared};
@@ -567,6 +585,7 @@ export function createCmAiConversationEntry(options) {
               deferredCases:qaExecutor.configuration?.plan?.deferred_cases??[],
               ...(qaExecutor.configuration?.plan?.dropped_task_cases?{droppedTaskCases:qaExecutor.configuration.plan.dropped_task_cases}:{}),
               ...(qaExecutor.configuration?.plan?.dropped_task_commands?{droppedTaskCommands:qaExecutor.configuration.plan.dropped_task_commands}:{}),
+              ...(qaExecutor.configuration?.plan?.periodic_deferred_cases?{periodicDeferredCases:qaExecutor.configuration.plan.periodic_deferred_cases}:{}),
               ...(recovery?{previousTestRunId:recovery.testRunId}:{})});
             // Only an executor whose plan declares reuseCheck receives the task
             // checks; a package that no longer matches the code root yields null
@@ -709,7 +728,7 @@ export function createCmAiConversationEntry(options) {
       if(!(status.state==='awaiting_review'&&status.code===null)&&!retryReview(status))return summary(operation,status,'reported');
       need(!status.cancellationRequested&&!status.cancelAfterCommit,'cancelled');
       const resumed=runner.interruptions?.('review')??0,roundIds=runner.reviewEffectIds?.();
-      const idFor=n=>`review-${identity.attempt}${n?`-retry-${n}`:''}${resumed?`-resume-${resumed}`:''}`;
+      const idFor=n=>`review-${round(identity)}${n?`-retry-${n}`:''}${resumed?`-resume-${resumed}`:''}`;
       let retries=0;
       if(retryReview(status)){
         retries=Math.max(Array.isArray(roundIds)?roundIds.length:0,
@@ -734,7 +753,7 @@ export function createCmAiConversationEntry(options) {
         return effectSummary(operation,recovered,runner,identity);
       }
       const retries=runner.completionBlocks?.()??0,resumed=runner.interruptions?.('complete')??0;
-      const effectId=`complete-${identity.attempt}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
+      const effectId=`complete-${round(identity)}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
       const result=await runner.executeEffect({version:1,id:effectId,identity,kind:'complete'});
       return effectSummary(operation,result,runner,identity);
     }
@@ -771,6 +790,7 @@ export function createCmAiConversationEntry(options) {
               Promise.resolve().then(()=>{need(!controller.signal.aborted,'cancelled');
                 return decideQa(freeze({...binding,codeProject:options.codeProject,
                   changedFiles:runner.qaChangedFiles?.(operation.packageDigest)??{paths:[],source:'unavailable'},
+                  ...(qaCadence()===null?{}:{qaCadence:qaCadence()}),
                   ...(previousDecisionId===null?{}:{previousDecisionId})}),controller.signal);}),interrupted]));
             need(!controller.signal.aborted,'cancelled');
             const current=boundStatus(runner.status(),identity);
@@ -811,7 +831,12 @@ export function createCmAiConversationEntry(options) {
           pendingAction:fixHandoff.status==='authorization_required'?'fix_authorization':
             fixHandoff.status==='dispatch_required'?'fix_dispatch':'none'});
       }
+      // feature-v1: say in plain words what the BLOCKED round is missing.
+      const blockedNeeds=code==='qa_result_blocked'&&qaCadence()!==null
+        ?readCmAiQaBlockedNeeds({specsDir:options.specsDir,feature:options.feature,identity,
+          packageDigest:operation.packageDigest,testRunId:operation.testRunId}):[];
       return freeze({...summary(operation,{...status,code},'verified'),
+        ...(blockedNeeds.length?{qaBlockedNeeds:blockedNeeds}:{}),
         ...(code==='qa_result_blocked'&&rerunBlockedQa?{pendingAction:'qa'}:{})});
     }
     if(operation.operation==='context_refresh'){
@@ -924,10 +949,21 @@ export function createCmAiConversationEntry(options) {
     // Both kinds of local rejection need a fresh effect id: an invalid developer
     // result, and one the host gate blocked before the review package existed.
     const retries=rejectedValues+(runner.verificationBlocks?.()??0),resumed=runner.interruptions?.('develop')??0;
-    const effectId=`develop-${identity.attempt}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
+    const effectId=`develop-${round(identity)}${retries?`-retry-${retries}`:''}${resumed?`-resume-${resumed}`:''}`;
     const result=await runner.executeEffect({version:1,id:effectId,identity,kind:'develop',learningInput});
     return effectSummary(operation,result,runner,identity);
   }
+  // Read-only decision card after the review rounds are spent: replayed facts only.
+  // A read failure degrades to a card that names what is missing; never a permission.
+  const reviewLimitCardFor=routed=>{
+    if(routed?.state!=='blocked'||typeof runner.reviewLimitEvidence!=='function')return null;
+    // A pending review-file projection keeps the card: it lists the missing file.
+    const code=routed.code==='review_publication_required'?runner.status().publicationBlockedCode:routed.code;
+    if(!REVIEW_LIMIT_CARD_CODES.has(code))return null;
+    let evidence=null,continuation=null;try{evidence=runner.reviewLimitEvidence();}catch{evidence=null;}
+    try{continuation=runner.reviewContinuationAvailability?.()??null;}catch{continuation=null;}
+    return reviewLimitCard(evidence,{continuation});
+  };
   const handle=async raw=>{
     let token=null,operation=null;const epoch=cancellationEpoch;
     try{
@@ -935,8 +971,13 @@ export function createCmAiConversationEntry(options) {
       if(!['status','cancel','reconcile_review','abandon_review','abandon_effect','bootstrap_review_recover','develop_redo','completion_rework','development_rework','revise_scope'].includes(operation.operation)){
         token=Symbol(operation.operation);inFlightHandles.add(token);
       }
+      // Heal a missing review-file projection of a journaled receipt before
+      // acting; a failure stays visible as review_publication_required.
+      if(['advance','start','decision','complete'].includes(operation.operation))try{runner.repairReviewPublication?.();}catch{}
       const routed=await route(operation);
-      const projected={...routed,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed})};
+      const card=reviewLimitCardFor(routed);
+      const projected={...routed,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed}),
+        ...(card?{reviewLimitCard:card}:{})};
       const guidance=operatorGuidance(projected,{executionActive:inFlightHandles.size>(token===null?0:1)});
       const result=freeze({...projected,...(guidance?{guidance}:{})});
       if(!admissionReports.has(routed)&&(epoch===cancellationEpoch||operation.operation==='cancel'))projectHostResult({specsDir:options.specsDir,

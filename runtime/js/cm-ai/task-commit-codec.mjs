@@ -18,10 +18,20 @@ export function planBytes(raw){
   validIdentity({repositoryId:'plan',runId:'plan',taskId:p.taskId,attempt:p.attempt});absolute(p.tasksPath);
   need(Number.isInteger(p.mode)&&p.mode>=0&&p.mode<=0o7777,'invalid_plan');
   for(const k of ['beforeDigest','afterDigest','taskRevision','planDigest'])hex(p[k]);
-  need(Array.isArray(p.evidence)&&p.evidence.length>0&&p.evidence.length<=4,'invalid_plan');
+  // The gate pins at most 4 files, or 8 for a correction continuation (cm-task-gate
+  // prepareMarkDone); a third controlled review completes through the latter.
+  need(Array.isArray(p.evidence)&&p.evidence.length>0&&p.evidence.length<=8,'invalid_plan');
   let previous;
   for(const e of p.evidence){shape(e,['path','revision']);absolute(e.path);hex(e.revision);
     need(previous===undefined||Buffer.compare(Buffer.from(previous),Buffer.from(e.path))<0,'invalid_plan');previous=e.path;}
+  // More than the ordinary four only for a controlled-correction completion, and
+  // then exactly its eight files: both original rounds plus the correction set.
+  if(p.evidence.length>4){
+    const names=['-a1-handoff.json','-r1.md','-a2-handoff.json','-r2.md','-controlled-correction.json',
+      '-controlled-correction-handoff.json','-controlled-correction.md','-controlled-correction-receipt.json']
+      .map(suffix=>`${p.feature}-${p.taskId}${suffix}`).sort();
+    need(p.attempt===2&&p.evidence.length===8&&digest(p.evidence.map(e=>path.basename(e.path)).sort())===digest(names),'invalid_plan');
+  }
   const {planDigest,...body}=p;need(digest(body)===planDigest,'invalid_plan');
   const before=base64(p.beforeBase64),after=base64(p.afterBase64);
   need(sha(before)===p.beforeDigest&&sha(after)===p.afterDigest,'invalid_plan');
