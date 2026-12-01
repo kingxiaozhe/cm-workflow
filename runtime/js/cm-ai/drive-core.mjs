@@ -97,7 +97,7 @@ export const DRIVE_LIVENESS_DEFAULTS=Object.freeze({startupMs:180000,operationMs
 // rate limited is redispatched by re-running this same driver command after a
 // wait, without printing the interim result or notifying; the re-run's result is
 // the one printed. Only the runner's automatic pending_review state qualifies.
-export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false}){
+export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null}){
   const budget={...DRIVE_LIVENESS_DEFAULTS,...liveness};
   for(const value of Object.values(budget))if(!Number.isSafeInteger(value)||value<1)throw Error('driver_liveness_invalid');
   const ownGroup=process.platform!=='win32';
@@ -155,6 +155,9 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     catch{stderr('完成摘要显示失败；业务结果不受影响');}
     if(row.result?.stage)stderr(`stage = ${row.result.stage}`);
     if(row.error)stderr(`宿主拒绝：${row.error.code}（真实原因和位置在上面 [host] 那行 diagnostic 里）`);
+    // Last line on purpose: the session (or its output monitor) acts on this one verdict.
+    if(typeof nextStep==='function'){let verdict=null;try{verdict=nextStep(row,operation);}catch{stderr('下一步判定失败；按上面的结果和恢复指引手工判断（业务结果不受影响）');}
+      if(typeof verdict==='string'&&verdict)process.stderr.write(verdict+'\n');}
   };
   // A host failure after the result was chosen for a retry: show it as usual.
   const releaseRetry=()=>{printFinal(finalRow);retry=null;};
