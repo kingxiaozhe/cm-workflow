@@ -718,5 +718,39 @@ test('a review preflight made for the other runtime names the batch reviewer and
   assert.match(output,/tool_preflight_missing/,output);
   assert.match(output,/审查端是 claude/,output);
   assert.match(output,/批次.*审查端.*宿主 --runtime/,output);
+  // #302 起批次也有 --review-runtime：说明要写明它是新批次换审查端的入口。
+  assert.match(output,/没传 --review-runtime.*新批次启动时加 --review-runtime/,output);
   assert.match(output,/preflight --config .*--runtime claude/,output);
+});
+
+// Found by the 2026-12-01 probe: a Claude session ran a batch in a project whose roles
+// say Claude codes and Codex reviews. The batch had no --review-runtime, so its reviewer
+// was the host (Claude) and a Codex preflight was refused with tool_preflight_missing.
+test('a Claude-session batch is reviewed by Codex with --review-runtime codex, and resumes only with it',t=>{
+  const f=fixture(t);prepared(f);
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),
+    'version: 1\nruntimes: {available: both}\nroles:\n  coder: {adapter: claude-cli, source: subscription}\n  reviewer: {adapter: codex-cli, source: subscription}\n');
+  for(const args of [['add','-A'],['commit','-m','roles']])assert.equal(spawnSync('git',['-C',f.codeProject,...args]).status,0);
+  // Without it the reviewer is the host, and the Codex preflight belongs to another tool.
+  const host=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude']}),'advance');
+  assert.equal(host.status,0,host.stderr);assert.equal(JSON.parse(host.stdout).result.code,'tool_preflight_missing');
+  fs.rmSync(f.store,{recursive:true,force:true});fs.rmSync(path.join(f.specsDir,'运行日志.jsonl'),{force:true});
+  const bad=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','other']}),'advance');
+  assert.equal(bad.status,2);assert.match(bad.stderr,/--review-runtime 只能是 codex 或 claude/);
+  const same=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','claude']}),'advance');
+  assert.equal(same.status,2);assert.match(same.stderr,/不能与写代码方/);
+  // Review R2: without --runtime the coder is codex, whatever permission comes first.
+  const defaulted=f.drive(f.plan({permissions:['--allow-qa','--review-runtime','codex']}),'advance');
+  assert.equal(defaulted.status,2);assert.match(defaulted.stderr,/不能与写代码方/);
+  const run=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','codex']}),'advance');
+  assert.equal(run.status,0,run.stderr);assert.equal(JSON.parse(run.stdout).result.state,'run_done');
+  // The member run binds the choice and was reviewed by the Codex adapter, not the host.
+  const {config}=JSON.parse(fs.readFileSync(path.join(f.store,JSON.parse(run.stdout).result.identity.runId,'state.json'),'utf8')).records[0].payload;
+  assert.equal(config.developer.provider,'claude');
+  assert.deepEqual(config.reviewers.map(item=>[item.provider,item.adapterId]),[['codex','codex-review-adapter']]);
+  const status=permissions=>{const out=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a',permissions}),'status');
+    assert.equal(out.status,0,out.stderr);return JSON.parse(out.stdout).result;};
+  assert.notEqual(status(['--allow-qa','--runtime','claude','--review-runtime','codex']).outcome,'blocked');
+  // Dropping it later is refused by the batch plan digest instead of switching reviewers.
+  assert.equal(status(['--allow-qa','--runtime','claude']).code,'batch_plan_mismatch');
 });

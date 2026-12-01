@@ -52,7 +52,7 @@ const KINDS={develop:'develop.json',qa_assess:'qa-assess.json',
 // Q24: per-member recovery grants (cm-ai-batch-host.mjs) and their batch operation.
 const MEMBER_ACTION_FLAGS={develop_redo:'--allow-develop-redo',abandon_effect:'--allow-abandon-effect',
   abandon_review:'--allow-abandon-review',bootstrap_review_recover:'--allow-bootstrap-review-recovery'};
-const PAIRS=new Set(['--external-models-config','--runtime','--review-config','--browser-qa','--protected-conversation-config',
+const PAIRS=new Set(['--external-models-config','--runtime','--review-runtime','--review-config','--browser-qa','--protected-conversation-config',
   '--protected-config','--allow-provider-development','--input-limit','--qa-environment-failure',...Object.values(MEMBER_ACTION_FLAGS)]);
 const FLAGS=new Set(['--execution-optimizations','--external-models','--allow-qa','--rerun-unknown-qa','--rerun-blocked-qa','--verification-precheck',
   '--allow-bootstrap-write']);
@@ -198,6 +198,7 @@ function preflight(){
   if(!isObject(bundle)||!isObject(bundle.batch)||!isObject(bundle.workflows)
     ||!Array.isArray(bundle.batch.tasks)||!bundle.batch.tasks.length)stop(2,`批次定义格式错误: ${config}`);
   const batch=bundle.batch,keys=batch.tasks.map(taskKey);
+  if(Object.hasOwn(batch,'reviewRuntime'))stop(2,'批次配置文件不能写 reviewRuntime；审查端只用 PLAN.permissions 的 --review-runtime 选择');
   if(new Set(keys).size!==keys.length||keys.length!==Object.keys(bundle.workflows).length
     ||keys.some(key=>!Object.hasOwn(bundle.workflows,key)))stop(2,'批次定义 workflows 与 tasks 不匹配');
   const sessionMembers=batchSessionMembers(batch,control?.policy);
@@ -258,7 +259,7 @@ function preflight(){
   const argumentValue=name=>permissions.includes(name)?permissions[permissions.indexOf(name)+1]:undefined;
   if(argumentValue('--external-models-config'))permissions[permissions.indexOf('--external-models-config')+1]=path.resolve(base,argumentValue('--external-models-config'));
   const chosenRuntime=argumentValue('--runtime')??'codex';
-  const routes=permissions.includes('--protected-config')?resolveProtectedRuntimes(loadConfig({projectRoot:batch.codeProject}),chosenRuntime):{reviewerRuntime:chosenRuntime};
+  const routes=permissions.includes('--protected-config')?resolveProtectedRuntimes(loadConfig({projectRoot:batch.codeProject}),chosenRuntime):{reviewerRuntime:argumentValue('--review-runtime')??chosenRuntime};
   let executionPolicy;
   try{executionPolicy=readBatchExecutionPolicy({batch,started:hasStore,enabled:permissions.includes('--execution-optimizations')});}catch(error){stop(2,error.code??'execution_policy_invalid');}
   let externalModels;
@@ -297,6 +298,10 @@ function preflight(){
   const argument=(name)=>permissions[permissions.indexOf(name)+1];
   if(permissions.includes('--runtime')&&!['codex','claude'].includes(argument('--runtime')))
     stop(2,'--runtime 只能是 codex 或 claude');
+  if(permissions.includes('--review-runtime')&&!['codex','claude'].includes(argument('--review-runtime')))
+    stop(2,'--review-runtime 只能是 codex 或 claude');
+  if(permissions.includes('--review-runtime')&&argument('--review-runtime')===(permissions.includes('--runtime')?argument('--runtime'):'codex'))
+    stop(2,'--review-runtime 只用于让另一工具审查，不能与写代码方（--runtime，缺省 codex）相同');
   if(permissions.includes('--browser-qa')&&!['available','unavailable'].includes(argument('--browser-qa')))
     stop(2,'--browser-qa 只能是 available 或 unavailable');
   if(permissions.includes('--allow-provider-development')&&!permissions.includes('--protected-config'))
