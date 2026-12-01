@@ -20,12 +20,28 @@ import {PRD_AI_DRAFT_POLICY,PRD_AI_DRAFT_REFUSALS,PRD_AI_DRAFT_CORRECT_INSTRUCTI
 import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.mjs';
 import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
+import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {need,shape,json,id,digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {openPrdSession,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {createPrdChange,assertPrdReviewsSettled} from '../runtime/js/cm-prd/change.mjs';
 import {publishPrdReview,inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
 import {abandonPrdReviewAttempt} from './cm-prd-review-gate.mjs';
+
+// dogfood 2026-12-01（问题 5、19）：请求字段对不上时，错误输出写明多余和缺少的字段名，不只报 invalid_input。
+// 只列字段名（截断、去掉控制字符），不回显字段值；返回结果仍是统一的 host_request_failed。
+const fieldList=keys=>keys.slice(0,8).map(key=>key.replace(/[^\x20-\x7e]/g,'?').slice(0,64)).join(', ')+(keys.length>8?' …':'');
+function requestShape(request,names){
+  try{shape(request,names);}
+  catch(error){
+    if(request!==null&&typeof request==='object'&&!Array.isArray(request)){
+      const keys=Object.keys(request),extra=keys.filter(key=>!names.includes(key)),missing=names.filter(key=>!Object.hasOwn(request,key));
+      const parts=[...(extra.length?[`多余字段：${fieldList(extra)}`]:[]),...(missing.length?[`缺少字段：${fieldList(missing)}`]:[])];
+      if(parts.length)tagDiagnosticReason(error,`${request.operation} 请求${parts.join('；')}`);
+    }
+    throw error;
+  }
+}
 
 const sessionFailureCodes=new Set(['prd_operation_recovery_required','prd_host_result_unknown','prd_nothing_to_resume',
   'prd_recovery_binding','prd_recovery_evidence_required','prd_replay_inputs_changed','cancelled','prd_turn_not_ready',
@@ -153,7 +169,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const handle=async raw=>{
       const request=json(raw);
       need(['start','advance','plan_design','promote_design','select_design_reviews','status','cancel','final_review_package','final_review','review_findings','review_disposition','save_draft','save_design','correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','prepare_revision','decision','narrow_review','narrow_status'].includes(request.operation),'host_operation_invalid');
-      shape(request,['requestId','operation',...(['start','advance','plan_design'].includes(request.operation)?['text']:
+      requestShape(request,['requestId','operation',...(['start','advance','plan_design'].includes(request.operation)?['text']:
         request.operation==='narrow_review'?['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings',...(Object.hasOwn(request,'degradedReason')?['degradedReason']:[])]:
         ['final_review_package','review_findings','correct_findings','inspect_correction','resume_correction','narrow_status'].includes(request.operation)?['stage','feature',...(request.operation==='review_findings'&&Object.hasOwn(request,'packageDigest')?['packageDigest','decisions','artifacts']:[])]:
           request.operation==='review_disposition'?['stage','feature','packageDigest','decisions','artifacts']:
@@ -292,13 +308,13 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       ended=readPrdInputsReplacement(admission.specs,runId);
       if(request.operation==='status')return status();
       if(request.operation==='repair_review_response'){
-        shape(request,['requestId','operation','binding']);need(reviewEnabled,'prd_review_not_enabled');
+        requestShape(request,['requestId','operation','binding']);need(reviewEnabled,'prd_review_not_enabled');
         need(!ended,'prd_batch_inputs_replaced');
         return {outcome:'original_response_repaired',repair:session.repairReviewResponse(request.binding),completionAuthorized:false};
       }
       if(request.operation==='read_batch')return ended??session.state;
       if(request.operation==='replace_inputs'){
-        shape(request,['requestId','operation','approved','reason','successorSpecs','successorSessionId']);
+        requestShape(request,['requestId','operation','approved','reason','successorSpecs','successorSessionId']);
         ended=replacePrdInputs({session,sessionId:runId,approved:request.approved,reason:request.reason,
           successorSpecs:request.successorSpecs,successorSessionId:request.successorSessionId});
         return status();
@@ -310,7 +326,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       need(!reviewController.signal.aborted,'cancelled');
       let operation=request;
       if(request.operation==='resume'){
-        shape(request,['requestId','operation','resolution']);
+        requestShape(request,['requestId','operation','resolution']);
         need(!reviewController.signal.aborted&&session.state.checkpoint?.analysis?.stage!=='cancelled'
           &&session.state.checkpoint?.change?.stage!=='cancelled','cancelled');
         if(request.resolution?.discard===true){

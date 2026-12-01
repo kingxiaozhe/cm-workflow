@@ -430,3 +430,13 @@ test('version history ignores fenced example rows and duplicated old rows',async
   // 审查 r3：块内「三反引号加 ~」混合字符行不关闭围栏。
   assert.throws(check(`${old}Changed\n\`\`\`\n\`\`\`~\n| 示例 | v2 | 非版本表 |\n\`\`\`\n`),/prd_change_version_history_missing/);
 });
+// dogfood 2026-12-01（问题 5、19）：请求多带或少带字段时，错误输出要说清是哪个字段，不能只有 invalid_input。
+test('a request with an extra or missing field names the field in the diagnostic', {timeout:25000},async t=>{
+  const dir=fixture(t);const c=await client(t,dir,changeResponse);
+  const extra=await c.request('cancel',{reason:'leftover'});
+  assert.equal(extra.error?.code,'host_request_failed');
+  assert.match(c.stderr(),/"code":"invalid_input"/);assert.match(c.stderr(),/多余字段：reason/);
+  const missing=await c.request('decision',{approved:true,allowUserCaseChanges:false});
+  assert.equal(missing.error?.code,'host_request_failed');assert.match(c.stderr(),/缺少字段：proposalDigest/);
+  await c.close();
+});
