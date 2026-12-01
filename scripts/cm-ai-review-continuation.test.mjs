@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {openControlRun,controlLaunchTarget} from './cm-ai-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
-import {readRunnerHistory,reviewContinuationBinding} from '../runtime/js/cm-ai/durable-runner-state.mjs';
+import {readRunnerHistory,reviewContinuationBinding,developBudgetExhausted} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {createHash} from 'node:crypto';
@@ -183,6 +183,11 @@ test('continuation correction must change the reviewed code; an unchanged delive
     assert.equal(fs.existsSync(evidence(f,'controlled-correction.json')),false,'no record before a real revision');
     assert.equal(f.calls.developer,3);
   });
+  // Review r1 of finding 12: the terminal reason names the continuation caps, and replay
+  // without the retry-limit row still sees no delivery that could be reviewed.
+  const h=history(f);assert.match(h.state.reason,/上限 6）/);
+  const rows=records(f).slice(0,-1),before=readRunnerHistory(rows,rows[0].payload.config,3);
+  assert.equal(developBudgetExhausted(before.state,before.developRecheckEffects,before.developmentRework,before.reviewContinuation),true);
 });
 
 test('replay refuses a forged or misplaced authorization record',{skip},async t=>{

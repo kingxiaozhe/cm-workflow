@@ -690,9 +690,9 @@ export const completionRetriesExhausted=s=>s.state==='blocked'&&COMPLETION_RETRY
 export const completionRetryLimitReason=({fromCode,completionBlocks})=>
   `completion_retry_limit: 完成前复查已 ${completionBlocks} 次被拦下（最多重试 ${MAX_COMPLETION_RETRIES} 次），上次停在 blocked/${fromCode}。`
   +'先修好检查环境（结果不稳定的检查、会在代码根生成新文件的命令），再用 --supersede-reviewed-evidence 新建运行';
-export const developRetryLimitReason=({countedCalls:calls,countedEffects:effects,fromState,fromCode})=>
-  `develop_retry_limit: 本运行已用 ${calls} 次计数调用（上限 ${MAX_RUNNER_CALLS}）、${effects} 个计数 effect`
-  +`（上限 ${MAX_RUNNER_EFFECTS}），再交付一次将无法送审；上次停在 ${fromState}${fromCode?`/${fromCode}`:''}。`
+export const developRetryLimitReason=({countedCalls:calls,countedEffects:effects,fromState,fromCode},continuation=null)=>
+  `develop_retry_limit: 本运行已用 ${calls} 次计数调用（上限 ${callCap(continuation)}）、${effects} 个计数 effect`
+  +`（上限 ${effectCap(continuation)}），再交付一次将无法送审；上次停在 ${fromState}${fromCode?`/${fromCode}`:''}。`
   +'按该原因修好根因后，用 --supersede-reviewed-evidence 新建运行';
 // The latest review of the current attempt was checkpointed unknown with a
 // journaled, never-accepted result: a final message cut off by a timeout, or a
@@ -1520,6 +1520,11 @@ export function readRunnerHistory(raw,config,version=1) {
         validTaskLearningInput(e.learningInput,e.identity,config.taskLearning.feature);}
       same(e.identity,{...config.identity,attempt:state.attempt});need(e.version===1 && stageAllowed(e.kind,state.state,state.code,state.priorReview?.verdict),'runner_stage');
       need(effectSlotFree(e.kind,state.cache,state.calls,developRecheckEffects,developmentRework,e.id,state,reviewContinuation) && !state.cache.some(c=>c.effect.id===e.id),'runner_cache');
+      // After a continuation grant, replay applies the same reserve-a-review-slot rule as
+      // live dispatch: a delivery that could no longer be reviewed is refused (review r1 of
+      // finding 12). Runs without a grant keep their historical replay unchanged.
+      if(reviewContinuation&&e.kind==='develop')
+        need(!developBudgetExhausted(state,developRecheckEffects,developmentRework,reviewContinuation),'runner_retry_limit');
       if(developmentRework){
         if(e.kind==='develop')developmentRework.developerConsumed=true;
         if(e.kind==='review'&&e.id===developmentRework.reviewEffectId)developmentRework.reviewConsumed=true;
@@ -1591,7 +1596,7 @@ export function readRunnerHistory(raw,config,version=1) {
       need(r.kind==='result'&&pending===null&&developBudgetExhausted(state,developRecheckEffects,developmentRework,reviewContinuation)&&p.fromState===state.state
         &&p.fromCode===state.code&&p.countedCalls===used.calls&&p.countedEffects===used.effects,'runner_retry_limit');
       state.state='blocked';state.code='develop_retry_limit';
-      state.reason=developRetryLimitReason(p);lastReview=null;
+      state.reason=developRetryLimitReason(p,reviewContinuation);lastReview=null;
     } else if(version===3&&p.type==='develop-answer-retry') {
       // Written by advance for a current-session answer the host rejected as
       // invalid; replay re-derives the whole condition from the journal.
