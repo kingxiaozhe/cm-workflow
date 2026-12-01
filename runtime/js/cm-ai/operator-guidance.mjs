@@ -116,7 +116,8 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     +'原运行确无合法恢复出口时，用原配置只读 inspect-history 取得 supersedeTarget 并保存，向用户展示旧状态与重开原因；'
     +'用户批准后按 v2 create 重开流程以新 runId 重开同一任务（docs/cm-control-policy-v2.md「卡死任务重开」）。目标与旧运行不符返回 snapshot_changed 时停止，不自动刷新。'
     :'修好后按 reason 用 --supersede-reviewed-evidence 新建运行重做。';
-  const supersedePrerequisites=v2?['原运行记录与现有文件保留，不改写','重开须经用户批准且绑定已展示的 supersedeTarget','不改变原运行的协议、身份或恢复预算']
+  const supersedePrerequisites=v2?['原运行记录与现有文件保留，不改写','重开须经用户批准且绑定已展示的 supersedeTarget','不改变原运行的协议、身份或恢复预算',
+    SUPERSEDE_DRIFT_NOTE]
     :['原运行记录保留，不改写','本运行留在盘上的改动需还原，或加 --accept-superseded-code-drift'];
   if(result?.workflow!=='cm-ai'||!result.state||!result.identity)return null;
   const {state,code,pendingAction:action,outcome}=result;
@@ -318,6 +319,8 @@ const cardText=value=>{
   let text='';for(const char of flat){if(text.length>=CARD_TEXT){text+='…';break;}text+=char;}
   return text;
 };
+// dogfood 2026-12-01（问题 20）：旧运行写进代码根、与开工前基线不一致的文件会让重开报 supersede_code_drift。
+const SUPERSEDE_DRIFT_NOTE='旧运行留在代码根、与它开工前基线不一致的文件会让重开报 supersede_code_drift：重开前先还原或移出这些文件；确需保留时，经用户确认后按该报错 reason 的说明重建（保留的文件算作已有代码，不进新运行的审查改动）';
 const SPEC_CHANGE_EXIT='意见指向规格本身（要求做不到，或用户决定改要求）时：先用 cm-prd --change 改规格并重新批准，再 supersede 以新 runId 重开；审查只认已批准规格，对话里批准的例外不算';
 const HUMAN_CORRECTION_NA='人工补正（docs/human-correction.md）与兼容受控补正只适用于兼容任务门禁，不能完成 cm-ai 运行';
 export function reviewLimitCard(evidence,{continuation=null}={}){
@@ -342,7 +345,7 @@ export function reviewLimitCard(evidence,{continuation=null}={}){
     if(!file.present)missing.push(file.round===3?`第三次受控审查的${names[file.kind]??file.kind}文件`
       :`第 ${file.round} 轮${names[file.kind]??file.kind}文件`);
   const exits=[
-    Object.freeze({id:'supersede',available:true,description:'保留本运行全部记录，经用户批准后以新 runId 重开同一任务；新运行从第 1 轮开始，第 2 轮意见只作参考带入'}),
+    Object.freeze({id:'supersede',available:true,description:`保留本运行全部记录，经用户批准后以新 runId 重开同一任务；新运行从第 1 轮开始，第 2 轮意见只作参考带入；${SUPERSEDE_DRIFT_NOTE}`}),
     // dogfood 2026-12-01：意见指向规格本身时，续审仍按已批准规格判，对话里批准的例外不算；直接指向规格变更。
     Object.freeze({id:'spec_change',available:true,description:SPEC_CHANGE_EXIT}),
     Object.freeze({id:'review_continuation',available:continuation?.available===true,
