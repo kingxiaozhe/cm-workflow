@@ -36,7 +36,7 @@ async function client(t,dir,respond,{session,change=true,review=false}={}){
     '--project',dir,'--specs',dir,'--runtime','codex','--allow-log-write','--allow-spec-write',
     ...(change?['--change','1.guide']:[]),...(session?['--session',session]:[]),
     ...(review?['--allow-review-write','--allow-disposition-write','--host-context','synthetic-author']:[])],
-    {env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
+    {env:{...process.env,TZ:'America/Los_Angeles',CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null)child.kill();});let error='',sessionId,seq=0;
   child.stderr.on('data',bytes=>error+=bytes);const pending=new Map();let readyResolve,readyReject;
   const ready=new Promise((yes,no)=>{readyResolve=yes;readyReject=no;});
@@ -95,7 +95,8 @@ test('actual change CLI resumes unsaved phase across processes and stops at huma
   const progress=rows.filter(row=>row.event==='progress');assert.ok(progress.length>0);
   // dogfood 2026-12-01（问题 21）：awaiting_review 行用规格状态的发布时间，审批写入才能按同一秒找到它记下等待时长。
   const published=JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).at;
-  assert.equal(rows.findLast(row=>row.event==='spec_lifecycle'&&row.phase==='awaiting_review').at,`${published.slice(0,19)}+00:00`);
+  const publishedRows=rows.filter(row=>row.event==='spec_lifecycle'&&row.phase==='awaiting_review');
+  assert.equal(publishedRows.length,1);assert.equal(publishedRows[0].at,`${published.slice(0,19)}+00:00`);
   for(const row of progress.filter(row=>row.phase==='start'))assert.equal(progress.filter(other=>other.phase==='complete'
     &&other.operation_id===row.operation_id&&other.segment===row.segment).length,1);
   c=await client(t,dir,()=>assert.fail('completed recovery must not call host'),{session:runId});

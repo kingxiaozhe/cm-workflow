@@ -143,7 +143,7 @@ export function publishPrdAwaitingReview({specs,summary,writeEnabled,recover=fal
         &&summary.publicationInput.every(item=>item.path==='.cm-specs-status'||before.evidenceFiles.some(next=>next.path===item.path&&next.sha256===item.sha256))
         &&before.evidenceFiles.filter(item=>item.path!=='.cm-specs-status').length===summary.publicationInput.filter(item=>item.path!=='.cm-specs-status').length,
         'prd_summary_inputs_changed');
-      return json({status:'awaiting_review',path:path.join(specs,'.cm-specs-status'),features:value.features,
+      return json({status:'awaiting_review',path:path.join(specs,'.cm-specs-status'),features:value.features,at:value.at,
         completionAuthorized:false,next:'human_review_then_explicit_cm_ai'});
     }
   }
@@ -161,7 +161,7 @@ export function publishPrdAwaitingReview({specs,summary,writeEnabled,recover=fal
     }});
     need(readCmInitSource(specs,'.cm-specs-status')?.equals(bytes),'prd_summary_status_unknown');
     need(digest(buildManifest(specs))===digest(before.specFiles),'prd_summary_inputs_changed');
-    return json({status:'awaiting_review',path:target,features:status.features,completionAuthorized:false,
+    return json({status:'awaiting_review',path:target,features:status.features,at:status.at,completionAuthorized:false,
       next:'human_review_then_explicit_cm_ai'});
   }catch{return json({status:'awaiting_review_write_unknown',next:'inspect_status_and_specs_without_automatic_retry',completionAuthorized:false});}
 }

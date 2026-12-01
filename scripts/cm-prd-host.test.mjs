@@ -27,7 +27,7 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
     '--runtime',mode==='claude'?'claude':'codex','--allow-log-write',
     ...(mode==='cases'?['--cases',path.join(dir,'cases.md')]:[]),
     ...(mode==='self-check'?['--allow-review-write','--allow-disposition-write','--allow-spec-write','--host-context','author-context']:[])],
-  {env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
+  {env:{...process.env,TZ:'America/Los_Angeles',CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
   const closed=once(child,'close'),lines=createInterface({input:child.stdout});
   let sessionId,calls=0,status,stderr='',checks=0,reviewedDraft,summaries=0,firstSummary,currentSummary;child.stderr.on('data',chunk=>{stderr+=chunk;});
   const send=value=>child.stdin.write(JSON.stringify(value)+'\n');
@@ -195,9 +195,13 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
     if(mode==='codex'||mode==='claude')assert(timing.closedForInput>=1);
     assert.equal(events.filter(event=>event.event==='run_start').length,1);
     // dogfood 2026-12-01（问题 21）：发布行用规格状态的时间，审批写入按同一秒找到它。
-    const statusFile=path.join(dir,'.cm-specs-status'),published=fs.existsSync(statusFile)?JSON.parse(fs.readFileSync(statusFile)).at:null;
-    const publishedRow=events.findLast(event=>event.event==='spec_lifecycle'&&event.phase==='awaiting_review');
-    if(published&&publishedRow)assert.equal(publishedRow.at,`${published.slice(0,19)}+00:00`);
+    // The host runs under a non-UTC TZ (below), so a row without --at would carry a local offset.
+    const statusFile=path.join(dir,'.cm-specs-status');
+    if(fs.existsSync(statusFile)&&JSON.parse(fs.readFileSync(statusFile)).status==='awaiting_review'){
+      const publishedRows=events.filter(event=>event.event==='spec_lifecycle'&&event.phase==='awaiting_review');
+      assert.equal(publishedRows.length,1);
+      assert.equal(publishedRows[0].at,`${JSON.parse(fs.readFileSync(statusFile)).at.slice(0,19)}+00:00`);
+    }
     const done=events.filter(event=>event.event==='run_done');assert.equal(done.length,1);
     assert.equal(done[0].outcome,mode==='cancel'?'cancelled':'incomplete');
     assert.equal(events.filter(event=>event.event==='decision').length,calls+(mode==='draft'?1:mode==='self-check'?2:0));

@@ -242,10 +242,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
           taskGrammar:session.versions().taskGrammar});
         // Even an uncertain status write must not be silently retried.
         publishedSummary=true;
-        // dogfood 2026-12-01（问题 21）：与规格状态同一发布时间，审批写入才能按同一秒对上。
-        const publishedAt=(()=>{try{return JSON.parse(fs.readFileSync(path.join(admission.specs,'.cm-specs-status'),'utf8')).at??null;}catch{return null;}})();
+        // dogfood 2026-12-01（问题 21）：用本次发布（或恢复时已核验）的状态时间，审批写入才能按同一秒对上；不再重读状态文件（审查 r1）。
         if(result.status==='awaiting_review')for(const phase of ['generated','awaiting_review'])
-          record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks},at:publishedAt});
+          record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks},at:result.at??null});
         return result;
       }
       if(request.operation==='save_draft')return (analysis.checkpoint().selfCheckRevision?savePrdDraft:analysis.status().designPromotion?.saved===true?savePrdPromotedDraft:savePrdDraft)({specs:admission.specs,
