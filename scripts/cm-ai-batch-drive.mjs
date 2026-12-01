@@ -438,7 +438,8 @@ async function answerFor(row,answers,paths,control){
       let currentId=group.commands[0].id;
       const run=createHostCheck({cwd,commands:group.commands,reuseDeclared:loaded.executionPolicy!==null,
         timeoutMs:group.timeoutMs,onProgress:event=>{if(event.phase==='start')currentId=event.id;reportHostCheckProgress(event);},
-        onOutput:({stream,chunk})=>process.stderr.write(`[drive check ${key} ${currentId} ${stream}] ${chunk.toString('utf8')}`)});
+        // Returns nothing: host-check ignores sync return values but refuses a Promise.
+        onOutput:({stream,chunk})=>{process.stderr.write(`[drive check ${key} ${currentId} ${stream}] ${chunk.toString('utf8')}`);}});
       const rows=await run({identity},control);results.push(...rows);if(rows.some(row=>row.outcome!=='passed'))break;
     }
     return results;
