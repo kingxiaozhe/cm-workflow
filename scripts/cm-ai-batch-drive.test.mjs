@@ -134,6 +134,28 @@ test('real batch host advances with authored edit and actual check, then resumes
   const again=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'advance');
   assert.equal(again.status,0,again.stderr);
 });
+// Dogfood 2026-12-01: a check that prints (npm test always does) failed every batch
+// with output_capture_failed, because the driver's output callback returned a value.
+test('a batch check that prints output passes and its output reaches the driver stderr',t=>{
+  const f=fixture(t);prepared(f);
+  const loud=[process.execPath,'-e',"console.log('loud check stdout');console.error('loud check stderr')"];
+  const run=f.drive(f.plan({checks:{'1.work/T-001':[{id:'loud',command:loud}]}}),'advance');
+  assert.equal(run.status,0,run.stderr);
+  assert.doesNotMatch(run.stdout,/develop_checks_not_passed|output_capture_failed/,run.stdout);
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stdout\] loud check stdout/);
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stderr\] loud check stderr/);
+});
+// Guard for the same class: host-check refuses an onOutput callback that returns a
+// value, so every caller writes a braced body. Fix a hit by wrapping it in { …; }.
+test('every host-check onOutput callback has a braced body that returns nothing',()=>{
+  const root=fileURLToPath(new URL('..',import.meta.url)),hits=[];
+  for(const dir of ['scripts','runtime/js','runtime/js/cm-ai','runtime/js/cm-refactor'])
+    for(const name of fs.readdirSync(path.join(root,dir)))if(name.endsWith('.mjs')&&!name.endsWith('.test.mjs')){
+      const text=fs.readFileSync(path.join(root,dir,name),'utf8');
+      for(const match of text.matchAll(/onOutput:\s*\([^)]*\)\s*=>\s*(\S)/g))if(match[1]!=='{')hits.push(`${dir}/${name}`);
+    }
+  assert.deepEqual(hits,[],'onOutput must be ({stream,chunk})=>{ … } (host-check needs undefined)');
+});
 // Executor release (0.22.0): a batch's first row names the release that started it;
 // a batch started by a newer release is refused before anything is written.
 test('batch_start records the starting executor release and a newer one is refused on resume',t=>{
