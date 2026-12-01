@@ -194,6 +194,10 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
     if(mode==='draft'){assert(timing.combinedSegments>=3);assert(timing.stages.some(x=>x.stage==='design_generation'));}
     if(mode==='codex'||mode==='claude')assert(timing.closedForInput>=1);
     assert.equal(events.filter(event=>event.event==='run_start').length,1);
+    // dogfood 2026-12-01（问题 21）：发布行用规格状态的时间，审批写入按同一秒找到它。
+    const statusFile=path.join(dir,'.cm-specs-status'),published=fs.existsSync(statusFile)?JSON.parse(fs.readFileSync(statusFile)).at:null;
+    const publishedRow=events.findLast(event=>event.event==='spec_lifecycle'&&event.phase==='awaiting_review');
+    if(published&&publishedRow)assert.equal(publishedRow.at,`${published.slice(0,19)}+00:00`);
     const done=events.filter(event=>event.event==='run_done');assert.equal(done.length,1);
     assert.equal(done[0].outcome,mode==='cancel'?'cancelled':'incomplete');
     assert.equal(events.filter(event=>event.event==='decision').length,calls+(mode==='draft'?1:mode==='self-check'?2:0));

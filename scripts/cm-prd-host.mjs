@@ -197,7 +197,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       if(change!==null){
         if(request.operation==='decision')return change.confirm(request);
         if(request.operation==='save_draft'){
-          const result=change.save(specWriteEnabled);for(const phase of ['changed','awaiting_review'])record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length}});
+          const result=change.save(specWriteEnabled);
+          // dogfood 2026-12-01（问题 21）：用规格状态的发布时间写这两行，审批时才能按同一秒对上并记下等待时长。
+          for(const phase of ['changed','awaiting_review'])record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length},at:result.at??null});
           publishedSummary=true;return result;
         }
         need(['start','advance'].includes(request.operation)&&!publishedSummary,'prd_change_operation_invalid');
@@ -240,8 +242,10 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
           taskGrammar:session.versions().taskGrammar});
         // Even an uncertain status write must not be silently retried.
         publishedSummary=true;
+        // dogfood 2026-12-01（问题 21）：与规格状态同一发布时间，审批写入才能按同一秒对上。
+        const publishedAt=(()=>{try{return JSON.parse(fs.readFileSync(path.join(admission.specs,'.cm-specs-status'),'utf8')).at??null;}catch{return null;}})();
         if(result.status==='awaiting_review')for(const phase of ['generated','awaiting_review'])
-          record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks}});
+          record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks},at:publishedAt});
         return result;
       }
       if(request.operation==='save_draft')return (analysis.checkpoint().selfCheckRevision?savePrdDraft:analysis.status().designPromotion?.saved===true?savePrdPromotedDraft:savePrdDraft)({specs:admission.specs,
