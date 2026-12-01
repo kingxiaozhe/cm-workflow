@@ -204,6 +204,21 @@ test('round 2: the card text is the spec text, fences close like Markdown, no ex
     '## 技术决策\n\n- 文档结构：单页\n---\n- 其他','## 技术决策\n\n> 已核对\n\n- 文档结构：单页','## 技术决策\n\n```\nx\n```\n'+table])
     assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design(content),[csv]),JSON.stringify(content));
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(requirements('## 范围与覆盖核对\n\n> 来源已核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）'),[csv]));
+  // Strict review round 1 (2026-12-01): HTML and tabs poison the document, empty and
+  // indented "#" lines are boundaries, only "- " items and well-formed tables count.
+  for(const content of ['<!-- 上一版\n\n## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）\n\n-->',
+    '## 范围与覆盖核对\n\n##\n\n- PD-1 只导出 CSV（来源：R1-Q1）','- 归档示例\n  ## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）',
+    '\t## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）','## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）\n\n<pre>\n\nx\n</pre>',
+    '## 范围与覆盖核对\n\n| 编号 | 决定 | 来源 |\n| --- | --- | --- |\n| PD-1 | 只导出 CSV | R1-Q1 |'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(requirements(content),[csv]),code(/prd_ai_draft_decision_not_recorded/),JSON.stringify(content));
+  for(const content of ['## 技术决策\n\n```\n示例\n\t```\n- 采用 SQLite。理由：需求 §2。\n```','## 技术决策\n\n- - -',
+    '## 技术决策\n\n下面是示例编号。\n2. 采用 SQLite。理由：需求 §2。','## 技术决策\n\n-     采用 SQLite。理由：需求 §2。',
+    '## 技术决策\n\n| 决策 | 理由 |\n| --- |\n| SQLite | 需求 §2 |','## 技术决策\n\n| 决策 | 理由 |\n| --- | --- |\n|   |   |',
+    '## 技术决策\n\n决策 | 理由\n--- | ---\nSQLite | 需求 §2','## 技术决策\n\n| 决策 | 理由 |\n| -- | -- |\n| SQLite | 需求 §2 |'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  // Fenced examples may contain HTML and tabs; only lines outside fences poison the document.
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n```html\n<div>\n\tx\n</div>\n```\n\n- 采用 SQLite。理由：需求 §2。'),[csv]));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策 ##\n\n| 决策 | 理由 |\n| :--- | ---: |\n| SQLite | 需求 §2 |'),[csv]));
   // An empty first table does not hide a later complete one.
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 理由 |\n| --- | --- |\n\n'+table),[csv]));
   // A quoted round number in a host-written question is still shown, so it needs a label.
