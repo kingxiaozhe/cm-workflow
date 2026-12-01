@@ -272,4 +272,8 @@ test('an old change_design session with an accepted requirement lacking a versio
   f.plan.request={text:'Design'};f.write('generate.json',parts([{path:'requirements.md',content:requirement},
     {path:'design.md',content:`${docs['design.md']}\nChanged design\n${row}`}]));
   const designed=f.drive('advance');assert.equal(designed.status,0,designed.stderr);assert.equal(designed.json.result.stage,'change_tasks');
+  // 审查 r2：任务阶段补回的已接受需求稿也不重判；只交 tasks.md 即可进入自检。
+  f.plan.request={text:'Tasks'};f.write('generate.json',{status:'draft',summary:'Tasks',removed:[],features:[{directory:'1.guide',
+    testCasesReason:'no_observable_behavior',documents:[{path:'tasks.md',content:`${docs['tasks.md']}${row}`}]}]});
+  const tasked=f.drive('advance');assert.equal(tasked.status,0,tasked.stderr);assert.equal(tasked.json.result.stage,'change_check');
 });

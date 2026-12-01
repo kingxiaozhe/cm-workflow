@@ -424,4 +424,7 @@ test('version history ignores fenced example rows and duplicated old rows',async
   assert.throws(check(`${old}Changed\n| 2026-09-08 | v1 | original |\n`),/prd_change_version_history_missing/);
   assert.doesNotThrow(check(old.replace('| original |','| original |\n| 2026-12-01 | v2 | change |')+'Changed\n'));
   assert.doesNotThrow(check(old),'unchanged document needs no new row');
+  // 审查 r2：四反引号里的三反引号不提前结束围栏；三反引号里的 ~~~ 也不结束它。
+  assert.throws(check(`${old}Changed\n\`\`\`\`\n\`\`\`\n| 示例 | v2 | 非版本表 |\n\`\`\`\n\`\`\`\`\n`),/prd_change_version_history_missing/);
+  assert.doesNotThrow(check(`${old}Changed\n\`\`\`\n~~~\n\`\`\`\n| 2026-12-01 | v2 | change |\n`));
 });
