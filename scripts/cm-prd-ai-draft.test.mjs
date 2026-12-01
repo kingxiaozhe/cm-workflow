@@ -182,6 +182,58 @@ test('round 2: the card text is the spec text, fences close like Markdown, no ex
   // Round 4: a sibling「技术决策」heading does not join two sections into one table.
   assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 选项 | 理由 |\n## 第二组技术决策\n| --- | --- | --- |\n| a | b | c |'),[csv]),
     code(/prd_ai_draft_design_basis_missing/));
+  // Strict, fail-closed format (user decision 2026-12-01, after three review rounds
+  // kept finding Markdown corners): only "#" headings, column-0 list items and
+  // column-0 tables count; anything the subset cannot place for certain is missing.
+  const requirements=content=>[{directory:'1.guide',documents:[{path:'requirements.md',content},
+    {path:'design.md',content:'## 技术决策\n\n- 文档结构：单页'}]}];
+  for(const content of ['## 技术决策\n\n    - 文档结构：单页（需求第 2 节）','## 技术决策\n\n    '+table.replaceAll('\n','\n    '),
+    '## 技术决策\n\t- 文档结构：单页','## 技术决策\n说明\n    - 文档结构：单页','## 技术决策\n\n-\n      - 采用 SQLite。理由：需求 §2。',
+    '## 技术决策\n\n-\n      '+table.replaceAll('\n','\n      '),'## 技术决策\n\n<details>\n- 采用 SQLite\n</details>',
+    '## 技术决策\n\n> - 采用 SQLite','## 技术决策\n\n说明\n'+table,
+    '## 技术决策\n\n    | 决策 | 选项 |\n| --- | --- |\n    | a | b |',
+    // setext headings are outside the subset: they never open a section and end the current one
+    '技术决策\n========\n\n- 文档结构：单页','技术决策\n与依据\n--------\n- 采用 SQLite。理由：需求 §2。',
+    '## 技术决策\n\n其他说明\n--------\n- 文档结构：单页','# 设计\n\n    示例\n    技术决策\n---\n- 配置示例'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  for(const content of ['## 范围与覆盖核对\n\n- 说明\n***\n其他说明\n---\n- PD-1 只导出 CSV（来源：R1-Q1）',
+    '> # 范围与覆盖核对\n其他说明\n---\n- PD-1 只导出 CSV（来源：R1-Q1）','# 需求\n\n    示例\n    范围与覆盖核对\n---\n- PD-1 只导出 CSV（来源：R1-Q1）',
+    '## 范围与覆盖核对\n\n- 说明\n  仅供参考\n  ---\n- PD-1 只导出 CSV（来源：R1-Q1）'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(requirements(content),[csv]),code(/prd_ai_draft_decision_not_recorded/),JSON.stringify(content));
+  for(const content of ['## 技术决策\n\n- 文档结构：单页\n\n    理由：需求第 2 节','# 设计\n\n## 技术决策\n\n'+table,
+    '## 技术决策\n\n- 文档结构：单页\n---\n- 其他','## 技术决策\n\n> 已核对\n\n- 文档结构：单页','## 技术决策\n\n```\nx\n```\n'+table])
+    assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design(content),[csv]),JSON.stringify(content));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(requirements('## 范围与覆盖核对\n\n> 来源已核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）'),[csv]));
+  // Strict review round 1 (2026-12-01): HTML and tabs poison the document, empty and
+  // indented "#" lines are boundaries, only "- " items and well-formed tables count.
+  for(const content of ['<!-- 上一版\n\n## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）\n\n-->',
+    '## 范围与覆盖核对\n\n##\n\n- PD-1 只导出 CSV（来源：R1-Q1）','- 归档示例\n  ## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）',
+    '\t## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）','## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）\n\n<pre>\n\nx\n</pre>',
+    '## 范围与覆盖核对\n\n| 编号 | 决定 | 来源 |\n| --- | --- | --- |\n| PD-1 | 只导出 CSV | R1-Q1 |'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(requirements(content),[csv]),code(/prd_ai_draft_decision_not_recorded/),JSON.stringify(content));
+  for(const content of ['## 技术决策\n\n```\n示例\n\t```\n- 采用 SQLite。理由：需求 §2。\n```','## 技术决策\n\n- - -',
+    '## 技术决策\n\n下面是示例编号。\n2. 采用 SQLite。理由：需求 §2。','## 技术决策\n\n-     采用 SQLite。理由：需求 §2。',
+    '## 技术决策\n\n| 决策 | 理由 |\n| --- |\n| SQLite | 需求 §2 |','## 技术决策\n\n| 决策 | 理由 |\n| --- | --- |\n|   |   |',
+    '## 技术决策\n\n决策 | 理由\n--- | ---\nSQLite | 需求 §2','## 技术决策\n\n| 决策 | 理由 |\n| -- | -- |\n| SQLite | 需求 §2 |'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  // Strict review round 2: a BOM or CRLF line ends do not change what is counted, and
+  // a setext underline may end with a tab.
+  assert.throws(()=>inspectPrdAiDraftSpecs(requirements('\uFEFF<!-- 上一版\n\n## 范围与覆盖核对\n\n- PD-1 只导出 CSV（来源：R1-Q1）\n\n-->'),[csv]),
+    code(/prd_ai_draft_decision_not_recorded/));
+  assert.throws(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n旧版示例\n---\t\n\n- 采用 SQLite。理由：需求 §2。'),[csv]),code(/prd_ai_draft_design_basis_missing/));
+  for(const content of ['## 技术决策\r\n\r\n- 采用 SQLite。理由：需求 §2。\r\n','## 技术决策\r\n\r\n| 决策 | 选项 | 理由 |\r\n| --- | --- | --- |\r\n| 存储 | SQLite | 需求 §2 |\r\n'])
+    assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design(content),[csv]),JSON.stringify(content));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(requirements('\uFEFF## 范围与覆盖核对\r\n\r\n- PD-1 只导出 CSV（来源：R1-Q1）\r\n'),[csv]));
+  // Only space and tab are Markdown whitespace; a fence inside a list item is code;
+  // a comment-only cell shows nothing.
+  for(const content of ['## 技术决策\n\n```\n示例\n```\u00A0\n- 采用 SQLite。理由：需求 §2。\n```','## 技术决策\n\n- -\t-',
+    '## 技术决策\n\n- ```\n  采用 SQLite。理由：需求 §2。\n  ```','## 技术决策\n\n| 决策 | 理由 |\n|\u00A0--- | --- |\n| SQLite | 需求 §2 |',
+    '## 技术决策\n\n| 决策 |\n| --- |\n| <!-- SQLite --> |'])
+    assert.throws(()=>inspectPrdAiDraftSpecs(design(content),[csv]),code(/prd_ai_draft_design_basis_missing/),JSON.stringify(content));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n* 采用 SQLite。理由：需求 §2。'),[csv]));
+  // Fenced examples may contain HTML and tabs; only lines outside fences poison the document.
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n\n```html\n<div>\n\tx\n</div>\n```\n\n- 采用 SQLite。理由：需求 §2。'),[csv]));
+  assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策 ##\n\n| 决策 | 理由 |\n| :--- | ---: |\n| SQLite | 需求 §2 |'),[csv]));
   // An empty first table does not hide a later complete one.
   assert.doesNotThrow(()=>inspectPrdAiDraftSpecs(design('## 技术决策\n| 决策 | 理由 |\n| --- | --- |\n\n'+table),[csv]));
   // A quoted round number in a host-written question is still shown, so it needs a label.
