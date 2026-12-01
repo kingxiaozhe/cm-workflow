@@ -291,3 +291,77 @@ test('batch host: a legacy ungranted parallel member keeps its review loopback o
   assert.equal(byTask['T-002'][3].preflight.provider,'claude','the ungranted member keeps the host runtime reviewer');
   assert.deepEqual(capture.preflights,['codex','claude']);
 });
+
+// 2026-12-01 probe: a Claude session could not hand a conversation batch's review to Codex,
+// because the batch entry had no --review-runtime. Same option as the single-task host.
+test('batch host: --review-runtime gives every session-developed member the declared reviewer; without it nothing changes',async t=>{
+  const text=['- [ ] T-001: t1'+scope('t1.js'),'- [ ] T-002: t2'+scope('t2.js'),'- [ ] T-003: t3'+scope('t3.js'),'',
+    '## 依赖关系','','- T-003 依赖 T-001, T-002',''].join('\n');
+  const f=specs(t,text),{batch,workflows}=f.plan().config;
+  assert.deepEqual(batch.parallel,[['1.work/T-001','1.work/T-002']]);
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),claudeCodesRoles);
+  const write=(name,value)=>{const file=path.join(f.root,name);fs.writeFileSync(file,JSON.stringify(value));return file;};
+  const files={bundle:write('batch.json',{batch,workflows}),codex:write('codex.json',syntheticReviewConfig(f.codeProject,'codex')),
+    claude:write('claude.json',syntheticReviewConfig(f.codeProject,'claude')),control:write('control.json',{...providerPolicy,development:'conversation'}),
+    protected:write('protected.json',{model:'fixture-coder',checkCommands:[],timeoutMs:1000})};
+  const {main,capture}=await stubbedHost(f.root,{parallel:true});
+  let stderr='';const io={input:{},output:{write(){}},error:{write(value){stderr+=value;}}};
+  const launch=async(review,extra,control=false)=>{
+    capture.calls.length=0;capture.preflights.length=0;stderr='';
+    return main(['serve','--config',files.bundle,'--host-context','review-runtime-host',...(control?['--control-config',files.control]:['--allow-development']),
+      '--review-config',review,'--runtime','claude',...extra],io);
+  };
+  for(const control of [false,true]){
+    assert.equal(await launch(files.codex,['--review-runtime','codex'],control),0,stderr);
+    assert.equal(capture.calls.length,3);
+    for(const [,,,review,,,,runtime,options] of capture.calls){
+      assert.equal(runtime,'claude');assert.equal(options.reviewRuntime,'codex');assert.equal(review.preflight.provider,'codex');
+      assert.equal(Object.hasOwn(options,'providerDevelopment'),false);
+    }
+    // The second launch reuses the loopback the first one cached for the same reviewer.
+    assert.deepEqual(capture.preflights,control?[]:['codex','codex'],'parallel members preflight on the chosen reviewer');
+    assert.equal(capture.scheduler.configuration.reviewRuntime,'codex');
+  }
+  // Without the option an old or new batch is built exactly as before: the host reviews.
+  assert.equal(await launch(files.claude,[]),0,stderr);
+  assert.ok(capture.calls.every(call=>!Object.hasOwn(call[8],'reviewRuntime')&&call[3].preflight.provider==='claude'));
+  assert.equal(Object.hasOwn(capture.scheduler.configuration,'reviewRuntime'),false);
+  assert.deepEqual(capture.preflights,['claude','claude']);
+  // Refused before any member: an undeclared pair (with the fix in the reason), a bad value,
+  // and the routes that pick their reviewer from roles.
+  assert.equal(await launch(files.claude,['--review-runtime','claude']),1);
+  const refused=JSON.parse(stderr).error;assert.equal(refused.code,'runtime_selection_mismatch');assert.match(refused.reason,/审查方 codex/);
+  assert.equal(await launch(files.codex,['--review-runtime','other']),1);assert.equal(JSON.parse(stderr).error.code,'invalid_runtime');
+  assert.equal(await launch(files.codex,['--review-runtime','codex','--review-runtime','codex']),1);assert.equal(JSON.parse(stderr).error.code,'invalid_runtime');
+  assert.equal(await launch(files.codex,['--review-runtime','codex','--protected-config',files.protected,'--allow-provider-development','1.work/T-001:1']),1);
+  assert.equal(JSON.parse(stderr).error.code,'invalid_arguments');
+  assert.equal(await launch(files.codex,['--review-runtime','codex','--external-models']),1);
+  assert.equal(JSON.parse(stderr).error.code,'invalid_arguments');
+  assert.equal(capture.calls.length,0);
+});
+
+test('the batch owner binds reviewRuntime into the plan digest only when it is chosen',async t=>{
+  const f=specs(t,tasks()),{batch}=f.plan().config,chosen={...batch,reviewRuntime:'codex'};
+  assert.throws(()=>create(f,{...batch,reviewRuntime:'other'}),{code:'invalid_runtime'});
+  const start=configuration=>fs.writeFileSync(path.join(f.specsDir,'运行日志.jsonl'),JSON.stringify({workflow:'cm-ai',event:'decision',
+    phase:'batch_start',run_id:batch.batchId,schema_version:1,repository_id:'r',plan_digest:digest(configuration),from_key:'1.work/T-001'})+'\n');
+  const status=async configuration=>{
+    try{return await create(f,configuration).handle({operation:'status',requestId:'status'});}catch(error){return {code:error.code};}
+  };
+  start(batch);
+  assert.notEqual((await status(batch)).code,'batch_plan_mismatch');
+  assert.equal((await status(chosen)).code,'batch_plan_mismatch');
+  start(chosen);
+  assert.notEqual((await status(chosen)).code,'batch_plan_mismatch');
+  assert.equal((await status(batch)).code,'batch_plan_mismatch');
+});
+
+// The frozen execution policy binds the bundle's batch, which never carries the host-added reviewRuntime.
+test('an execution-policy batch with reviewRuntime still matches its frozen policy',async t=>{
+  const {freezeBatchExecutionPolicy,EXECUTION_POLICY_V1}=await import('../runtime/js/cm-ai/execution-policy.mjs');
+  const f=specs(t,tasks(0)),{batch}=f.plan().config;
+  await freezeBatchExecutionPolicy(batch,EXECUTION_POLICY_V1);
+  const result=await create(f,{...batch,reviewRuntime:'codex',executionPolicy:EXECUTION_POLICY_V1}).handle({operation:'status',requestId:'status'})
+    .catch(error=>({code:error.code}));
+  assert.notEqual(result.code,'execution_policy_batch_binding');
+});
