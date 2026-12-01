@@ -142,19 +142,30 @@ test('a batch check that prints output passes and its output reaches the driver 
   const run=f.drive(f.plan({checks:{'1.work/T-001':[{id:'loud',command:loud}]}}),'advance');
   assert.equal(run.status,0,run.stderr);
   assert.doesNotMatch(run.stdout,/develop_checks_not_passed|output_capture_failed/,run.stdout);
+  assert.notEqual(JSON.parse(run.stdout).result.state,'blocked',run.stdout);
+  assert.match(run.stderr,/\[check\] 检查结束 loud: passed \(exit 0\)/,'the loud check itself passed');
   assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stdout\] loud check stdout/);
   assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stderr\] loud check stderr/);
 });
 // Guard for the same class: host-check refuses an onOutput callback that returns a
-// value, so every caller writes a braced body. Fix a hit by wrapping it in { …; }.
-test('every host-check onOutput callback has a braced body that returns nothing',()=>{
+// value. Every onOutput property under scripts/ and runtime/ (recursively, tests
+// excluded) must be an inline ({…})=>{…} whose braced body has no `return value`.
+// Fix a hit by writing the callback as ({stream,chunk})=>{ …; }.
+test('every host-check onOutput callback is an inline braced body that returns nothing',()=>{
   const root=fileURLToPath(new URL('..',import.meta.url)),hits=[];
-  for(const dir of ['scripts','runtime/js','runtime/js/cm-ai','runtime/js/cm-refactor'])
-    for(const name of fs.readdirSync(path.join(root,dir)))if(name.endsWith('.mjs')&&!name.endsWith('.test.mjs')){
-      const text=fs.readFileSync(path.join(root,dir,name),'utf8');
-      for(const match of text.matchAll(/onOutput:\s*\([^)]*\)\s*=>\s*(\S)/g))if(match[1]!=='{')hits.push(`${dir}/${name}`);
+  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(dir,entry.name))
+    :entry.name.endsWith('.mjs')&&!entry.name.endsWith('.test.mjs')?[path.join(dir,entry.name)]:[]);
+  for(const file of [...walk(path.join(root,'scripts')),...walk(path.join(root,'runtime'))]){
+    const text=fs.readFileSync(file,'utf8'),name=path.relative(root,file);
+    for(const match of text.matchAll(/onOutput\s*:/g)){
+      const rest=text.slice(match.index+match[0].length),head=rest.match(/^\s*(?:async\s*)?\(\s*\{[^)]*\}\s*\)\s*=>\s*\{/);
+      if(!head){hits.push(`${name}: not an inline ({…})=>{…}`);continue;}
+      let depth=0,at=head[0].length-1,body='';
+      for(;at<rest.length;at++){const char=rest[at];if(char==='{')depth++;else if(char==='}'&&--depth===0)break;body+=char;}
+      if(/\breturn\b\s*[^\s;}]/.test(body))hits.push(`${name}: returns a value`);
     }
-  assert.deepEqual(hits,[],'onOutput must be ({stream,chunk})=>{ … } (host-check needs undefined)');
+  }
+  assert.deepEqual(hits,[],'onOutput must be ({stream,chunk})=>{ … } and return nothing (host-check needs undefined)');
 });
 // Executor release (0.22.0): a batch's first row names the release that started it;
 // a batch started by a newer release is refused before anything is written.
