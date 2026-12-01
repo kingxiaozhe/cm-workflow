@@ -27,26 +27,34 @@ function parse(argv){
   }
   return ['specsDir','codeProject','repositoryId','batchId'].every(key=>typeof input[key]==='string')?input:null;
 }
-// A config error says what is wrong instead of a bare code (2026-12-01 probe). Parser
-// messages that quote the file's own text keep only their fixed prefix, so a value written
-// in .cm-workflow.yml is never echoed; field paths, line numbers and key names stay.
-const QUOTING_PREFIXES=['invalid inline mapping item','invalid quoted scalar','invalid JSON','unsupported YAML feature'];
+// A config error says what is wrong instead of a bare code (2026-12-01 probe). Parser messages
+// interpolate key names, field paths, file paths and file text, so the message is let through
+// by allow-list (Codex rounds 1-4): line/file prefixes, known schema field names, fixed tails;
+// the text after the first ": " is dropped unless it is a known-safe tail.
+const CONTROL=/[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g;
+const SCHEMA_FIELDS=new Set(['version','roles','coder','reviewer','browser_qa','external_expert','adapter','source','enabled',
+  'policies','tests','generate_cases','parallel','worktree_all','max','runtimes','available','preset']);
+const SAFE_TAILS=new Set(['credential fields are forbidden','secret-like values are forbidden',"value'"]);
+export function redactConfigMessage(raw){
+  let message=String(raw).replace(CONTROL,' ').trim(),head='';
+  for(let prefix;(prefix=/^(?:runtimes\.yml|user\.runtimes|line \d+): /.exec(message));){head+=prefix[0];message=message.slice(prefix[0].length);}
+  const at=message.indexOf(': ');
+  if(at!==-1){
+    const tail=message.slice(at+2);
+    if(!SAFE_TAILS.has(tail)&&!(/ must be one of$/.test(message.slice(0,at))&&/^[a-z0-9_-]+(?:, [a-z0-9_-]+)*$/.test(tail)))
+      message=`${message.slice(0,at)}（原文不回显）`;
+  }
+  message=message.replace(/"(?:[^"\\]|\\.)*"/g,'"…"')
+    .replace(/(^|\s)(?:[/~]|[A-Za-z]:\\)\S*?(?=（|$|\s)/g,'$1{路径}')
+    .replace(/\b(config|user|roles|policies|parallel)((?:\.[^\s.[（:]+|\[\d+\])+)/g,
+      (all,root,rest)=>root+rest.replace(/\.([^\s.[（:]+)/g,(segment,name)=>SCHEMA_FIELDS.has(name)?segment:'.…'));
+  return (head+message).slice(0,500);
+}
 function planFailureReason(error){
   if(typeof error?.reason==='string')return {reason:error.reason};
   if(error instanceof SyntaxError)return {reason:'--workflow-config 文件不是合法 JSON；改正后重新运行 cm-ai-batch-plan'};
   if(error?.name!=='ConfigError'||typeof error.message!=='string')return {};
-  // Control and bidi characters never reach the terminal; a quoting prefix anywhere in the
-  // message (a runtimes.yml error arrives as "runtimes.yml: invalid inline mapping item: …")
-  // cuts everything after it.
-  let message=error.message.replace(/[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g,' ').trim();
-  // The earliest prefix decides; only a message that ends in exactly "invalid JSON near byte N"
-  // there keeps its byte position (Codex round 3: that text written inside a value skipped the cut).
-  const at=Math.min(...QUOTING_PREFIXES.map(prefix=>message.indexOf(prefix)).filter(index=>index!==-1));
-  if(Number.isFinite(at)&&!/^invalid JSON near byte \d+$/.test(message.slice(at))){
-    const prefix=QUOTING_PREFIXES.find(prefix=>message.startsWith(prefix,at));
-    message=`${message.slice(0,at+prefix.length)}（原文不回显）`;
-  }
-  return {reason:`项目工作流配置无效：${message.slice(0,500)}。检查代码根的 .cm-workflow.yml（或 .yaml/.json）与用户级 ~/.cm-workflow/runtimes.yml，改正后重新运行 cm-ai-batch-plan`};
+  return {reason:`项目工作流配置无效：${redactConfigMessage(error.message)}。检查代码根的 .cm-workflow.yml（或 .yaml/.json）与用户级 ~/.cm-workflow/runtimes.yml，改正后重新运行 cm-ai-batch-plan`};
 }
 export function main(argv=process.argv.slice(2)){
   if(argv.length===1&&['--help','-h'].includes(argv[0])){process.stdout.write(usage+'\n');return 0;}

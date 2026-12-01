@@ -6,7 +6,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {createCmAiBatch,batchTaskRunId} from './cm-ai-batch-run.mjs';
-import {main} from './cm-ai-batch-plan.mjs';
+import {main,redactConfigMessage} from './cm-ai-batch-plan.mjs';
 import {planCmAiBatch,parallelSettings} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {createdByRecord} from '../runtime/js/executor-version.mjs';
@@ -512,4 +512,31 @@ test('a project config error keeps its message as the reason',t=>{
   try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
   finally{process.stderr.write=original;}
   assert.equal(code,1);assert.match(JSON.parse(writes.join('')).error.reason,/invalid JSON near byte \d+。/);
+  // Codex 第四轮：键名、字段路径和文件路径也会被拼进报错；只放行已知字段名与固定文案。
+  for(const [text,shown] of [
+    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":true}',/config has unknown field\(s\)（原文不回显）/],
+    ['{"version":1,"g\\u0068p_FIXTUREONLY123456":1,"g\\u0068p_FIXTUREONLY123456":2}',/duplicate JSON object key "…"/],
+    ['{"version":1,"roles":{"g\\u0068p_FIXTUREONLY123456":{"password":"x"}}}',/config\.roles\.…\.…: credential fields are forbidden/],
+  ]){
+    fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.json'),text);
+    writes.length=0;process.stderr.write=chunk=>{writes.push(String(chunk));return true;};
+    try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
+    finally{process.stderr.write=original;}
+    assert.equal(code,1);const {reason}=JSON.parse(writes.join('')).error;
+    assert.match(reason,shown,reason);assert.doesNotMatch(reason,/FIXTUREONLY|password/,reason);
+  }
+});
+
+test('a config error message keeps only known field names, fixed wording and line numbers',()=>{
+  for(const [message,expected] of [
+    ['config.version must equal integer 1','config.version must equal integer 1'],
+    ['runtimes.yml: user.preset must be one of: claude-only, codex-only','runtimes.yml: user.preset must be one of: claude-only, codex-only'],
+    ["line 3: expected 'key: value'","line 3: expected 'key: value'"],
+    ['config.policies.tests must be a non-empty list of logic/commands/browser','config.policies.tests must be a non-empty list of logic/commands/browser'],
+    ['/tmp/fixture-proj/.cm-workflow.yml: EACCES: permission denied','{路径}（原文不回显）'],
+    ['cannot read configuration /tmp/fixture/x.yml: boom','cannot read configuration {路径}（原文不回显）'],
+    ['line 4: duplicate key "ghp_x"','line 4: duplicate key "…"'],
+    ['config.ghp_FIXTURE.inner: secret-like values are forbidden','config.….…: secret-like values are forbidden'],
+    ['unknown workflow role: ghp_FIXTURE','unknown workflow role（原文不回显）'],
+  ])assert.equal(redactConfigMessage(message),expected,message);
 });

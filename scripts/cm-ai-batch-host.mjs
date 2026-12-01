@@ -34,6 +34,18 @@ const UNSUPPORTED={'--revise-qa-config':'batch_qa_revision_unavailable','--qa-co
 const UNSUPPORTED_REASON={batch_qa_revision_unavailable:'批次不能修订单个成员的 QA 配置：每个成员的运行指纹绑定整批 workflows，改一个成员会让其他成员都无法恢复，单任务宿主也打不开批次成员运行。出口：QA 环境问题用 --rerun-blocked-qa（必要时加 --qa-environment-failure 原因）；确需改 QA 命令，取消本批次后用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务',
   batch_spec_rebind_unavailable:'批次成员不能换绑规格。出口：还原这些规格改动并重新批准后继续本批次；或取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务'};
 
+// Which launch input picked a batch member's reviewer, for a tool_preflight_missing reason.
+// --review-runtime (#302) is refused with --protected-config and --external-models, so those
+// batches are never told to add it (Codex round 4).
+export function batchReviewerNote({runtime,reviewRuntime,protectedBatch,externalModels}){
+  const host=runtime??'codex，未传时的缺省值';
+  if(protectedBatch)return '。本批次带 --protected-config：provider 开发的成员与 v2 provider 批次里由会话开发的成员，审查端是项目 roles 声明的审查方'
+    +'（上面已写明本成员实际是哪一端），不能用 --review-runtime 改；要换审查端先用 cm-runtime 改声明，再规划新批次';
+  if(externalModels)return `。本批次带 --external-models：审查端是宿主 --runtime（本次 ${host}），--external-models 不能与 --review-runtime 同用`;
+  if(reviewRuntime!==null)return `。本批次用 --review-runtime ${reviewRuntime} 选审查端：当前会话开发的成员由 ${reviewRuntime} 审查`;
+  return `。本批次没传 --review-runtime：当前会话开发的成员，审查端就是宿主 --runtime（本次 ${host}）；`
+    +'要由另一端审查，只能在新批次启动时加 --review-runtime（须与项目 roles 一致，不能与 --protected-config、--external-models 同用，开跑后不能补加或改值）';
+}
 export async function serveHostTransport(options,rawInputLimit,serve=serveCmAiHost){
   return serve({...options,inputLimit:parseHostInputLimit(rawInputLimit)});
 }
@@ -384,14 +396,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         return result;
       }
       catch(cause){
-        // Say which launch input picked the reviewer (--review-runtime since #302, else --runtime).
         // Appended before the bound check, so the whole reason stays one line within 8192 bytes.
-        const picked=reviewRuntime!==null
-          ?`。本批次用 --review-runtime ${reviewRuntime} 选审查端：当前会话开发的成员由 ${reviewRuntime} 审查`
-          :`。本批次没传 --review-runtime：当前会话开发的成员，审查端就是宿主 --runtime（本次 ${runtime??'codex，未传时的缺省值'}）；`
-            +'要由另一端审查，只能在新批次启动时加 --review-runtime（须与项目 roles 一致，开跑后不能补加或改值）';
         const note=cause?.code==='tool_preflight_missing'&&typeof cause.reason==='string'
-          ?picked+'；带 --protected-config 时，provider 开发的成员与 v2 provider 批次里由会话开发的成员，审查端是项目 roles 声明的审查方（上面已写明本成员实际是哪一端）':'';
+          ?batchReviewerNote({runtime,reviewRuntime,protectedBatch:Boolean(providerConfig),externalModels:Boolean(externalModels)}):'';
         const reason=boundedReason(note?{code:cause.code,reason:cause.reason+note}:cause);
         return {outcome:'blocked',code:safeCode(cause),...(reason?{reason}:{})};
       }
