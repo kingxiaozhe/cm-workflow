@@ -34,7 +34,7 @@ import {inspectCmPrdAdmission,inspectCmPrdSources} from './cm-prd-entry.mjs';
 import {loadConfig} from './cm-workflow-config.mjs';
 import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatureInventory} from '../runtime/js/cm-prd/draft.mjs';
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
-import {inspectPrdChangeSnapshot,inspectPrdChangeProposal} from '../runtime/js/cm-prd/change.mjs';
+import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,inspectPrdChangeVersionHistory} from '../runtime/js/cm-prd/change.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
 import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES,executorRelease} from '../runtime/js/executor-version.mjs';
@@ -281,6 +281,9 @@ function validate(kind,value,ctx){
         const selected=ctx.state.checkpoint.change.selected;
         for(const f of value.features){check(selected.includes(f.directory)||!fs.existsSync(path.join(ctx.specs,f.directory)),'generate.json 越过 scope');
           check(Array.isArray(f.documents)&&f.documents.every(d=>['requirements.md','design.md'].includes(d.path)&&nonempty(d.content)),'generate.json.documents');}
+        // 与宿主同一检查：改过的已有需求/设计文档须追加版本表行，发送前就拦下（dogfood 2026-12-01）。
+        try{inspectPrdChangeVersionHistory(inspectPrdChangeSnapshot(ctx.specs),value.features);}
+        catch(e){fail('generate.json 改过的文档缺少新版本行（保留原 `| … v1 … |` 行并追加一行 v{n}）',e.code??e.message);}
       }
     }else{
       exact(value,['status','summary','features','selfCheckRevisionReason'],'generate.json');

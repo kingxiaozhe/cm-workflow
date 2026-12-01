@@ -237,3 +237,20 @@ for(const recorded of [null,2])test(`change_tasks re-answer preflight follows th
   else{assert.equal(run.status,2,run.stderr);assert.match(run.stderr,/不符合变更草稿.*prd_change_mechanics_failed/s);
     assert.deepEqual(fs.readFileSync(store),before);}
 });
+// dogfood 2026-12-01：改过的需求文档漏写版本行，驾驶员发送前就拦下，会话状态不变，可直接改答案重发。
+test('change requirements answer without a new version row is refused before launch',t=>{
+  const f=fixture(t);fs.mkdirSync(path.join(f.project,'1.guide'));
+  const docs=Object.fromEntries(draft.features[0].documents.map(doc=>[doc.path,doc.content]));
+  for(const [name,content] of Object.entries(docs))fs.writeFileSync(path.join(f.project,'1.guide',name),content);
+  f.plan.change='1.guide';f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
+  assert.equal(f.drive('start').status,0);
+  f.plan.session=fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'))[0];f.plan.request={text:'Requirements'};
+  const changed=content=>({status:'documents',summary:'Changed requirement',removed:[],
+    features:[{directory:'1.guide',documents:[{path:'requirements.md',content}]}]});
+  f.write('generate.json',changed(`${docs['requirements.md']}\nChanged line\n`));
+  const before=fs.readFileSync(f.store(f.plan.session)).toString();const refused=f.drive('advance');
+  assert.equal(refused.status,2);assert.match(refused.stderr,/缺少新版本行.*prd_change_version_history_missing/s);
+  assert.equal(fs.readFileSync(f.store(f.plan.session)).toString(),before);
+  f.write('generate.json',changed(`${docs['requirements.md']}\nChanged line\n\n| 2026-12-01 | v2 | Changed |\n`));
+  const accepted=f.drive('advance');assert.equal(accepted.status,0,accepted.stderr);assert.equal(accepted.json.result.stage,'change_design');
+});

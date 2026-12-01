@@ -96,6 +96,18 @@ function userCases(files){return Object.entries(files).filter(([file])=>file.end
 // 连只改用例格式的变更都提交不进来（wue 8.todo-inbox 约 94 KB，2026-11-14）。省略过去本就是无效回包
 // （prd_draft_triad_missing / prd_draft_cases_reason_missing），所以这层含义不改变任何原本合法的回包；
 // 要删除用例合同仍须写非 null 的 testCasesReason，不会被补回。新 feature 不补，照旧要求完整。
+// C5–C7：改动过的已有文档必须保留旧版本行并追加新版本行。需求、设计、任务三个阶段都在收稿时检查，
+// 不留到任务阶段（dogfood 2026-12-01：漏写版本行到任务阶段才报错，前两阶段已无法回退）。
+const versionRows=content=>content.split(/\r?\n/).filter(line=>/^\|.*\bv\d+\b/.test(line));
+export function inspectPrdChangeVersionHistory(before,features){
+  for(const feature of features)for(const doc of feature.documents){
+    const old=before.files[`${feature.directory}/${doc.path}`];
+    if(typeof old!=='string'||old===doc.content)continue;
+    const oldRows=versionRows(old),rows=versionRows(doc.content??'');
+    need(oldRows.every(row=>rows.includes(row))&&rows.length>oldRows.length,'prd_change_version_history_missing');
+  }
+}
+
 export function withUnchangedPrdChangeDocuments(raw,before,parts=null){
   if(raw?.status!=='draft'||!Array.isArray(raw.features))return {reply:raw,limit:PRD_DRAFT_LIMIT};
   let restored=0;
@@ -157,14 +169,8 @@ export function inspectPrdChangeProposal(before,sent,selected,config,{rules=PRD_
     for(const [id,line] of prior)need(next.has(id)&&(next.get(id)===line||/\[(?:CHANGED|DROPPED)\b/.test(next.get(id))),
       'prd_change_task_history_missing');
     for(const [id,line] of next)if(!prior.has(id))need(/\[NEW\b/.test(line)&&!/\[[xX]\]/.test(line),'prd_change_new_task_invalid');
-    for(const file of ['requirements.md','design.md','tasks.md']){
-      const old=before.files[`${directory}/${file}`],value=files[`${directory}/${file}`];
-      if(old!==value){
-        const oldRows=old.split(/\r?\n/).filter(line=>/^\|.*\bv\d+\b/.test(line));
-        const rows=value.split(/\r?\n/).filter(line=>/^\|.*\bv\d+\b/.test(line));
-        need(oldRows.every(row=>rows.includes(row))&&rows.length>oldRows.length,'prd_change_version_history_missing');
-      }
-    }
+    inspectPrdChangeVersionHistory(before,[{directory,documents:['requirements.md','design.md','tasks.md']
+      .map(file=>({path:file,content:files[`${directory}/${file}`]}))}]);
   }
   // New files/features cannot smuggle completed task declarations either.
   for(const directory of seen)if(!before.directories.includes(directory))
@@ -256,6 +262,7 @@ export function createPrdChange({admission,runtime,call,restored=null,selected=[
         shape(response,['status','summary','features','removed']);need(response.status==='documents'&&text(response.summary)&&Array.isArray(response.features)
           &&Array.isArray(response.removed),'prd_change_parts_invalid');
         if(state.parts)this.checkParts(response.features,response.removed,state.parts,false);
+        inspectPrdChangeVersionHistory(state.before,response.features.filter(feature=>Array.isArray(feature?.documents)));
         for(const feature of response.features){need(valid(feature.directory)&&Array.isArray(feature.documents),'prd_change_parts_invalid');
           const expected=phase==='change_requirements'?['requirements.md']:['requirements.md','design.md'];
           need(digest(feature.documents.map(doc=>doc.path).sort())===digest(expected.sort())&&feature.documents.every(doc=>text(doc.content)),'prd_change_parts_invalid');}

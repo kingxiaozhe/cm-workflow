@@ -51,7 +51,7 @@ async function client(t,dir,respond,{session,change=true,review=false}={}){
   });
   child.on('close',code=>{if(!sessionId)readyReject(Error(error));for(const resolve of pending.values())resolve({closed:code,error});pending.clear();});
   await ready;
-  return {child,request:async(operation,fields={})=>{const requestId=`test-${++seq}`;return new Promise(resolve=>{
+  return {child,stderr:()=>error,request:async(operation,fields={})=>{const requestId=`test-${++seq}`;return new Promise(resolve=>{
     pending.set(requestId,resolve);send({requestId,operation,...fields});});},
     close:async()=>{send({type:'host_close',sessionId});const [code]=await once(child,'close');assert.equal(code,0,error);}};
 }
@@ -389,4 +389,28 @@ test('change_tasks may omit unchanged documents of an existing feature; the 64 K
   const fresh={status:'draft',summary:'New',removed:[],features:[...sent.features,{directory:'2.extra',testCasesReason:'no_observable_behavior',
     documents:[{path:'tasks.md',content:'## 任务版本'+'\n| 日期 | 版本 | 说明 |\n| --- | --- | --- |\n| 2026-09-08 | v1 | new |\n- [ ] T-001: [NEW] Extra\n'}]}]};
   assert.throws(()=>inspectPrdChangeProposal(before,fresh,['1.guide'],config),/prd_draft_triad_missing|prd_change/);
+});
+
+// dogfood 2026-12-01：需求阶段漏写版本行时宿主照收，到任务阶段才报 prd_change_version_history_missing，前两阶段已无法回退，只能取消会话重来。
+test('change requirements and design phases reject a changed document without a new version row on the spot', {timeout:25000},async t=>{
+  const dir=fixture(t);let omit=null;
+  const respond=message=>{const value=changeResponse(message);
+    const target=omit==='change_requirements'?'requirements.md':'design.md';
+    if(message.kind==='prd_generate'&&omit===message.payload.phase)for(const doc of value.features[0].documents)
+      if(doc.path===target)doc.content=doc.content.replace('\n| 2026-09-08 | v2 | change |','');
+    return value;};
+  const c=await client(t,dir,respond);
+  assert.equal((await c.request('start',{text:'Add example'})).result.stage,'change_requirements');
+  // 拒收后按现有 V1 恢复：丢弃被拒的那份答复（discard），同一阶段重新索要，不必取消会话。
+  const rejectedThenRetried=async(text,next)=>{const before=c.stderr().length;
+    assert.equal((await c.request('advance',{text})).error?.code,'host_request_failed');
+    assert.match(c.stderr().slice(before),/prd_change_version_history_missing/);
+    const blocked=(await c.request('status')).result;
+    assert.equal(blocked.stage,`change_${text.toLowerCase()}`,'rejected phase does not advance');
+    const call=blocked.recovery?.calls?.at(-1)??(await c.request('advance',{text})).result.recovery.calls.at(-1);omit=null;
+    const again=await c.request('resume',{resolution:{callId:call.callId,requestDigest:call.requestDigest,discard:true,evidence:'reply lacked version row'}});
+    assert.equal(again.result?.stage,next,JSON.stringify(again).slice(0,400)+c.stderr().slice(-400));};
+  omit='change_requirements';await rejectedThenRetried('Requirements','change_design');
+  omit='change_design';await rejectedThenRetried('Design','change_tasks');
+  await c.close();
 });
