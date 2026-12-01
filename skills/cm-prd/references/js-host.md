@@ -75,7 +75,7 @@ result必须填真实结果，不留空对象。不同kind的合同见当前请�
 | prd_self_check | 读取spec-self-check.md与相关真实代码/地图/用例，逐项返回有依据的结果；机械通过不等于语义通过，不能用自检冒充独立审查。 |
 | prd_review | 按原9.5或10.6，使用实际授权的新上下文独立审查，核对作者与审查者上下文标识、材料摘要并原样回传。无法独立时只允许预先选定的显式self-degraded；开始后不换模式或补审。 |
 | prd_correct | 对原findings提出完整原路径清单与逐项采纳/升级决定；不自行写规格，不新增范围/勾任务/再次review。 |
-| prd_summary | 按原Step11核对交付形态、开放问题（先写requirement-grilling G4的倒推结果）、风险、平台/UI基准及原9.5风险信号；未知明确写待核对，不能推断人工批准。新会话另回`productDecisions`与`aiDraftSummary`，展示返回的`decisionCard`，见ai-draft.md。 |
+| prd_summary | 按原Step11核对交付形态、开放问题（先写requirement-grilling G4的倒推结果）、风险、平台/UI基准及原9.5风险信号；未知明确写待核对，不能推断人工批准。`designRisk[].evidence`同为数组至少一项、每项去掉首尾空白后仍非空的字符串（否则prd_summary_risk_invalid）。新会话另回`productDecisions`与`aiDraftSummary`，展示返回的`decisionCard`，见ai-draft.md。 |
 
 读取角色Skill不代表配置模型已调用；非当前runtime角色路由被JS阻断时如实报告。
 JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处置和审批位写入；宿主不再运行
@@ -89,7 +89,7 @@ JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处
    design_ready后先按实际设计复核原9.5，发送`{requestId,operation:"select_design_reviews",draftDigest,risks}`。
    draftDigest取当前designDraft；risks逐一覆盖全部feature：`{feature,signals,evidence}`，不漏低风险项。
    signals包含greenfieldAdr、architectureOrDataFlow、newRuntimeDependencyOrToolchain、publicContractDataOrSecurity、
-   fiveOrMoreFunctions五个布尔值；evidence是非空字符串数组，每项一条实际代码/需求/设计核对依据（写成单个字符串报prd_design_risk_invalid，实跑教训2026-11-30）；未知先问，不填写猜测的false。
+   fiveOrMoreFunctions五个布尔值；evidence是数组至少一项、每项去掉首尾空白后仍非空的字符串，每项一条实际代码/需求/设计核对依据（写成单个字符串时宿主回包为host_request_failed，stderr诊断原码prd_design_risk_invalid，实跑教训2026-11-30）；未知先问，不填写猜测的false。
    每会话只登记一次；登记不授权review或审批，已有design尝试不能改列低风险，不能重启会话重置。
    再save_design保存整批需求和设计；仅signals任一为true的feature用final_review（stage:design）进入原9.5，
    final_review_package只准备包，不授权调用。模式须预先选定，不在开始后改换。
