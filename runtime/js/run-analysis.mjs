@@ -69,15 +69,25 @@ function timingReport(rows){
     if(!groups.has(id))groups.set(id,{runId:row.run_id,workflow:row.workflow,stage:row.phase_name,protocol,start:[],complete:[]});
     groups.get(id)[row.phase].push({row,index});
   });
-  const stages=new Map(),intervalsByRun=new Map();let incomplete=0,pauses=0,paired=0,combined=0;
+  const stages=new Map(),intervalsByRun=new Map(),reviews=[];let incomplete=0,pauses=0,paired=0,combined=0;
   for(const group of groups.values()){
     const {start,complete}=group;
-    if(start.length!==1||complete.length!==1){incomplete++;continue;}
+    // One entry per review invocation: start = review began, complete = the reviewer's result returned.
+    const review=group.protocol==='cm-ai-host-operation'&&group.stage==='review_starting'
+      ?(()=>{const row=(start[0]??complete[0]).row;const item={runId:row.run_id,feature:row.feature,task:row.task,attempt:row.attempt,
+        operationId:row.operation_id,order:(start[0]??complete[0]).index,durationMs:null,outcome:complete.length===1?complete[0].row.outcome??null:null,reason:null};
+        reviews.push(item);return item;})():null;
+    if(start.length!==1||complete.length!==1){
+      incomplete++;
+      if(review)review.reason=start.length>1||complete.length>1?'duplicate_events':start.length?'end_event_missing':'start_event_missing';
+      continue;
+    }
     const first=start[0],last=complete[0],a=timestamp(first.row.at),b=timestamp(last.row.at);
     const allowed=group.protocol==='cm-ai-host-operation'?['returned','failed','aborted']:['completed','awaiting_input','blocked'];
     if(a===null||b===null||b<a||first.index>=last.index||!allowed.includes(last.row.outcome)){
-      incomplete++;continue;
+      incomplete++;if(review)review.reason='pair_invalid';continue;
     }
+    if(review)review.durationMs=b-a;
     paired++;if(last.row.outcome==='awaiting_input')pauses++;
     const isCombined=first.row.timing_scope==='combined_host_call'||last.row.timing_scope==='combined_host_call';
     if(isCombined)combined++;
@@ -89,11 +99,18 @@ function timingReport(rows){
     intervalsByRun.get(group.runId).intervals.push([a,b]);
   }
   const runs=[...intervalsByRun.values()],spec=runs.filter(run=>run.workflow==='cm-prd');
+  reviews.sort((a,b)=>a.order-b.order);const rounds=new Map();
+  const reviewItems=reviews.map(({order,...item})=>{const id=key([item.runId,item.feature,item.task]);
+    rounds.set(id,(rounds.get(id)??0)+1);return {...item,round:rounds.get(id)};});
+  const reviewObserved=reviewItems.filter(x=>x.durationMs!==null).length;
   return {status:paired?(incomplete||unrecognized?'partial':'observed'):'unavailable',
     pairedSegments:paired,incompleteSegments:incomplete,unrecognizedEvents:unrecognized,closedForInput:pauses,combinedSegments:combined,
     activeIntervalUnionMs:paired?runs.reduce((n,v)=>n+unionDuration(v.intervals),0):null,
     specActiveMs:spec.length?spec.reduce((n,v)=>n+unionDuration(v.intervals),0):null,specRuns:spec.length,
     waitingMs:null,waitingStatus:'unavailable',stages:[...stages.values()],
+    reviews:{status:!reviewItems.length?'unavailable':reviewObserved===reviewItems.length?'observed':'partial',
+      observed:reviewObserved,unavailable:reviewItems.length-reviewObserved,items:reviewItems,
+      scope:'Review start to the reviewer result returning; a missing end event stays unavailable and is never estimated.'},
     scope:'Only matched progress segments; overlapping stages are not additive; gaps and unpaired time are unknown.'};
 }
 function repetitionReport(rows){
@@ -176,10 +193,18 @@ export function runAnalysisLines(report){
   const u=report.usage,s=u.summary;
   lines.push(`Token：${u.status}${s?`；已观测调用 ${s.observed_calls}，缺失 ${s.unavailable_calls}，未闭合 ${s.unresolved_claims}，无效 ${s.invalid_calls+s.invalid_claims}`:''}`);
   if(s?.observed_calls)lines.push(`已观测 Token 小计：input ${s.input_tokens}，output ${s.output_tokens}；不是缺失调用的估算。`);
+  if(s&&!s.observed_calls&&!s.unavailable_calls&&!s.unresolved_claims&&!s.invalid_calls&&!s.invalid_claims)
+    lines.push('Token 说明：日志里没有模型用量记录，通常是当前会话模式不上报用量（本会话直接开发和审查）；不估算。');
   const t=report.timing;
   lines.push(`阶段耗时：${t.status}；完整配对 ${t.pairedSegments}，未配对/无效 ${t.incompleteSegments+t.unrecognizedEvents}`);
   if(t.activeIntervalUnionMs!==null)lines.push(`已观测活动区间并集：${t.activeIntervalUnionMs} ms；等待时长未知，重叠阶段不相加。`);
-  for(const stage of t.stages)lines.push(`${stage.runId} / ${stage.stage}：${stage.durationMs} ms${stage.combinedSegments?'（含共享调用区间）':''}；结束事件 ${Object.entries(stage.outcomes).map(([outcome,count])=>`${outcome}=${count}`).join(', ')}`);
+  const stageName=stage=>stage==='review_starting'?'审查（review_starting）':stage;
+  for(const stage of t.stages)lines.push(`${stage.runId} / ${stageName(stage.stage)}：${stage.durationMs} ms${stage.combinedSegments?'（含共享调用区间）':''}；结束事件 ${Object.entries(stage.outcomes).map(([outcome,count])=>`${outcome}=${count}`).join(', ')}`);
+  const r=t.reviews;
+  lines.push(r.items.length?`审查耗时（从开始审查到审查结果返回）：已配对 ${r.observed} 次，不可用 ${r.unavailable} 次`:'审查耗时：未记录');
+  const missing={end_event_missing:'日志缺结束事件',start_event_missing:'日志缺开始事件',duplicate_events:'同一次审查有重复事件',pair_invalid:'开始与结束无法配对'};
+  for(const item of r.items)lines.push(`${item.runId} / ${item.task} 第 ${item.round} 次审查：`
+    +(item.durationMs!==null?`${item.durationMs} ms（结束事件 ${item.outcome}）`:`unavailable（${missing[item.reason]}，不估算）`));
   if(t.specActiveMs!==null)lines.push(`规格阶段已观测活动时长：${t.specActiveMs} ms（${t.specRuns} 个规格运行）`);
   const p=report.process;
   lines.push(p.approvals.count?`规格审批：${p.approvals.count} 次；已记录等待 ${p.approvals.observedWaits} 次，合计 ${p.approvals.totalWaitMs??'未知'} ms，中位 ${p.approvals.medianWaitMs??'未知'} ms，最长 ${p.approvals.maxWaitMs??'未知'} ms`

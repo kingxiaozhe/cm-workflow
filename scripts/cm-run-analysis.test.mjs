@@ -157,3 +157,43 @@ test('actual check reuse producer writes the row the analysis counts',async t=>{
   assert.equal(row.task,'T-001');assert.equal(row.attempt,2);assert.equal(row.check_count,3);assert.equal(row.feature,'1.example');
   assert.deepEqual(inspectRunAnalysis({specs:dir}).process.checks,{status:'observed',returnedCheckCalls:1,reusedBatches:1});
 });
+
+// Dogfood 17 (2026-12-01): the analysis showed only a `review_starting` stage total,
+// so nobody could see how long each review took. Each review is listed on its own;
+// a review whose end event is missing stays unavailable and is never estimated.
+test('per-review duration pairs start with result end and keeps missing end unavailable',()=>{
+  const ai={workflow:'cm-ai',run_id:'run-ai',feature:'1.f',task:'T-001',attempt:1};
+  const review=(id,phase,time,extra={})=>({...ai,event:'progress',phase,operation_id:id,phase_name:'review_starting',
+    at:`2026-01-01T02:${time}Z`,...(phase==='complete'?{outcome:'returned'}:{}),...extra});
+  const report=analyzeRunRows([review('r1','start','00:00'),review('r1','complete','01:30'),
+    review('r2','start','05:00'),review('r2','complete','05:40',{outcome:'failed'}),
+    review('r3','start','10:00'),review('r4','complete','12:00',{task:'T-002'})]);
+  const r=report.timing.reviews;
+  assert.equal(r.status,'partial');assert.equal(r.observed,2);assert.equal(r.unavailable,2);
+  assert.deepEqual(r.items.map(x=>[x.task,x.round,x.durationMs,x.outcome,x.reason]),[
+    ['T-001',1,90000,'returned',null],['T-001',2,40000,'failed',null],
+    ['T-001',3,null,null,'end_event_missing'],['T-002',1,null,'returned','start_event_missing']]);
+  const lines=runAnalysisLines(report).join('\n');
+  assert.match(lines,/审查耗时（从开始审查到审查结果返回）：已配对 2 次，不可用 2 次/);
+  assert.match(lines,/run-ai \/ T-001 第 1 次审查：90000 ms（结束事件 returned）/);
+  assert.match(lines,/run-ai \/ T-001 第 3 次审查：unavailable（日志缺结束事件，不估算）/);
+  assert.match(lines,/run-ai \/ 审查（review_starting）：130000 ms/);
+  const none=runAnalysisLines(analyzeRunRows([{run_id:'run-old',workflow:'cm-ai',event:'run_start'}])).join('\n');
+  assert.match(none,/审查耗时：未记录/);
+});
+
+test('actual review progress producer writes the start and end the review duration pairs',async t=>{
+  const dir=fixture(t,[]),codeProject=path.join(dir,'code');fs.mkdirSync(codeProject);
+  const definition={specsDir:dir,codeProject,feature:'1.example'},identity={repositoryId:'analysis-fixture',runId:'run-ai-review',taskId:'T-001',attempt:1};
+  await withHostProgress({definition,identity,stage:'review_starting',signal:new AbortController().signal},async()=>({}));
+  const reviews=inspectRunAnalysis({specs:dir}).timing.reviews;
+  assert.equal(reviews.status,'observed');assert.equal(reviews.items.length,1);
+  assert.equal(reviews.items[0].outcome,'returned');assert(Number.isSafeInteger(reviews.items[0].durationMs));
+});
+
+test('token line explains a log without usage rows instead of estimating',()=>{
+  const lines=runAnalysisLines(analyzeRunRows([{run_id:'run-old',workflow:'cm-ai',event:'run_start'}])).join('\n');
+  assert.match(lines,/Token：unavailable/);assert.match(lines,/日志里没有模型用量记录.*当前会话模式不上报用量.*不估算/);
+  const observed=runAnalysisLines(analyzeRunRows([claim('a'),usage('a')])).join('\n');
+  assert.doesNotMatch(observed,/当前会话模式不上报用量/);
+});
