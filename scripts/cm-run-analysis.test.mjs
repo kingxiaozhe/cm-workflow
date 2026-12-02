@@ -228,9 +228,17 @@ test('actual cm-fix driver timing writes its own per-run file, never the run log
   const specsRoot=fixTimingSpecsRoot(config,code);assert.equal(specsRoot,dir);
   // Bare projects are not timed (their run log is not readable by the analysis).
   assert.equal(fixTimingSpecsRoot({identity,reproduction:{cwd:code}},code),null);
-  assert.equal(recordFixStepTiming({config,specsRoot:null,timing,stderr}),false);
+  assert.equal(await recordFixStepTiming({config,specsRoot:null,timing,stderr}),false);
   assert.equal(fs.existsSync(path.join(dir,'.reviews')),false);
-  assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),true);
+  // Only where the host keeps this run's own store: a specs root the host did not run in gets nothing.
+  assert.equal(await recordFixStepTiming({config,specsRoot,timing,stderr}),false);
+  assert.equal(fs.existsSync(path.join(dir,'.reviews','cm-fix-step-timing')),false);
+  fs.mkdirSync(path.join(dir,'.reviews','.execution','run-fix-drive','writer.sqlite'),{recursive:true});
+  assert.equal(await recordFixStepTiming({config,specsRoot,timing,stderr}),false);
+  fs.rmdirSync(path.join(dir,'.reviews','.execution','run-fix-drive','writer.sqlite'));
+  errors.length=0;
+  fs.writeFileSync(path.join(dir,'.reviews','.execution','run-fix-drive','writer.sqlite'),'');
+  assert.equal(await recordFixStepTiming({config,specsRoot,timing,stderr}),true);
   assert.equal(fs.readFileSync(log,'utf8'),before);
   const file=path.join(dir,'.reviews','cm-fix-step-timing','run-fix-drive.jsonl');
   const row=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -243,26 +251,30 @@ test('actual cm-fix driver timing writes its own per-run file, never the run log
   // A symlinked timing directory is refused: nothing is written outside the specs.
   const outside=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-timing-outside-')));t.after(()=>fs.rmSync(outside,{recursive:true,force:true}));
   fs.rmSync(path.join(dir,'.reviews','cm-fix-step-timing'),{recursive:true});fs.symlinkSync(outside,path.join(dir,'.reviews','cm-fix-step-timing'));
-  assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),false);
+  assert.equal(await recordFixStepTiming({config,specsRoot,timing,stderr}),false);
   assert.deepEqual(fs.readdirSync(outside),[]);
   assert.deepEqual(errors,['[drive] 步骤计时没有记上；修复结果不受影响']);
   assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.status,'invalid');
   // A symlinked timing file is refused too, and counted unreadable by the analysis.
   fs.rmSync(path.join(dir,'.reviews','cm-fix-step-timing'));fs.mkdirSync(path.join(dir,'.reviews','cm-fix-step-timing'));
   fs.symlinkSync(path.join(outside,'target.jsonl'),file);
-  assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),false);
+  assert.equal(await recordFixStepTiming({config,specsRoot,timing,stderr}),false);
   assert.deepEqual(fs.readdirSync(outside),[]);
   assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.unreadableFiles,1);
   // A FIFO with no reader is refused at once, never blocking the driver.
   fs.rmSync(file);spawnSync('mkfifo',[file]);
-  const began=Date.now();assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),false);assert.ok(Date.now()-began<2000);
+  const began=Date.now();assert.equal(await recordFixStepTiming({config,specsRoot,timing,stderr}),false);assert.ok(Date.now()-began<2000);
   fs.rmSync(file);
   // An invalid run id is never turned into a file name.
-  assert.equal(recordFixStepTiming({config:{...config,identity:{...identity,runId:'../escape'}},specsRoot,timing,stderr}),false);
+  assert.equal(await recordFixStepTiming({config:{...config,identity:{...identity,runId:'../escape'}},specsRoot,timing,stderr}),false);
   // Listing problems and files beyond the cap are counted, never fatal or silently dropped.
   const readRows=()=>[];
   for(const id of ['a1','a2','a3'])fs.writeFileSync(path.join(dir,'.reviews','cm-fix-step-timing',`${id}.jsonl`),'');
   assert.equal(readFixStepTimingFiles(dir,null,{maxFiles:2,readRows}).unreadable,1);
+  // One total byte budget across files: past it, files are counted, not read.
+  fs.writeFileSync(path.join(dir,'.reviews','cm-fix-step-timing','a1.jsonl'),'x'.repeat(40));
+  fs.writeFileSync(path.join(dir,'.reviews','cm-fix-step-timing','a2.jsonl'),'x'.repeat(40));
+  assert.equal(readFixStepTimingFiles(dir,null,{maxTotalBytes:50,readRows}).unreadable,1);
   fs.chmodSync(path.join(dir,'.reviews','cm-fix-step-timing'),0o300);
   t.after(()=>{try{fs.chmodSync(path.join(dir,'.reviews','cm-fix-step-timing'),0o700);}catch{}});
   if(process.getuid?.()!==0){
@@ -283,11 +295,14 @@ let text='',asked=false;process.stdin.on('data',chunk=>{text+=chunk;let at;while
    if(${JSON.stringify(mode)}==='exit'){fsHost.writeFileSync(${JSON.stringify(closed)},'1');process.exit(3);}
    if(${JSON.stringify(mode)}==='reject'){process.stdout.write(JSON.stringify({type:'host_response',accepted:false,code:'host_result_invalid'})+'\\n');return;}
    process.stdout.write(JSON.stringify({requestId:'drive',result:{stage:'regression_required'}})+'\\n');}
- else if(row.type==='host_close'){fsHost.writeFileSync(${JSON.stringify(closed)},'1');process.exit(0);}}});
+ else if(row.type==='host_close'){
+   // A forced close still answers the open request with a final (unknown) result, as the real host does.
+   if(${JSON.stringify(mode)}==='unanswered')process.stdout.write(JSON.stringify({requestId:'drive',result:{stage:'unknown'}})+'\\n');
+   fsHost.writeFileSync(${JSON.stringify(closed)},'1');process.exit(0);}}});
 process.stdin.on('end',()=>{fsHost.writeFileSync(${JSON.stringify(closed)},'1');process.exit(0);});`);
     const core=JSON.stringify(new URL('../runtime/js/cm-ai/drive-core.mjs',import.meta.url).href);
     fs.writeFileSync(wrapper,`import fs from 'node:fs';import {driveHost} from ${core};
-driveHost({host:${JSON.stringify(hostFile)},args:[],cwd:${JSON.stringify(root)},operation:'repair',answers:{},answerFor:()=>({outcome:'repaired'}),
+driveHost({host:${JSON.stringify(hostFile)},args:[],cwd:${JSON.stringify(root)},operation:'repair',answers:{},answerFor:()=>(${JSON.stringify(mode)}==='unanswered'?null:{outcome:'repaired'}),
   liveness:{closeMs:2000,killMs:200},onStepTiming:timing=>{process.stderr.write('TIMING '+JSON.stringify({...timing,hostClosed:fs.existsSync(${JSON.stringify(closed)})})+'\\n');}});`);
     const result=spawnSync(process.execPath,[wrapper],{encoding:'utf8',timeout:20000,env:{...process.env,CM_NOTIFY_OFF:'1',CM_WORKFLOW_HOME:path.join(root,'home')}});
     const lines=result.stderr.split('\n').filter(line=>line.startsWith('TIMING '));assert.equal(lines.length,1,result.stderr);
@@ -306,4 +321,7 @@ driveHost({host:${JSON.stringify(hostFile)},args:[],cwd:${JSON.stringify(root)},
   const rejected=run('reject');
   assert.equal(rejected.result.status,1,rejected.result.stderr);assert.deepEqual(rejected.timing.answered,[]);
   assert.equal(rejected.timing.failureCode,'host_response_rejected');
+  // An unanswered request is a failure even if the host still sent a final result.
+  const unanswered=run('unanswered');
+  assert.equal(unanswered.result.status,1,unanswered.result.stderr);assert.equal(unanswered.timing.failureCode,'host_request_unanswered');
 });

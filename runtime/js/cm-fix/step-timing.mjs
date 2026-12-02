@@ -47,11 +47,10 @@ export function fixTimingSpecsRoot(config,planCwd){
 }
 
 const realDirectory=dir=>{const stat=fs.lstatSync(dir);return stat.isDirectory()&&!stat.isSymbolicLink();};
-function timingDirectory(specsRoot,create){
+function timingDirectory(specsRoot){
   let dir=specsRoot;
   for(const part of FIX_STEP_TIMING_DIR.split(path.sep)){
     dir=path.join(dir,part);
-    if(create&&!fs.existsSync(dir)&&!isLink(dir))fs.mkdirSync(dir,{mode:0o700});
     if(!realDirectory(dir))throw Error('step_timing_path_unsafe');
   }
   if(fs.realpathSync(dir)!==dir)throw Error('step_timing_path_unsafe');
@@ -59,32 +58,55 @@ function timingDirectory(specsRoot,create){
 }
 const isLink=file=>{try{return fs.lstatSync(file).isSymbolicLink();}catch{return false;}};
 
-// Appends one line; the opened file must be the one at the checked path.
-export function appendFixStepTiming(specsRoot,runId,data){
+// Appends one line, asynchronously: a slow or hung file system never blocks the
+// driver's event loop (notices keep retrying). The target is bound to the host's
+// own store for this run ({specs}/.reviews/.execution/{runId}/writer.sqlite must be
+// there), so a specs link retargeted while the host ran cannot move the timing.
+// The file is opened without creating first; a new one is created exclusively and
+// removed again if it did not land at the checked path.
+const fsp=fs.promises,{O_WRONLY,O_APPEND,O_CREAT,O_EXCL,O_NOFOLLOW,O_NONBLOCK}=fs.constants;
+async function realDirectoryAsync(dir,create){
+  let stat;
+  try{stat=await fsp.lstat(dir);}
+  catch(error){if(!create||error?.code!=='ENOENT')throw error;await fsp.mkdir(dir,{mode:0o700});stat=await fsp.lstat(dir);}
+  if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('step_timing_path_unsafe');
+}
+export async function appendFixStepTiming(specsRoot,runId,data){
   if(typeof runId!=='string'||!FIX_RUN_ID.test(runId))throw Error('step_timing_run_invalid');
-  const root=fs.realpathSync(specsRoot);if(root!==specsRoot)throw Error('step_timing_path_unsafe');
-  const dir=timingDirectory(root,true),file=path.join(dir,`${runId}.jsonl`);
+  const root=await fsp.realpath(specsRoot);if(root!==specsRoot)throw Error('step_timing_path_unsafe');
+  const store=await fsp.lstat(path.join(root,'.reviews','.execution',runId,'writer.sqlite'));
+  if(!store.isFile())throw Error('step_timing_run_not_here');
+  let dir=root;
+  for(const part of FIX_STEP_TIMING_DIR.split(path.sep)){dir=path.join(dir,part);await realDirectoryAsync(dir,true);}
+  if(await fsp.realpath(dir)!==dir)throw Error('step_timing_path_unsafe');
+  const file=path.join(dir,`${runId}.jsonl`);
   const line=JSON.stringify({run_id:runId,workflow:'cm-fix',event:'step_timing',diagnostic:true,schema:2,...data})+'\n';
   // A FIFO/device must never block or be written: refuse it before opening, and
   // open non-blocking so one swapped in meanwhile fails instead of waiting.
-  let existing=null;try{existing=fs.lstatSync(file);}catch(error){if(error?.code!=='ENOENT')throw error;}
+  let existing=null;try{existing=await fsp.lstat(file);}catch(error){if(error?.code!=='ENOENT')throw error;}
   if(existing&&!existing.isFile())throw Error('step_timing_path_unsafe');
-  const fd=fs.openSync(file,fs.constants.O_WRONLY|fs.constants.O_APPEND|fs.constants.O_CREAT|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK,0o600);
+  let handle,created=false;
+  try{handle=await fsp.open(file,O_WRONLY|O_APPEND|O_NOFOLLOW|O_NONBLOCK);}
+  catch(error){if(error?.code!=='ENOENT')throw error;handle=await fsp.open(file,O_WRONLY|O_APPEND|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK,0o600);created=true;}
   try{
-    const opened=fs.fstatSync(fd),there=fs.lstatSync(file);
-    if(!opened.isFile()||opened.nlink!==1||opened.ino!==there.ino||opened.dev!==there.dev||fs.realpathSync(path.dirname(file))!==dir)
+    const opened=await handle.stat(),there=await fsp.lstat(file);
+    const here=opened.isFile()&&opened.nlink===1&&opened.ino===there.ino&&opened.dev===there.dev&&await fsp.realpath(path.dirname(file))===dir;
+    if(!here){
+      // Only a file this call just created (exclusively, still empty) is removed.
+      if(created&&opened.size===0&&opened.ino===there.ino&&opened.dev===there.dev)await fsp.unlink(file).catch(()=>{});
       throw Error('step_timing_path_unsafe');
-    fs.writeSync(fd,line);
-  }finally{fs.closeSync(fd);}
+    }
+    await handle.write(line);
+  }finally{await handle.close();}
   return file;
 }
 
 // Read side for cm-run-analysis: the timing files of the given runs (or all), never
 // following a symlink; a file that cannot be read safely is reported, not guessed.
-export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxBytes=8*1024*1024,readRows}){
+export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxBytes=8*1024*1024,maxTotalBytes=32*1024*1024,readRows}){
   const rows=[];let unreadable=0;
   let dir;
-  try{dir=timingDirectory(fs.realpathSync(specsRoot),false);}
+  try{dir=timingDirectory(fs.realpathSync(specsRoot));}
   catch(error){return {rows,unreadable:error?.code==='ENOENT'?0:1,present:false};}
   let names;
   try{
@@ -93,20 +115,28 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
       unreadable+=Math.max(0,all.length-maxFiles);names=all.slice(0,maxFiles); // beyond the cap: counted, never silently dropped
     }else names=[...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`).filter(name=>fs.existsSync(path.join(dir,name))||isLink(path.join(dir,name)));
   }catch{return {rows,unreadable:unreadable+1,present:true};}
+  // One total budget across files, so many large files cannot exhaust memory:
+  // files past it are counted unreadable, never read.
+  let budget=maxTotalBytes;
   for(const name of names){
-    try{rows.push(...readRows(path.join(dir,name),{maxBytes}));}catch{unreadable++;}
+    try{
+      const size=fs.lstatSync(path.join(dir,name)).size;
+      if(size>budget){unreadable++;continue;}budget-=size;
+      rows.push(...readRows(path.join(dir,name),{maxBytes}));
+    }catch{unreadable++;}
   }
   return {rows,unreadable,present:true};
 }
 
 // specsRoot: from fixTimingSpecsRoot before the host started; null = not timed.
-export function recordFixStepTiming({config,specsRoot,timing,stderr=line=>process.stderr.write(line+'\n')}){
+// Resolves true/false; never rejects.
+export async function recordFixStepTiming({config,specsRoot,timing,stderr=line=>process.stderr.write(line+'\n')}){
   try{
     if(specsRoot===null)return false;
     const data=fixStepTimingRow(timing??{});
     const runId=config?.identity?.runId;
     if(!data||typeof runId!=='string')return false;
-    appendFixStepTiming(specsRoot,runId,{phase:'complete',...data});
+    await appendFixStepTiming(specsRoot,runId,{phase:'complete',...data});
     return true;
   }catch{
     try{stderr('[drive] 步骤计时没有记上；修复结果不受影响');}catch{}
