@@ -95,17 +95,34 @@ test('new mode owns a serial lease and a different run ID cannot bypass unfinish
   const run=await f.open();
   assert.throws(()=>acquireExternalRunGuard(f.definition),{code:'store_busy'});
   const otherSpecs=path.join(f.tmp,'other-specs');fs.mkdirSync(otherSpecs);
-  assert.throws(()=>acquireExternalRunGuard({...f.definition,specsDir:otherSpecs}),{code:'external_code_specs_conflict'});
+  const binding=path.join(f.definition.codeProject,'.cm-external-models-v1.json'),bound=fs.readFileSync(binding);
+  // The old root's live run holds its serial lease, so the code root cannot move away.
+  assert.throws(()=>acquireExternalRunGuard({...f.definition,specsDir:otherSpecs}),{code:'store_busy'});
+  assert.deepEqual(fs.readFileSync(binding),bound);
   let status=await run.host.handle(f.operation('start'));assert.equal(status.state,'awaiting_review');
   const fake=path.join(f.tmp,'fake.mjs');fs.writeFileSync(fake,fs.readFileSync(fake,'utf8').replace("verdict:'approved'","verdict:'invalid'"));
   status=await run.host.handle(f.operation('decision',{packageDigest:status.packageDigest}));assert.equal(status.state,'unknown');f.close();
   const before=f.snapshot().revision;
   assert.throws(()=>acquireExternalRunGuard({...f.definition,identity:{...f.definition.identity,runId:'other-new-run'}}),{code:'external_prior_attempt_unresolved'});
   assert.equal(f.snapshot().revision,before);assert.equal(f.calls().length,2);
-  assert.throws(()=>acquireExternalRunGuard({...f.definition,specsDir:otherSpecs,identity:{...f.definition.identity,runId:'cross-spec-run'}}),{code:'external_code_specs_conflict'});
+  // Unknown external work under the old specs root still belongs to this code root.
+  assert.throws(()=>acquireExternalRunGuard({...f.definition,specsDir:otherSpecs,identity:{...f.definition.identity,runId:'cross-spec-run'}}),{code:'external_prior_attempt_unresolved'});
+  assert.deepEqual(fs.readFileSync(binding),bound);
   const different={...f.definition,identity:{...f.definition.identity,runId:'legacy-other-run'}};
   await assert.rejects(()=>openControlRun(different,'create',null,{supersedeReason:'try legacy restart',acceptSupersededCodeDrift:true}),{code:'external_prior_attempt_unresolved'});
   assert.equal(f.snapshot().revision,before);assert.equal(f.calls().length,2);
+}));
+test('a settled old specs root releases the code root to new specs (dogfood: app locked to old specs8)',()=>fixture(async f=>{
+  const run=await f.open();let status=await run.host.handle(f.operation('start'));assert.equal(status.state,'awaiting_review');
+  status=await run.host.handle(f.operation('decision',{packageDigest:status.packageDigest}));assert.equal(status.state,'approved');f.close();
+  const binding=path.join(f.definition.codeProject,'.cm-external-models-v1.json');
+  const newSpecs=path.join(f.tmp,'new-specs');fs.mkdirSync(newSpecs);
+  const lease=acquireExternalRunGuard({...f.definition,specsDir:newSpecs,identity:{...f.definition.identity,runId:'new-spec-run'}});lease.close();
+  assert.equal(JSON.parse(fs.readFileSync(binding,'utf8')).specsDir,newSpecs);
+  // A missing old root cannot be verified, so the code root stays put.
+  const gone=path.join(f.tmp,'gone-specs');fs.writeFileSync(binding,JSON.stringify({version:1,kind:'cm-external-code-binding',specsDir:gone},null,2)+'\n');
+  assert.throws(()=>acquireExternalRunGuard({...f.definition,identity:{...f.definition.identity,runId:'back-run'}}),{code:'external_code_specs_conflict'});
+  assert.equal(JSON.parse(fs.readFileSync(binding,'utf8')).specsDir,gone);
 }));
 test('rejected admission, task selection and forged execution publish no binding or lease',()=>fixture(async f=>{
   const noOwnership=()=>{assert(!fs.existsSync(path.join(f.definition.codeProject,'.cm-external-models-v1.json')));
