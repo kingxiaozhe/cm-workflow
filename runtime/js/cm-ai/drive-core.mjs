@@ -100,7 +100,7 @@ export const DRIVE_LIVENESS_DEFAULTS=Object.freeze({startupMs:180000,operationMs
 // rate limited is redispatched by re-running this same driver command after a
 // wait, without printing the interim result or notifying; the re-run's result is
 // the one printed. Only the runner's automatic pending_review state qualifies.
-export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null}){
+export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null,onStepTiming=null}){
   const budget={...DRIVE_LIVENESS_DEFAULTS,...liveness};
   for(const value of Object.values(budget))if(!Number.isSafeInteger(value)||value<1)throw Error('driver_liveness_invalid');
   const ownGroup=process.platform!=='win32';
@@ -112,6 +112,9 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   let hostStderrOpenLine=false; // the verdict line written at exit must not join a half host line
   child.stderr.on('data',chunk=>{if(chunk.length)hostStderrOpenLine=chunk[chunk.length-1]!==0x0a;process.stderr.write(chunk);});
   let done=false,refused=false,rejected=null,unanswered=false,finalRow=null,finalAt=null,noticed=false,failureCode=null,retry=null;
+  // onStepTiming (cm-fix driver only): called once after the host has closed and the
+  // notice went out, so it can never delay a host reply, heartbeat, cancellation or notice.
+  let sentAt=null;const answered=[];
   const retriesDone=rateLimitRetriesDone();
   let sessionId=null,ready=false,heartbeat=false,lastBeat=0,waitingFor='drive',stopping=false,closed=false;
   let deadline=Date.now()+budget.startupMs,phase='startup',closeDeadline=null,killTimer=null,forceTimer=null;
@@ -248,7 +251,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   const send=value=>{
     if(stopping||closed)return;
     if(child.stdin.destroyed||child.stdin.writableEnded){fail(74,'host_pipe_closed','宿主输入管道没有可写端');return;}
-    try{child.stdin.write(JSON.stringify(value)+'\n',error=>{if(error)fail(74,'host_pipe_closed','宿主输入管道已关闭，无法发送请求');});}
+    try{child.stdin.write(JSON.stringify(value)+'\n',error=>{if(error)fail(74,'host_pipe_closed','宿主输入管道已关闭，无法发送请求');});return true;}
     catch{fail(74,'host_pipe_closed','宿主输入管道已关闭，无法发送请求');}
   };
   const closeHost=force=>{
@@ -307,7 +310,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
         if(stopping||closed)return;
         if(refusal){refused=true;failureCode='driver_refused';stderr(refusal);process.exitCode=2;closeHost(false);return;}
       }
-      send({requestId:'drive',operation,...request});return;
+      {const at=Date.now();if(send({requestId:'drive',operation,...request}))sentAt=at;}return;
     }
     if(row.type==='host_request'){
       if(done||unanswered||rejected!==null)return;
@@ -320,7 +323,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
         closeHost(true);return;
       }
       stderr(`应答 ${row.kind}`);
-      send({type:'host_result',sessionId:row.sessionId,callId:row.callId,requestDigest:row.requestDigest,result});
+      if(send({type:'host_result',sessionId:row.sessionId,callId:row.callId,requestDigest:row.requestDigest,result}))answered.push(row.kind);
       return;
     }
     if(row.type==='host_response'){
@@ -330,6 +333,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
       if(row.accepted===true&&row.closing===true){child.stdin.end();return;}
       if(row.accepted===false&&rejected===null){
         rejected=typeof row.code==='string'?row.code:'host_response_rejected';control.abort();process.exitCode=1;
+        answered.pop(); // the refused answer was the last one sent; timing lists only accepted ones
         stderr(`宿主拒收了应答：${rejected}；${rejectedReplyHint(rejected)}`);
         closeHost(true);
       }
@@ -367,6 +371,14 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     if(!done&&!refused&&!unanswered&&rejected===null&&!stopping)fail(71,'host_exited','宿主未返回结果，清理其在途进程组');
     closed=true;control.abort();clearInterval(watchdog);
     if(!stopping)clearTimeout(killTimer);
+    const closedAt=Date.now();
     clearTimeout(forceTimer);lines.close();notice(failureCode??(done?null:'host_exited'));
+    // After the notice has been dispatched; a step without a final result is timed to closedAt.
+    if(typeof onStepTiming==='function'&&sentAt!==null){
+      const timing={operation,sentAt,finalAt,closedAt,row:finalRow,answered:[...answered],
+        failureCode:failureCode??(rejected!==null?'host_response_rejected':unanswered?'host_request_unanswered':null)};
+      // May return a promise (asynchronous write); a rejection is reported, never thrown.
+      setImmediate(()=>{try{Promise.resolve(onStepTiming(timing)).catch(()=>stderr('步骤计时记录失败；业务结果不受影响'));}catch{stderr('步骤计时记录失败；业务结果不受影响');}});
+    }
   });
 }
