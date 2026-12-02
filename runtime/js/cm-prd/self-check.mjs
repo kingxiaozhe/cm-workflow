@@ -129,8 +129,9 @@ export function matchesPrdDraftMechanics(draft,recorded,options={}){
   const want=digest(recorded);
   return PRD_SELF_CHECK_RULE_VERSIONS.some(rules=>{
     const report=checkPrdDraftMechanics(draft,{...options,rules});
-    return SCOPE_HINTS.some(hint=>digest({...report,findings:report.findings.map(item=>
-      item.code==='task_scope_missing'?{...item,reason:{...item.reason,expected:hint}}:item)})===want);
+    return SCOPE_HINTS.some(hint=>SESSION_EVIDENCE_HINTS.some(evidence=>digest({...report,findings:report.findings.map(item=>
+      item.code==='task_scope_missing'?{...item,reason:{...item.reason,expected:hint}}
+        :item.code==='session_task_evidence_missing'?{...item,reason:{...item.reason,expected:evidence}}:item)})===want));
   });
 }
 // `scopes` ({directory: {exempt:[taskId...]}}) applies only rule 3's per-task scope
@@ -203,7 +204,8 @@ export function checkPrdDraftMechanics(draft,{change=false,previous=null,rules=1
     if(grammar3&&!parsed.error)for(const item of sessionTaskFindings(feature.directory,files.get('tasks.md')))add(item.code,item.reason);
     if(grammar3&&!parsed.error&&(ruleChecksSessionEvidence(rules)||sessionEvidence?.includes(feature.directory)===true))
       for(const item of sessionEvidenceFindings(feature.directory,files.get('tasks.md'),
-        {approved:scope?.evidence??sessionEvidenceExempt?.[feature.directory]??{}}))add(item.code,item.reason);
+        {approved:scope?.evidence??sessionEvidenceExempt?.[feature.directory]??{},
+          requirements:files.get('requirements.md')??'',testCases:files.get('test-cases.json')}))add(item.code,item.reason);
     if(files.has('test-cases.json')){
       let cases;try{cases=JSON.parse(files.get('test-cases.json'));}catch{add('test_cases_invalid');}
       if(cases){
@@ -254,15 +256,30 @@ export const runsScriptFile=argv=>/^\.\/[^\s]+$/.test(argv[0])&&relativeFile(arg
 export const SESSION_EVIDENCE_HINT='在会话任务下写一行 - 必跑检查: `sh scripts/check-{功能}-walkthrough.sh`（也可 node/python3 执行脚本文件；脚本列入本任务或更早任务的范围）。'
   +'脚本核对走查文件里本任务的每个 AC 编号都有观察记录，且记录引用的截图或日志路径真实存在，缺一项就非零退出；'
   +'只写「运行:」不启用必验；`test -f`、`ls`、`sh -c`/`-ec` 包装和 `--check` 语法检查都不算';
+// Rule 7's first wording (40806f2, never released): a report recorded with it still verifies (review r2 blocker 2).
+const SESSION_EVIDENCE_HINTS=[SESSION_EVIDENCE_HINT,'在会话任务下写一行 - 必跑检查: `sh scripts/check-{功能}-walkthrough.sh`（脚本列入本任务或更早任务的范围）。'
+  +'脚本核对走查文件里本任务的每个 AC 编号都有观察记录，且记录引用的截图或日志路径真实存在，缺一项就非零退出；'
+  +'`test -f`、`ls` 这类只看走查文件在不在的命令不算'];
 export const sessionTaskDigest=(source,taskId)=>digest(taskAcceptanceText(source,taskId));
-export function sessionEvidenceFindings(directory,source,{approved={}}={}){
+// `requirements` and `testCases` are the feature's texts, given to the same contract builder cm-ai uses,
+// so a 必验 on a linked AC enables the contract here as it does there (review r2 B2). An unreadable
+// test-cases.json is reported on its own; the contract is then built without cases.
+function readableCases(text){
+  if(text===undefined)return undefined;
+  try{const value=JSON.parse(text);return Array.isArray(value?.cases)&&value.cases.every(item=>item&&Array.isArray(item.taskIds))?text:undefined;}
+  catch{return undefined;}
+}
+export function sessionEvidenceFindings(directory,source,{approved={},requirements='',testCases}={}){
   const parsed=parseFeatureTaskText(source,{grammar:TASK_GRAMMAR});
   if(parsed.error)return [];
   const missing=[];
   for(const taskId of parseTaskScopes(source,{grammar:TASK_GRAMMAR}).sessions){
     if(parsed.tasks.some(task=>task.id===taskId&&task.dropped))continue;
     if(Object.hasOwn(approved,taskId)&&approved[taskId]===sessionTaskDigest(source,taskId))continue;
-    const contract=buildTaskAcceptanceContract({texts:{'tasks.md':source,'requirements.md':''},taskId});
+    const cases=readableCases(testCases);
+    // A contract cm-ai could not build either enables no check here.
+    let contract=null;try{contract=buildTaskAcceptanceContract({texts:{'tasks.md':source,'requirements.md':requirements,
+      ...(cases===undefined?{}:{'test-cases.json':cases})},taskId});}catch{contract=null;}
     if(!contract?.requiredCommands.some(runsScriptFile))missing.push(taskId);
   }
   return missing.length?[{feature:directory,code:'session_task_evidence_missing',

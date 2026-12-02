@@ -57,6 +57,8 @@ export function inspectPrdFailedCorrection({specs,receipt}){
   const bound={...(scopes===undefined?{}:{scopes}),...(sessionTasks===undefined?{}:{sessionTasks}),...lists};
   // Evidence recorded before the policy joined the check input has neither:
   // it ran either without a scope record or under the record still on disk.
+  // A rule-5/6 input carries no inapplicableAcceptance (review r2 blocker 1): matching also tries rules 5 and 6,
+  // which apply the NOT_APPLICABLE exemption themselves.
   need(Object.keys(bound).length?matchesPrdDraftMechanics(draft,mechanical,bound)
     :matchesPrdDraftMechanics(draft,mechanical)||matchesPrdDraftMechanics(draft,mechanical,prdTaskScopeOptions(specs,feature)),
   'prd_failed_check_binding');

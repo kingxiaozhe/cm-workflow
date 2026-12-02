@@ -344,3 +344,27 @@ test('a rule-7 change save records the unchanged approved session tasks for late
     sessionEvidenceExempt:{'T-002':'a'.repeat(64)}})+'\n',{mode:0o600});
   assert.throws(()=>prdTaskScopeOptions(dir,'1.walk'),/prd_task_scope_record_invalid/);
 });
+// 防回归（审查 r2 B2）：任务引用的 AC 在 requirements.md 声明「必验:」时，cm-ai 启用合同并收录任务里的脚本，
+// cm-prd 也要把需求文本交给同一函数，不能再报缺检查。
+test('rule 7 reads requirements like cm-ai: a 必验 on the linked AC enables the task 运行 script',()=>{
+  const draft=requirements=>({draftDigest:'f'.repeat(64),features:[{directory:'1.walk',name:'walk',documents:[
+    {path:'requirements.md',content:requirements},{path:'design.md',content:'## 方案摘要\nx'},
+    {path:'tasks.md',content:['- [ ] T-001: Build','  - 范围: `src/a.js`, `scripts/check-walk.sh`','- [ ] T-002: Walk（AC-001）','  - 范围: `docs/qa.md`',
+      '  - 开发: 会话','  - 运行: `sh scripts/check-walk.sh`','','## 依赖关系','- T-002 依赖 T-001',''].join('\n')}]}]});
+  const missing=requirements=>checkPrdDraftMechanics(draft(requirements),{rules:PRD_SELF_CHECK_RULES}).findings
+    .filter(item=>item.code==='session_task_evidence_missing').length;
+  assert.equal(missing('## 功能需求\n1. [F-001] Walk\n- [ ] [AC-001] Walk it.\n  - 必验: 走查核对'),0);
+  assert.equal(missing('## 功能需求\n1. [F-001] Walk\n- [ ] [AC-001] Walk it.'),1,'without the marker the 运行 line stays off, as in cm-ai');
+});
+// 防回归（审查 r2 阻断 2）：规则 7 首版（40806f2，未发布）文案落盘的报告，换了文案后仍能复验。
+test('a rule-7 report recorded with the first hint wording still matches; any other wording does not',()=>{
+  const report=checkPrdDraftMechanics(walkDraft([]),{rules:PRD_SELF_CHECK_RULES});
+  const reword=text=>({...report,findings:report.findings.map(item=>item.code==='session_task_evidence_missing'
+    ?{...item,reason:{...item.reason,expected:text}}:item)});
+  const first='在会话任务下写一行 - 必跑检查: `sh scripts/check-{功能}-walkthrough.sh`（脚本列入本任务或更早任务的范围）。'
+    +'脚本核对走查文件里本任务的每个 AC 编号都有观察记录，且记录引用的截图或日志路径真实存在，缺一项就非零退出；'
+    +'`test -f`、`ls` 这类只看走查文件在不在的命令不算';
+  assert.ok(matchesPrdDraftMechanics(walkDraft([]),report));
+  assert.ok(matchesPrdDraftMechanics(walkDraft([]),reword(first)));
+  assert.ok(!matchesPrdDraftMechanics(walkDraft([]),reword(`${first}。`)));
+});

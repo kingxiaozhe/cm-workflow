@@ -367,6 +367,41 @@ test('rule-7 failed correction binds sessionEvidence so the failed receipt verif
   assert.equal(summary.riskCard[0].status,'awaiting_human_ruling');
   assert.match(summary.details.risks,/session_task_evidence_missing/);
 });
+// 防回归（审查 r2 阻断 1）：规则 1–6 的修正检查输入摘要必须与旧版逐字节相同。旧版写下开始记录与结果、
+// 进程在回执前退出，升级后同规格同决定恢复不能报 prd_check_inputs_changed。
+for(const rules of [5,6])test(`an in-flight rule-${rules} disposition recorded by the old version resumes after the upgrade`,async t=>{
+  const {digest}=await import('../runtime/js/cm-ai/effect-contract.mjs');
+  const tasks=rules===5?SESSION_TASKS:'- [ ] T-001: Guide\n  - 范围: `README.md`';
+  const f=fixture(t,{stage:'split',finding:true,tasks,rules,testCases:true});f.save();
+  const correction=await createPrdCorrectionOwner({correct:async({documents})=>({
+    documents:documents.map(doc=>({path:doc.path,content:doc.content+(doc.path.endsWith('/design.md')?'\nCorrection':'')})),
+    decisions:[{id:'R1',status:'applied',evidence:['Saved original correction'],changedPaths:['1.guide/design.md']}]
+  })})({...f.args},new AbortController().signal);
+  Object.assign(f.args,structuredClone({decisions:correction.decisions,artifacts:correction.artifacts}));
+  // The manual edit adds an uncovered NOT_APPLICABLE AC (exempt only under rules 5/6) and an unscoped task.
+  for(const [file,content] of [['1.guide/tasks.md',`${tasks}\n- [ ] T-009: Unscoped`],
+    ['1.guide/requirements.md','## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.\n- [ ] [AC-002] NOT_APPLICABLE: 本期不做']]){
+    fs.writeFileSync(path.join(f.args.specs,file),content);
+    f.args.artifacts.find(a=>a.path===file).sha256=sha(fs.readFileSync(path.join(f.args.specs,file)));
+    f.args.decisions[0].changedPaths.push(file);
+  }
+  const owner=createPrdDispositionOwner({checkContext:async()=>{throw Error('must_not_dispatch');}});
+  const first=await owner(f.args,new AbortController().signal);
+  assert.equal(first.gate.disposition,'self_check_failed');
+  assert.ok(!first.mechanicalSelfCheck.findings.some(item=>item.code==='acceptance_test_coverage_missing'),'the exemption applied');
+  const reviews=path.join(f.args.specs,'.reviews'),rewrite=(name,value)=>fs.writeFileSync(path.join(reviews,name),JSON.stringify(value)+'\n',{mode:0o600});
+  const input=JSON.parse(fs.readFileSync(f.receipt)).correction_check.input;
+  // The old version's input: the rule-4 shape, without the options rule 7 added.
+  for(const key of ['inapplicableAcceptance','sessionEvidence','sessionEvidenceExempt'])delete input.draft[key];
+  const start={...JSON.parse(fs.readFileSync(path.join(reviews,'prd-guide-split-correction-check-start.json'))),inputDigest:digest(input)};
+  const result={...JSON.parse(fs.readFileSync(path.join(reviews,'prd-guide-split-correction-check-result.json'))),startDigest:digest(start)};
+  rewrite('prd-guide-split-correction-check-start.json',start);rewrite('prd-guide-split-correction-check-result.json',result);
+  fs.unlinkSync(f.receipt);
+  const resumed=await owner(f.args,new AbortController().signal);
+  assert.equal(resumed.gate.disposition,'self_check_failed');
+  assert.equal(JSON.parse(fs.readFileSync(f.receipt)).correction_check.input.draft.inapplicableAcceptance,undefined);
+  assert.equal((await humanSummary()(f.args.specs)).riskCard[0].status,'awaiting_human_ruling');
+});
 for(const rules of [4,3])test(`summary holds a rule-4 save to its session-task checks (rules ${rules})`,async t=>{
   const clean=fixture(t,{stage:'split',tasks:SESSION_MARKS.multiple,rules});clean.save();
   assert.equal(recordPrdHostDisposition(clean.args).gate.disposition,'no_findings');
