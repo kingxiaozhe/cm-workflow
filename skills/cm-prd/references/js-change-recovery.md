@@ -165,14 +165,14 @@ callId/requestDigest必须绑定active中的未知调用，evidence不能为空�
 ### 已记录但被拒的应答：作废后重问
 
 应答先记录、后校验，所以被拒的应答每次 `resume` 都会原样重放、原样失败（真实会话 prd-4b8e48aa：change 模式 prd_generate 卡在未提交）。
-只针对 active 中**最后一个已记录**的应答（不含 prd_review、prd_correct），可显式作废后在同一待定操作下重问：
+只针对 active 中**最后一个已记录**的应答（不含 prd_review；prd_correct 见本节末），可显式作废后在同一待定操作下重问：
 
 ```json
 {"requestId":"discard-1","operation":"resume","resolution":{"callId":"status原值","requestDigest":"status原值","discard":true,"evidence":"为何被拒（单行原因）"}}
 ```
 
 宿主在会话存档追加 `discardedAnswers` 记录（操作、kind、callId、requestDigest、被拒结果的摘要、evidence 摘要），从 active 移除这条应答，再重放同一操作：之前已记录的应答照常重放，被作废的那次重新发 host_request。
-同一会话每种 kind 最多作废 2 次，超过报 `prd_answer_discard_limit`；prd_review 报 `prd_review_recovery_required`（见下节），prd_correct 报 `prd_correction_recovery_required`（走修正存档恢复）。
+同一会话每种 kind 最多作废 2 次，超过报 `prd_answer_discard_limit`；prd_review 报 `prd_review_recovery_required`（见下节）。prd_correct 只在新会话、修正存档未写且原答复仍过不了同一检查时可作废（问题 7）；其余报 `prd_correction_recovery_required`（走修正存档恢复）。
 
 ### prd_review 单次审查的放弃与重审
 

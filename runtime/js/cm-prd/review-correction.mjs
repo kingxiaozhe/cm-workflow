@@ -38,9 +38,40 @@ function inspectProposal(specs,review,proposal){
   }else{
     const mechanics=checkPrdDraftMechanics({draftDigest:digest(after),features:[{directory:feature,name,documents}]},
       prdTaskScopeOptions(specs,feature));
-    need(mechanics.status==='mechanical_subset_passed','prd_correction_mechanics_failed');
+    try{need(mechanics.status==='mechanical_subset_passed','prd_correction_mechanics_failed');}
+    catch(error){
+      // Rule code, feature and file only: never the proposed content (dogfood 2026-12-01 问题 7).
+      error.failedChecks=mechanics.findings.map(item=>({feature:item.feature,code:item.code,
+        ...(typeof item.reason?.field==='string'?{field:item.reason.field}:{})}));
+      throw error;
+    }
   }
   return {after,plan};
+}
+const originalArchive=(stage,feature)=>`.reviews/prd-${feature.replace(/^\d+\./,'')}-${stage}-correction.md`;
+// Read-only pre-check for drivers: the same proposal inspection prd_correct runs before any write
+// (same review, prdTaskScopeOptions and mechanics). Reports refusal codes and file names, never content.
+export function previewPrdCorrectionProposal({specs,stage,feature,proposal}){
+  const review=narrowCorrectionReview({specs,stage,feature})??inspectPrdFindings({specs,stage,feature});
+  try{inspectProposal(specs,review,proposal);}
+  catch(error){
+    if(typeof error?.code!=='string')throw error;
+    return json({status:'refused',reason:error.code,...(error.failedChecks?{failedChecks:error.failedChecks}:{})});
+  }
+  return json({status:'passed'});
+}
+// A recorded original prd_correct answer the host refused may be discarded and asked again only while
+// no correction archive exists (it is written before any spec write, so nothing on disk changed) and
+// the recorded answer still fails the same inspection. A passing answer is replayed, never re-asked.
+export function assertPrdCorrectionRefused({specs,stage,feature,proposal}){
+  need(readCmInitSource(specs,originalArchive(stage,feature))===null,'prd_correction_recovery_required');
+  const review=inspectPrdFindings({specs,stage,feature});
+  need(review.gate.outcome==='resume_disposition'&&review.verdict!=='blocked','prd_correction_recovery_required');
+  let refused=null;
+  try{inspectProposal(specs,review,json(proposal,256*1024));}
+  catch(error){refused=typeof error?.code==='string'?error.code:null;}
+  need(refused!==null,'prd_correction_recovery_required');
+  return refused;
 }
 
 export function createPrdCorrectionOwner({correct}){

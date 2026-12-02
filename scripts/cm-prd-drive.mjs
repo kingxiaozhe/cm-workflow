@@ -49,7 +49,7 @@ import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
 import {prdAiDraftPolicy,prdAiDraftAskedIds,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
-import {assertPrdNarrowDispositionReady,narrowCorrectionReview} from '../runtime/js/cm-prd/review-correction.mjs';
+import {assertPrdNarrowDispositionReady,narrowCorrectionReview,previewPrdCorrectionProposal} from '../runtime/js/cm-prd/review-correction.mjs';
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 
 // PLAN.liveEvidence: fresh current-session evidence; see docs/live-evidence-drivers.md.
@@ -156,8 +156,8 @@ function load(){
       // discard: re-ask the last recorded answer the host refused (its answer file is preflighted below).
       if(v.discard===true){
         if(!pending||pending.requestDigest!==v.requestDigest||!nonempty(v.evidence)||Object.hasOwn(v,'result')
-          ||!Object.hasOwn(pending,'result')||state.active.calls.at(-1)!==pending||['prd_review','prd_correct'].includes(pending.kind))
-          stop(2,'discard 只能作废最后一个已记录且被拒的应答（不含 prd_review、prd_correct），需要 callId/requestDigest/evidence');
+          ||!Object.hasOwn(pending,'result')||state.active.calls.at(-1)!==pending||pending.kind==='prd_review')
+          stop(2,'discard 只能作废最后一个已记录且被拒的应答（不含 prd_review；prd_correct 由宿主核对未写存档且原答复确被拒收），需要 callId/requestDigest/evidence');
       }else if(v.abandonReview===true){
         if(!pending||pending.kind!=='prd_review'||pending.requestDigest!==v.requestDigest||!nonempty(v.evidence)||Object.hasOwn(v,'result')
           ||!plan.permissions?.includes('--allow-review-write')||!plan.permissions?.includes('--allow-review-abandon'))
@@ -332,8 +332,14 @@ function validate(kind,value,ctx){
     const artifacts=value.documents.map(doc=>({path:doc.path,sha256:createHash('sha256').update(doc.content).digest('hex')}));
     try{inspectPrdDispositionPlan(review,value.decisions,artifacts);}
     catch(e){fail('correct.json 决定或修改范围无效',e.code??e.message);}
+    // dogfood 2026-12-01 问题 7: the host's own pre-write inspection (prdTaskScopeOptions + mechanics),
+    // run read-only before launch. Only rule codes and file names are reported, never content.
+    let preview;try{preview=previewPrdCorrectionProposal({specs:ctx.specs,stage:ctx.request.stage,feature:ctx.request.feature,proposal:value});}
+    catch(e){fail('correct.json 预检无法读取原审查',e.code??e.message);}
+    if(preview.status!=='passed')stop(2,`correct.json 过不了宿主的修正检查（${preview.reason}）`
+      +(preview.failedChecks?.length?`：${preview.failedChecks.map(item=>`${item.field??item.feature} ${item.code}`).join('；')}`:''));
     // AI-draft: a correction keeps the decision lines and the technical-decision table. The host
-    // cannot discard a recorded prd_correct answer, so the driver refuses it before launch.
+    // discards a recorded prd_correct answer only after a pre-write refusal, so the driver refuses it before launch.
     // The whole current batch: decisions may be recorded in another feature; this
     // feature's corrected documents replace its saved ones.
     // Saved bytes only (a missing file is empty, never the session snapshot); the saved

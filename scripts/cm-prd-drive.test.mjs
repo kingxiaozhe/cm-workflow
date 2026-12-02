@@ -96,6 +96,36 @@ test('real host: start, draft, read-only status, and a command-backed self-check
   assert.equal(checked.json.result.stage,'self_check_reported_passed');
   assert.match(checked.json.result.contextCheck.features[0].checks[0].evidence[0],/exited 0/);
 });
+// dogfood 2026-12-01 问题 7: the driver runs the host's own correction inspection before launch,
+// so a proposal the host would record and then refuse never reaches the session.
+test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前就拦下并只报文件名与规则码',async t=>{
+  const {preparePrdReview}=await import('../runtime/js/cm-prd/review-preparation.mjs');
+  const {publishPrdReview}=await import('../runtime/js/cm-prd/review-publication.mjs');
+  const {claimPrdReview}=await import('./cm-prd-review-gate.mjs');
+  const {recordPrdTaskScopes}=await import('../runtime/js/cm-prd/task-scope-record.mjs');
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);f.plan.session=start.json.result.runId;
+  const feature='1.guide',documents=draft.features[0].documents;
+  fs.mkdirSync(path.join(f.project,feature));
+  for(const doc of documents)fs.writeFileSync(path.join(f.project,feature,doc.path),doc.content,{mode:0o600});
+  recordPrdTaskScopes(f.project,[{directory:feature,name:'guide',documents}],{},{});
+  const prepared=preparePrdReview({specs:f.project,stage:'split',feature,draft:{draftDigest:'a'.repeat(64),features:[{name:'guide',directory:feature,documents}]}});
+  claimPrdReview({...prepared.paths,package_sha256:prepared.packageDigest});
+  publishPrdReview({specs:f.project,reviewPackage:prepared.reviewPackage,packageDigest:prepared.packageDigest,authorContextId:'author',
+    response:{reviewer:'codex-subagent',contextId:'reviewer',independent:true,at:'2026-09-08T00:00:00.000Z',
+      result:{verdict:'changes_requested',packageDigest:prepared.packageDigest,examinedPaths:documents.map(doc=>`${feature}/${doc.path}`).sort(),
+        findings:[{id:'R1',severity:'P2',path:`${feature}/design.md`,message:'Clarify design',evidence:'Synthetic'}],summary:'Synthetic review'}}});
+  f.write('correct.json',{decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:[`${feature}/design.md`,`${feature}/tasks.md`]}],
+    documents:documents.map(doc=>({path:`${feature}/${doc.path}`,content:doc.path==='design.md'?doc.content+'\nSecret clarified text'
+      :doc.path==='tasks.md'?'- [ ] T-001: Update guide':doc.content}))});
+  const before=fs.readFileSync(f.store(f.plan.session)).toString();
+  const run=f.drive('correct_findings',{permissions:['--allow-spec-write','--allow-review-write'],hostContext:'author',
+    request:{stage:'split',feature}});
+  assert.equal(run.status,2,run.stderr);
+  assert.match(run.stderr,/prd_correction_mechanics_failed.*1\.guide\/tasks\.md task_scope_missing/);
+  assert.doesNotMatch(run.stderr,/Secret clarified text/);
+  assert.equal(fs.readFileSync(f.store(f.plan.session)).toString(),before,'nothing recorded in the session');
+});
 test('preflight refuses missing and malformed answers before creating a session',t=>{
   const f=fixture(t);const missing=f.drive('start');assert.equal(missing.status,2);assert.match(missing.stderr,/analyze\.json/);
   assert.equal(fs.existsSync(path.join(f.project,'.reviews/prd-sessions')),false);

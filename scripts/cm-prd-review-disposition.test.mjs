@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {publishPrdReview} from '../runtime/js/cm-prd/review-publication.mjs';
 import {recordPrdHostDisposition,createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
-import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection} from '../runtime/js/cm-prd/review-correction.mjs';
+import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,previewPrdCorrectionProposal,assertPrdCorrectionRefused} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
 import {claimPrdReview} from './cm-prd-review-gate.mjs';
 import {recordPrdTaskScopes} from '../runtime/js/cm-prd/task-scope-record.mjs';
@@ -218,6 +218,26 @@ for(const recorded of [true,false])test(`correction cannot drop a recorded task 
   if(recorded){await assert.rejects(run,/prd_correction_mechanics_failed/);
     assert.equal(fs.readFileSync(path.join(args.specs,'1.guide/tasks.md'),'utf8'),SCOPED_TASKS);}
   else assert.equal((await run).status,'correction_saved');
+});
+
+// dogfood 2026-12-01 问题 7: the driver pre-check runs the same inspection read-only, and a refused
+// answer is provably refused only while no archive exists; a passing answer is never re-asked.
+test('问题7: 修正预检与 prd_correct 同一检查；被拒证明只在存档未写且答复仍不过时成立',t=>{
+  const {args,save}=fixture(t,{stage:'split',finding:true,scoped:true});save();
+  const proposal=dropScope=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],
+    changedPaths:['1.guide/design.md',...(dropScope?['1.guide/tasks.md']:[])]}],
+  documents:args.artifacts.map(item=>{const content=fs.readFileSync(path.join(args.specs,item.path),'utf8');
+    return {path:item.path,content:item.path.endsWith('/design.md')?content+'\nSecret clarified text':dropScope&&item.path.endsWith('/tasks.md')?'- [ ] T-001: Guide':content};})});
+  const input={specs:args.specs,stage:'split',feature:'1.guide'};
+  const refused=previewPrdCorrectionProposal({...input,proposal:proposal(true)});
+  assert.deepEqual(refused,{status:'refused',reason:'prd_correction_mechanics_failed',
+    failedChecks:[{feature:'1.guide',code:'task_scope_missing',field:'1.guide/tasks.md'}]});
+  assert.doesNotMatch(JSON.stringify(refused),/Secret clarified text/);
+  assert.deepEqual(previewPrdCorrectionProposal({...input,proposal:proposal(false)}),{status:'passed'});
+  assert.equal(assertPrdCorrectionRefused({...input,proposal:proposal(true)}),'prd_correction_mechanics_failed');
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:proposal(false)}),{code:'prd_correction_recovery_required'});
+  fs.writeFileSync(path.join(args.specs,'.reviews/prd-guide-split-correction.md'),'archive',{mode:0o600});
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:proposal(true)}),{code:'prd_correction_recovery_required'});
 });
 
 // F2: a saved correction whose single check fails must still reach the human.

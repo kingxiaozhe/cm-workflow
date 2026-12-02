@@ -14,7 +14,7 @@ import {runPrdHostReview,validatePrdReviewMode} from '../runtime/js/cm-prd/revie
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
 import {savePrdDraft,savePrdDesign,savePrdPromotedDraft} from '../runtime/js/cm-prd/draft-save.mjs';
-import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost,recordPrdNarrowUserDecisionHost} from '../runtime/js/cm-prd/review-correction.mjs';
+import {createPrdCorrectionOwner,assertPrdCorrectionRefused,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost,recordPrdNarrowUserDecisionHost} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
 import {PRD_AI_DRAFT_POLICY,PRD_AI_DRAFT_REFUSALS,PRD_AI_DRAFT_CORRECT_INSTRUCTIONS,prdAiDraftAskedIds} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.mjs';
@@ -68,7 +68,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       output.write('replace_inputs {requestId,operation,approved:true,reason,successorSpecs,successorSessionId} ends a changed-input batch with immutable history; read_batch/status remain available. Start the bound fresh specs root with --session SUCCESSOR_ID --predecessor ABSOLUTE_RECEIPT_PATH. No approvals transfer.\n');
       output.write('New and --change SELECTOR share this host. --session prd-ID resumes a durable local conversation; obtain runId from status. resume {requestId,operation,resolution:null|{callId,requestDigest,result,evidence}} consumes only the original host result, never re-dispatches an unknown call. decision {requestId,operation,proposalDigest,approved,allowUserCaseChanges} confirms an exact change proposal; save_draft archives and writes awaiting_review. prepare_revision {requestId,operation,reason} revises the saved current batch with original review history retained; no review counters reset.\n');
       output.write('resume also accepts resolution:{callId,requestDigest,abandon:true,evidence} with result absent: discard the entire pending operation and restore its before checkpoint, only if no call is prd_review. Explicit cancel is terminal: checkpoint cancelled and active cleared; resume cannot continue it. Session failures return {status:blocked,reason,recovery,completionAuthorized:false} (2026-09-17 dogfood: cancelled checkpoint retained active and hid recovery errors).\n');
-      output.write('resume resolution:{callId,requestDigest,discard:true,evidence} discards the last RECORDED answer the host then refused (not prd_review/prd_correct), keeps an append-only discardedAnswers record and asks that call again under the same pending operation; at most 2 per call kind in a session. resolution:{callId,requestDigest,abandonReview:true,evidence} needs --allow-review-write and --allow-review-abandon: only for a pending final_review whose prd_review result was lost or fails publication, it releases the gate claim into prd-<feature>-<stage>-dispatch-abandoned-N.json (at most 2 per feature and stage), records abandonedReviews and restores the before checkpoint; then send final_review again for a fresh independent review. A recorded result that would publish is never abandoned.\n');
+      output.write('resume resolution:{callId,requestDigest,discard:true,evidence} discards the last RECORDED answer the host then refused (not prd_review; prd_correct only in a session created with correctionDiscard, while no correction archive exists and the recorded proposal still fails the same inspection), keeps an append-only discardedAnswers record and asks that call again under the same pending operation; at most 2 per call kind in a session. resolution:{callId,requestDigest,abandonReview:true,evidence} needs --allow-review-write and --allow-review-abandon: only for a pending final_review whose prd_review result was lost or fails publication, it releases the gate claim into prd-<feature>-<stage>-dispatch-abandoned-N.json (at most 2 per feature and stage), records abandonedReviews and restores the before checkpoint; then send final_review again for a fresh independent review. A recorded result that would publish is never abandoned.\n');
       output.write('promote_design {requestId,operation,draftDigest,reason} moves an unreviewed full draft to design while preserving draft and self-check rounds. Saved drafts require complete exact original bytes with private permissions; partial/conflicting saves, prior review and exhausted rounds are rejected. Saved task revisions archive both versions before replacement; no approval is implied.\n');
       output.write('select_design_reviews {requestId,operation,draftDigest,risks:[{feature,signals,evidence}]} at design_ready freezes host-reported Step 9.5 risks for every feature. Only high-risk features may request design review; low-risk exact saved designs continue without it. Not approval; existing attempts cannot be downgraded.\n');
       output.write('plan_design {requestId,operation,text} generates requirements/design only. design_ready permits save_design with --allow-spec-write and original design review. After original design disposition, advance generates tasks from the exact current design, then original self-check/save_draft. No approval is implied.\n');
@@ -348,8 +348,14 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         need(!reviewController.signal.aborted&&session.state.checkpoint?.analysis?.stage!=='cancelled'
           &&session.state.checkpoint?.change?.stage!=='cancelled','cancelled');
         if(request.resolution?.discard===true){
-          const {operation:discardedOperation,kind,callId,evidence}=session.discardAnswer(request.resolution);
-          record({event:'decision',phase:'recovery',data:{operation:discardedOperation,kind,callId,evidence,outcome:'answer_discarded'}});
+          // dogfood 2026-12-01 问题 7: a refused original correction is re-asked only when nothing was written.
+          const active=session.state.active,target=active?.calls.find(item=>item.callId===request.resolution.callId);
+          let refusal=null;
+          if(target?.kind==='prd_correct'&&Object.hasOwn(target,'result')&&active.request.operation==='correct_findings')
+            refusal=assertPrdCorrectionRefused({specs:admission.specs,stage:active.request.stage,feature:active.request.feature,proposal:target.result});
+          const {operation:discardedOperation,kind,callId,evidence}=session.discardAnswer(request.resolution,{correctionRefused:refusal!==null});
+          record({event:'decision',phase:'recovery',data:{operation:discardedOperation,kind,callId,evidence,outcome:'answer_discarded',
+            ...(refusal?{refusal}:{})}});
         }else if(request.resolution?.abandonReview===true){
           need(reviewAbandonEnabled,'prd_review_abandon_not_enabled');
           const active=session.state.active,call=active?.calls.find(item=>item.callId===request.resolution.callId);
@@ -435,6 +441,15 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       catch(cause){
         if(sessionFailureCodes.has(cause?.code)||PRD_AI_DRAFT_REFUSALS.includes(cause?.code))return {status:'blocked',reason:cause.code,
           recovery:status().recovery,completionAuthorized:false};
+        // dogfood 2026-12-01 问题 7: say which checks refused the correction (codes and file names only) and the exit.
+        if(cause?.code==='prd_correction_mechanics_failed'&&Array.isArray(cause.failedChecks)){
+          const recovery=status().recovery,last=recovery?.calls.at(-1);
+          return {status:'blocked',reason:cause.code,failedChecks:cause.failedChecks,recovery,
+            ...(last?.kind==='prd_correct'&&session.state.correctionDiscard!==undefined?{guidance:{
+              summary:'修正稿没过机械检查，宿主没有写任何规格文件。',
+              nextStep:`按 failedChecks 修好修正稿，再发 resume，resolution 填 {callId:${last.callId},requestDigest:${last.requestDigest},discard:true,evidence:原因}，宿主会重问一次 prd_correct。`,
+              authorizationGranted:false}}:{}),completionAuthorized:false};
+        }
         throw cause;
       }
     }};
