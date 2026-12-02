@@ -71,8 +71,6 @@ node scripts/cm-model-setup.mjs inspect-run --input {RUN.json}
 ## 中断与兼容边界
 
 新模式按代码根持有现有 SQLite lease，并首次把代码根绑定到唯一规格根。
-换到新规格根时，只有旧规格根在该代码根上的运行都已了结（无未知外部调用、无仍在写入的运行，旧 lease 空闲）才自动改绑；
-旧规格根缺失或无法核对时报 `external_code_specs_conflict`，旧运行有未结调用时报 `external_prior_attempt_unresolved`，绑定保持不变。
 并行 batch 成员各自绑定隔离工作树，未完成的阻断成员保持原工作树及 run，不走第二代 fallback。
 同一候选执行器不能用换 runId、关闭新旗标、supersede 或换规格根绕过未知调用；
 尚无可信终态的外部开发取消也不能作为重派依据。只读核对原调用，不改旧记录。
