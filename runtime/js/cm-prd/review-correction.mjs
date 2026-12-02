@@ -270,7 +270,7 @@ export function assertPrdNarrowDispositionReady({specs,feature,pendingSplit=null
   need(status==='approved'||status==='user_accepted','prd_narrow_review_pending');
   const acceptedRisks=narrowAcceptedRisks(found.state);
   return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions,acceptedRisks,
-    ...(acceptedRisks?{decisionSha256:sha(readCmInitSource(specs,`.reviews/${narrowNames(feature).decision}`))}:{})};
+    ...(acceptedRisks?{decisionSha256:found.state.userDecisionSha256}:{})};
 }
 export function recordPrdNarrowUserDecisionHost({specs,feature,packageDigest,input,authorContextId,writeEnabled}){
   assertPrdBatchActive(specs,[feature]);
@@ -289,7 +289,9 @@ export function prdNarrowUserDecisionEvidence({specs,feature}){
   // After the design receipt a saved split correction may change design.md; the chain is checked at the decided bytes.
   const found=narrowFound({specs,feature,designSha256});need(found,'prd_narrow_requires_original_correction');
   const risks=narrowAcceptedRisks(found.state);need(risks,'prd_narrow_record_invalid');
-  return {path:`.reviews/${name}`,sha256:sha(bytes),risks};
+  // Bind the validated record; bytes that changed between the two reads are refused, not shown.
+  need(found.state.userDecisionSha256===sha(bytes),'prd_narrow_record_invalid');
+  return {path:`.reviews/${name}`,sha256:found.state.userDecisionSha256,risks};
 }
 
 async function narrowCorrection({specs,feature,correct,attempts,signal}){
@@ -375,6 +377,6 @@ export function assertNarrowReceiptAllowed({specs,slug,findingCount,unresolvedCo
     need(findingCount===decisions.length&&unresolvedCount===decisions.filter(item=>item.status==='escalated').length,
       'prd_narrow_disposition_decisions_changed');
     // Every receipt writer binds the user's accept-risks decision it released on (review r2: the record CLI omitted it).
-    return found.state.phase.status==='user_accepted'?sha(readCmInitSource(specs,`.reviews/${names.decision}`)):null;
+    return found.state.phase.status==='user_accepted'?found.state.userDecisionSha256:null;
   }catch(error){throw typeof error?.code==='string'&&error.code.startsWith('prd_narrow_')?error:invalid();}
 }

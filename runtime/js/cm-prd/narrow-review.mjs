@@ -186,7 +186,9 @@ export function inspectPrdNarrowState({specs,feature,packageDigest,base,currentD
     else need(false,rounds.length===0&&currentDesignSha256===base.originalDesignSha256&&base.originalDesignSha256!==base.designSha256
       ?'prd_narrow_original_correction_incomplete':'prd_narrow_design_changed');
   }
-  return {feature,packageDigest,phase,rounds,tipDesignSha256:tip,priorDigest:prior,currentDesignSha256,userDecision:decision};
+  // readReview enforced canonical bytes, so this hash is of exactly the record validated above (review r3: no second read).
+  return {feature,packageDigest,phase,rounds,tipDesignSha256:tip,priorDigest:prior,currentDesignSha256,userDecision:decision,
+    userDecisionSha256:decision===null?null:sha(Buffer.from(JSON.stringify(decision)+'\n'))};
 }
 
 export function narrowPublicState(state){
