@@ -115,6 +115,43 @@ function repetitionReport(rows){
   return {status:groups.size?'observed':'unavailable',groups:repeated,unrecognizedEvents:unrecognized,
     commandReexecution:'unavailable',interpretation:'Repeated recorded starts/claims only; necessity, command equality and waste are not inferred.'};
 }
+// cm-fix step timing (diagnostic step_timing rows, recorded since 2026-12-01).
+// Host time is each operation's own duration; the gap before a call is time the
+// session spent on that stage outside the host (its own diagnosis or coding) or
+// waiting for a person. The two together cover the run from its first timed call.
+const FIX_TOKEN=/^[a-z0-9_]{1,80}$/;
+function fixStepReport(rows){
+  const runs=new Map();let invalid=0;
+  for(const row of rows){
+    if(row.workflow!=='cm-fix'||row.event!=='step_timing')continue;
+    const start=timestamp(row.started_at),end=timestamp(row.ended_at);
+    if(!label(row.run_id)||typeof row.operation!=='string'||!FIX_TOKEN.test(row.operation)||typeof row.stage_before!=='string'
+      ||!FIX_TOKEN.test(row.stage_before)||!['returned','failed'].includes(row.outcome)||start===null||end===null||end<start){invalid++;continue;}
+    if(!runs.has(row.run_id))runs.set(row.run_id,[]);
+    runs.get(row.run_id).push({stage:row.stage_before,operation:row.operation,outcome:row.outcome,start,end});
+  }
+  const stages=new Map();let hostMs=0,gapMs=0,overlaps=0;
+  const stage=(runId,name)=>{
+    const id=key([runId,name]);
+    if(!stages.has(id))stages.set(id,{runId,stage:name,hostMs:0,gapMs:0,calls:0,failed:0});
+    return stages.get(id);
+  };
+  for(const [runId,steps] of runs){
+    steps.sort((a,b)=>a.start-b.start);let previousEnd=null;
+    for(const step of steps){
+      const entry=stage(runId,step.stage),host=step.end-step.start;
+      entry.hostMs+=host;entry.calls++;entry.failed+=Number(step.outcome==='failed');hostMs+=host;
+      if(previousEnd!==null){
+        // Overlapping calls (two processes at once) leave the gap unknown, never negative.
+        if(step.start>=previousEnd){entry.gapMs+=step.start-previousEnd;gapMs+=step.start-previousEnd;}else overlaps++;
+      }
+      previousEnd=Math.max(previousEnd??step.end,step.end);
+    }
+  }
+  return {status:runs.size?(invalid||overlaps?'partial':'observed'):'unavailable',runs:runs.size,invalidRows:invalid,overlappingCalls:overlaps,
+    hostMs:runs.size?hostMs:null,gapMs:runs.size?gapMs:null,stages:[...stages.values()],
+    scope:'Time before the first timed call and after the last one is not covered; a gap may include waiting for a person.'};
+}
 // Process facts recorded since 2026-11-28; older logs simply have none of them.
 function processReport(rows){
   const waits=[],kinds={};let approvals=0;
@@ -160,10 +197,10 @@ export function analyzeRunRows(input,{runId=null}={}){
     if(runId===null||row.run_id===runId)rows.push(row);
   }
   if(runId!==null&&!rows.length)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
-  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows);
+  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(rows);
   return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...new Set(rows.map(x=>x.run_id))],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
-    usage,timing,repetitions,process,
+    usage,timing,repetitions,process,fixSteps,
     authority:'Diagnostic observations only; no acceptance, completion, deployment or permission decision.'};
 }
 export function inspectRunAnalysis({specs,runId=null}){
@@ -181,6 +218,13 @@ export function runAnalysisLines(report){
   if(t.activeIntervalUnionMs!==null)lines.push(`已观测活动区间并集：${t.activeIntervalUnionMs} ms；等待时长未知，重叠阶段不相加。`);
   for(const stage of t.stages)lines.push(`${stage.runId} / ${stage.stage}：${stage.durationMs} ms${stage.combinedSegments?'（含共享调用区间）':''}；结束事件 ${Object.entries(stage.outcomes).map(([outcome,count])=>`${outcome}=${count}`).join(', ')}`);
   if(t.specActiveMs!==null)lines.push(`规格阶段已观测活动时长：${t.specActiveMs} ms（${t.specRuns} 个规格运行）`);
+  const f=report.fixSteps;
+  if(f.status!=='unavailable'){
+    const min=ms=>`${(ms/60000).toFixed(1)} 分钟`;
+    lines.push(`cm-fix 步骤耗时：${f.status}；宿主执行合计 ${min(f.hostMs)}，调用之间（会话自己干活或等人）合计 ${min(f.gapMs)}${f.invalidRows?`；无效记录 ${f.invalidRows} 条`:''}${f.overlappingCalls?`；重叠调用 ${f.overlappingCalls} 次未计间隔`:''}`);
+    for(const step of f.stages)lines.push(`${step.runId} / ${step.stage}：宿主 ${min(step.hostMs)}，调用前 ${min(step.gapMs)}；调用 ${step.calls} 次${step.failed?`，失败 ${step.failed} 次`:''}`);
+    lines.push('第一次计时调用之前、最后一次之后的时间不在统计内。');
+  }
   const p=report.process;
   lines.push(p.approvals.count?`规格审批：${p.approvals.count} 次；已记录等待 ${p.approvals.observedWaits} 次，合计 ${p.approvals.totalWaitMs??'未知'} ms，中位 ${p.approvals.medianWaitMs??'未知'} ms，最长 ${p.approvals.maxWaitMs??'未知'} ms`
     :'规格审批：未记录');

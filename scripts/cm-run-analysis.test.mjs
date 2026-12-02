@@ -157,3 +157,47 @@ test('actual check reuse producer writes the row the analysis counts',async t=>{
   assert.equal(row.task,'T-001');assert.equal(row.attempt,2);assert.equal(row.check_count,3);assert.equal(row.feature,'1.example');
   assert.deepEqual(inspectRunAnalysis({specs:dir}).process.checks,{status:'observed',returnedCheckCalls:1,reusedBatches:1});
 });
+
+const fixStep=(operation,stage,start,end,extra={})=>({run_id:'run-fix',workflow:'cm-fix',event:'step_timing',phase:'complete',diagnostic:true,
+  operation,stage_before:stage,outcome:'returned',started_at:`2026-01-01T00:${start}Z`,ended_at:`2026-01-01T00:${end}Z`,...extra});
+test('cm-fix step timing splits host time from the gap before each call, per stage',()=>{
+  const f=analyzeRunRows([fixStep('advance','reproduce','00:00','01:00'),fixStep('repair','repair_required','06:00','06:30'),
+    fixStep('final_review','final_review_required','07:00','15:00',{outcome:'failed'}),fixStep('final_review','final_review_required','16:00','22:00')]).fixSteps;
+  assert.equal(f.status,'observed');assert.equal(f.hostMs,(60+30+480+360)*1000);assert.equal(f.gapMs,(300+30+60)*1000);
+  const repair=f.stages.find(x=>x.stage==='repair_required');assert.deepEqual([repair.hostMs,repair.gapMs,repair.calls],[30000,300000,1]);
+  const review=f.stages.find(x=>x.stage==='final_review_required');assert.deepEqual([review.calls,review.failed,review.gapMs],[2,1,90000]);
+  const lines=runAnalysisLines(analyzeRunRows([fixStep('repair','repair_required','06:00','06:30')]));
+  assert.ok(lines.some(line=>line.startsWith('cm-fix 步骤耗时：observed；宿主执行合计 0.5 分钟')));
+});
+test('cm-fix step timing rejects malformed rows and never counts an overlap as a negative gap',()=>{
+  const f=analyzeRunRows([fixStep('repair','repair_required','00:00','05:00'),fixStep('regression','regression_required','03:00','04:00'),
+    fixStep('bad op','x','00:00','01:00'),fixStep('repair','repair_required','02:00','01:00'),fixStep('repair','Stage','00:00','01:00')]).fixSteps;
+  assert.equal(f.status,'partial');assert.equal(f.invalidRows,3);assert.equal(f.overlappingCalls,1);assert.equal(f.gapMs,0);
+  assert.equal(analyzeRunRows([]).fixSteps.status,'unavailable');
+  assert.ok(!runAnalysisLines(analyzeRunRows([])).some(line=>line.startsWith('cm-fix')));
+});
+test('actual cm-fix host writes one diagnostic timing row per timed operation, never changing results',async t=>{
+  const dir=fixture(t,[]),code=path.join(dir,'code');fs.mkdirSync(code);
+  const identity={repositoryId:'analysis-fixture',runId:'run-fix-host',taskId:'T-FIX-sample',attempt:1};
+  const config={specsRoot:dir,identity,reproduction:{cwd:code}};
+  let stage='repair_required';
+  const owner={status:()=>({stage}),repair:()=>{stage='regression_required';return {stage};},
+    runRegression:()=>{throw Object.assign(Error('regression failed'),{code:'fix_regression_failed'});},
+    advance:()=>{throw Object.assign(Error('no run yet'),{code:'fix_reproduction_failed'});}};
+  const {createFixHost}=await import('../runtime/js/cm-fix/host.mjs');
+  const host=createFixHost({owner,config,permissions:['--allow-reproduction','--allow-repair','--allow-regression']});
+  assert.deepEqual(await host.handle({requestId:'r1',operation:'repair'}),{stage:'regression_required'});
+  await assert.rejects(host.handle({requestId:'r2',operation:'regression'}),{code:'fix_regression_failed'});
+  await host.handle({requestId:'r3',operation:'status'});
+  stage='reproduce';await assert.rejects(host.handle({requestId:'r4',operation:'advance'}),{code:'fix_reproduction_failed'});
+  const rows=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.event==='step_timing');
+  assert.deepEqual(rows.map(x=>[x.operation,x.stage_before,x.stage_after,x.outcome,x.diagnostic,x.run_id]),
+    [['repair','repair_required','regression_required','returned',true,'run-fix-host'],
+     ['regression','regression_required','regression_required','failed',true,'run-fix-host']]);
+  assert.ok(Number.isSafeInteger(rows[0].duration_ms)&&rows[0].duration_ms>=0);
+  assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.stages.length,2);
+  // A log that cannot be written leaves the operation's own result untouched.
+  stage='repair_required';
+  const broken=createFixHost({owner,config:{...config,specsRoot:path.join(dir,'missing')},permissions:['--allow-reproduction','--allow-repair']});
+  assert.deepEqual(await broken.handle({requestId:'r5',operation:'repair'}),{stage:'regression_required'});
+});

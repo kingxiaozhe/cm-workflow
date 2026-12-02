@@ -5,10 +5,14 @@ import {startFixRun} from './start.mjs';
 import {digest,need,shape} from '../cm-ai/effect-contract.mjs';
 import {fixArchiveRoot} from './layout.mjs';
 import {fixProgress} from './progress.mjs';
+import {withFixStepTiming} from './step-timing.mjs';
 
 export function createFixHost({owner,config,runtime='codex',reviewRuntime,permissions=[],authority=null,finalAuthority=null,recoveryInvocationId=null,verificationRecoveryAuthorization=null}){
   const extra=new Set(permissions);
-    const host={async handle(request){
+    const host={handle(request){
+      return withFixStepTiming({owner,config,runtime,reviewRuntime,operation:request?.operation},()=>dispatch(request));
+    }};
+    async function dispatch(request){
       shape(request,['requestId','operation',...(request.operation==='resume'?['evidenceFiles']:[]),
         ...(['abandon_step','abandon_review','rediagnose','rerun_blocked_step'].includes(request.operation)&&Object.hasOwn(request,'reason')?['reason']:[]),
         ...(request.operation==='prepare_revision'&&Object.hasOwn(request,'tests')?['tests']:[]),
@@ -102,7 +106,7 @@ export function createFixHost({owner,config,runtime='codex',reviewRuntime,permis
         return owner.advance({authorized:true});
       }
       need(false,'fix_operation_unavailable');
-    }};
+    }
   // In-process sequencing only; every step still uses the original dispatcher
   // and its independently supplied permissions. Unknown/blocked stages stop.
   host.run=async requestId=>{

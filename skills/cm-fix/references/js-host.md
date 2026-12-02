@@ -376,6 +376,15 @@ SKILL 第 7 步单独完成并记 `delivery` 事件。Git/发布/安装都不在
 Skill 第 1 步的单维度探索与 3 个场景/15 分钟上限仍适用；需要改变命令/环境而当前
 owner 配置不能表达时，报告接线缺口，保持原运行身份与权限边界，不在 owner 外补跑或改 journal。
 
+### 步骤计时（只读诊断）
+
+宿主每处理一个操作（`status`、`completion_evidence` 除外）就在运行日志追加一条诊断行
+`step_timing`：操作名、调用前后阶段、成败和起止时间。诊断行不开、不结束、不改指向任何运行，
+写失败只在 stderr 打一行诊断，不影响操作结果。用
+`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} --run-id {RUN_ID}` 查看每个阶段的
+「宿主执行」与「调用前」时长：后者是会话自己诊断、写代码或等人的时间，两者不区分。
+第一次计时调用之前、最后一次之后的时间不在统计内；无 specs 的裸项目暂不汇总。
+
 ## One module-only diagnosis correction
 
 The original owner may only fill omitted modules in a just-completed first diagnosed answer: the original modules must be a strict subset of the exact union of the original frozen walkthrough flow modules. Any original module outside that union is refused; this cannot rename, remove or replace a declared module. This does not change the original configuration, diagnostic record, root cause, plan, affected paths, investigation, reproduction, execution permissions or budgets. It is unavailable after any cause review, observation, test authoring, red test, baseline or repair activity, and cannot be repeated for another declaration.
