@@ -116,10 +116,18 @@ export function inspectPrdSummaryEvidence(specs,{currentFeatures}={}){
         reason:[reviews.split.reason,`self_check_revision:${error.code??error.message}`].filter(Boolean).join('; ')};
     }
     // A user's accept-risks decision after the design narrow-review stop: its blockers must reach the human summary.
-    let narrowDecision=null;
-    try{narrowDecision=prdNarrowUserDecisionEvidence({specs,feature:directory});}catch(error){if(!historical)throw error;}
+    // The design receipt binds the decision it released on; a missing or rewritten decision blocks instead of hiding risks.
+    let narrowDecision=null,narrowProblem=null;
+    try{narrowDecision=prdNarrowUserDecisionEvidence({specs,feature:directory});}catch(error){if(!historical)throw error;narrowProblem=error.code??'invalid';}
     if(narrowDecision)evidenceFiles.push({path:narrowDecision.path,sha256:narrowDecision.sha256});
-    features.push({directory,reviews,cases,...(narrowDecision?{narrowUserDecision:narrowDecision.risks}:{}),...(revision?{selfCheckRevision:{reason:revision.reason,round:revision.round,
+    let bound=null;
+    if(reviews.design?.gate?.outcome==='completed'){
+      const receipt=readCmInitSource(specs,`.reviews/prd-${slug}-design-disposition.json`);
+      try{bound=JSON.parse(receipt.toString('utf8')).narrow_user_decision_sha256??null;}catch{bound=null;}
+    }
+    if(!historical&&(bound??null)!==(narrowDecision?.sha256??null)
+      &&!(bound===null&&reviews.design?.gate?.outcome!=='completed'))narrowProblem='narrow_user_decision_binding_mismatch';
+    features.push({directory,reviews,cases,...(narrowDecision?{narrowUserDecision:narrowDecision.risks}:{}),...(narrowProblem&&!historical?{narrowUserDecisionProblem:narrowProblem}:{}),...(revision?{selfCheckRevision:{reason:revision.reason,round:revision.round,
       changedFiles:revision.features.find(f=>f.directory===directory).changedFiles}}:{}),...(currentFeatures===undefined?{}:{historical})});
   }
   const checked=documents.filter(item=>currentFeatures===undefined||currentFeatures.includes(item.directory));
@@ -227,6 +235,7 @@ export function createPrdSummaryOwner({summarize}){
       acceptanceCriteria:sum.acceptanceCriteria+item.acceptanceCriteria}),{tasks:0,acceptanceCriteria:0});
     const revisionNotes=current.filter(feature=>feature.selfCheckRevision).map(feature=>
       `${feature.directory}：整稿自检失败后，在设计审查后修订了 ${feature.selfCheckRevision.changedFiles.join('、')}；原因：${feature.selfCheckRevision.reason}；第 ${feature.selfCheckRevision.round} 轮；${feature.reviews.split.gate.outcome==='completed'?'这些改动已由拆分审查审阅':'这些改动待拆分审查审阅'}，未另做设计审查。`);
+    for(const feature of current.filter(item=>item.narrowUserDecisionProblem))blockers.push(`${feature.directory}: ${feature.narrowUserDecisionProblem}`);
     for(const feature of current.filter(item=>item.narrowUserDecision)){
       const decision=feature.narrowUserDecision;
       revisionNotes.push(`${feature.directory}：设计窄审第 ${decision.round} 轮${decision.degradedOnly?'只有降级（作者自审）结论':'仍有阻断'}，用户决定带风险继续（原话：${JSON.stringify(decision.userWords)}）；未解决：${decision.findings.length?decision.findings.map(item=>`${item.id}（${item.severity}）${item.message}`).join('；'):'无阻断项（独立审查未通过）'}。`);

@@ -61,7 +61,7 @@ function disposition({specs,stage,feature,packageDigest,decisions,artifacts,writ
   if(validateOnly)return {status:'disposition_prepared',requiresSelfCheck:stage==='split'&&changed.size>0};
   need(stage!=='split'||changed.size===0||checked||failedCheck,'prd_disposition_split_self_check_required');
   const recorded=recordPrdReview({...args,disposition,finding_count:decisions.length,unresolved_count:unresolvedCount,
-    ...(failedCheck?{correction_check:failedCheck}:{}),artifact:selected.map(item=>path.join(specs,item.path))});
+    ...(failedCheck?{correction_check:failedCheck}:{}),...(narrow.decisionSha256?{narrow_user_decision_sha256:narrow.decisionSha256}:{}),artifact:selected.map(item=>path.join(specs,item.path))});
   const gate=inspectPrdReview(args);
   need(gate.outcome==='completed'&&gate.disposition===disposition&&gate.package_sha256===packageDigest,
     'prd_disposition_write_unknown');

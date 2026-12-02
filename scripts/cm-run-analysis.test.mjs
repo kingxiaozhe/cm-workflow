@@ -174,7 +174,7 @@ test('per-review duration pairs start with result end and keeps missing end unav
     ['T-001',1,90000,'returned',null],['T-001',2,40000,'failed',null],
     ['T-001',3,null,null,'end_event_missing'],['T-002',1,null,'returned','start_event_missing']]);
   const lines=runAnalysisLines(report).join('\n');
-  assert.match(lines,/审查耗时（从开始审查到审查结果返回）：已配对 2 次，不可用 2 次/);
+  assert.match(lines,/审查耗时（审查调用从开始到结束，含失败或中断）：已配对 2 次，不可用 2 次/);
   assert.match(lines,/run-ai \/ T-001 第 1 次审查：90000 ms（结束事件 returned）/);
   assert.match(lines,/run-ai \/ T-001 第 3 次审查：unavailable（日志缺结束事件，不估算）/);
   assert.match(lines,/run-ai \/ 审查（review_starting）：130000 ms/);
@@ -193,7 +193,7 @@ test('actual review progress producer writes the start and end the review durati
 
 test('token line explains a log without usage rows instead of estimating',()=>{
   const lines=runAnalysisLines(analyzeRunRows([{run_id:'run-old',workflow:'cm-ai',event:'run_start'}])).join('\n');
-  assert.match(lines,/Token：unavailable/);assert.match(lines,/日志里没有模型用量记录.*当前会话模式不上报用量.*不估算/);
+  assert.match(lines,/Token：unavailable/);assert.match(lines,/日志里没有模型用量记录，原因未知.*当前会话模式不上报用量.*不估算/);
   const observed=runAnalysisLines(analyzeRunRows([claim('a'),usage('a')])).join('\n');
   assert.doesNotMatch(observed,/当前会话模式不上报用量/);
 });

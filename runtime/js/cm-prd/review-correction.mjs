@@ -266,8 +266,9 @@ export function assertPrdNarrowDispositionReady({specs,feature,pendingSplit=null
   need(status!=='awaiting_user_decision','prd_narrow_awaiting_user_decision');
   // The user's recorded accept-risks decision releases like an approval; its blockers go to the summary.
   need(status==='approved'||status==='user_accepted','prd_narrow_review_pending');
-  return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions,
-    acceptedRisks:narrowAcceptedRisks(found.state)};
+  const acceptedRisks=narrowAcceptedRisks(found.state);
+  return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions,acceptedRisks,
+    ...(acceptedRisks?{decisionSha256:sha(readCmInitSource(specs,`.reviews/${narrowNames(feature).decision}`))}:{})};
 }
 export function recordPrdNarrowUserDecisionHost({specs,feature,packageDigest,input,authorContextId,writeEnabled}){
   assertPrdBatchActive(specs,[feature]);
