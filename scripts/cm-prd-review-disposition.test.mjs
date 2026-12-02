@@ -344,6 +344,29 @@ for(const rules of [4,3])test(`disposition and summary re-check under the rule t
     assert.deepEqual(summary.blockers,[]);assert.doesNotMatch(JSON.stringify(summary),/session_task/);
   }
 });
+// 防回归（审查 r1 B1）：规则 7 保存的规格经手工修正删掉会话任务的必跑检查、又留一行不完整任务时，
+// 处置回执必须绑定 sessionEvidence 等复查选项，失败检查才能写成回执交人裁决（之前报 prd_failed_check_binding）。
+test('rule-7 failed correction binds sessionEvidence so the failed receipt verifies and reaches the human',async t=>{
+  const tasks=`${SESSION_TASKS}\n  - 必跑检查: \`sh scripts/check-walk.sh\``;
+  const f=fixture(t,{stage:'split',finding:true,tasks,rules:7});f.save();
+  const correction=await createPrdCorrectionOwner({correct:async({documents})=>({
+    documents:documents.map(doc=>({path:doc.path,content:doc.content+(doc.path.endsWith('/design.md')?'\nCorrection':'')})),
+    decisions:[{id:'R1',status:'applied',evidence:['Saved original correction'],changedPaths:['1.guide/design.md']}]
+  })})({...f.args},new AbortController().signal);
+  Object.assign(f.args,structuredClone({decisions:correction.decisions,artifacts:correction.artifacts}));
+  const file='1.guide/tasks.md';fs.writeFileSync(path.join(f.args.specs,file),`${SESSION_TASKS}\n- [ ] T-003`);
+  f.args.artifacts.find(a=>a.path===file).sha256=sha(fs.readFileSync(path.join(f.args.specs,file)));
+  f.args.decisions[0].changedPaths.push(file);
+  const owner=createPrdDispositionOwner({checkContext:async()=>{throw Error('must_not_dispatch');}});
+  const result=await owner(f.args,new AbortController().signal);
+  assert.equal(result.gate.disposition,'self_check_failed');
+  assert.ok(result.mechanicalSelfCheck.findings.some(item=>item.code==='session_task_evidence_missing'));
+  const input=JSON.parse(fs.readFileSync(f.receipt)).correction_check.input.draft;
+  assert.deepEqual([input.sessionEvidence,input.inapplicableAcceptance],[['1.guide'],['1.guide']]);
+  const summary=await humanSummary()(f.args.specs);
+  assert.equal(summary.riskCard[0].status,'awaiting_human_ruling');
+  assert.match(summary.details.risks,/session_task_evidence_missing/);
+});
 for(const rules of [4,3])test(`summary holds a rule-4 save to its session-task checks (rules ${rules})`,async t=>{
   const clean=fixture(t,{stage:'split',tasks:SESSION_MARKS.multiple,rules});clean.save();
   assert.equal(recordPrdHostDisposition(clean.args).gate.disposition,'no_findings');

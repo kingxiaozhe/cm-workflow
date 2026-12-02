@@ -8,8 +8,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
 import {openPrdSession,prdSessionVersions} from '../runtime/js/cm-prd/session.mjs';
-import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,checkPrdDraftMechanics,matchesPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
-import {recordPrdTaskScopes,prdTaskScopeOptions} from '../runtime/js/cm-prd/task-scope-record.mjs';
+import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,checkPrdDraftMechanics,matchesPrdDraftMechanics,sessionTaskDigest} from '../runtime/js/cm-prd/self-check.mjs';
+import {createHash} from 'node:crypto';
+import {recordPrdTaskScopes,prdTaskScopeOptions,approvedScopeExemptions} from '../runtime/js/cm-prd/task-scope-record.mjs';
 import {TASK_GRAMMAR} from '../runtime/js/spec-task-line.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const isolatedHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-rules-home-'));
@@ -280,11 +281,66 @@ test('session task declaring a runnable walkthrough evidence check passes rule 7
   for(const line of ['  - 必跑检查: `sh scripts/check-walk.sh`','  - 必跑检查: `node scripts/check-walk.mjs docs/qa.md`'])
     assert.equal(checkPrdDraftMechanics(walkDraft([line]),{rules:PRD_SELF_CHECK_RULES}).status,'mechanical_subset_passed',line);
 });
-test('rule 7 evidence check spares earlier rules and session tasks an approval already covered',()=>{
+test('rule 7 evidence check spares earlier rules and only unchanged approved session tasks',()=>{
   for(const rules of [1,2,3,4,5,6])assert.deepEqual(evidence([],{rules}),[],`rule ${rules}`);
-  // A change keeps an approved session task as it was; only newly written ones are held to rule 7.
-  assert.deepEqual(evidence([],{rules:PRD_SELF_CHECK_RULES,change:true,scopes:{'1.walk':{exempt:['T-001','T-002']}}}),[]);
-  assert.equal(evidence([],{rules:PRD_SELF_CHECK_RULES,change:true,scopes:{'1.walk':{exempt:['T-001']}}}).length,1);
-  // A re-check outside the session (record saved under rule 7) keeps the check.
+  const text=walkDraft([]).features[0].documents[2].content,held={'T-002':sessionTaskDigest(text,'T-002')};
+  // A change keeps an approved, unchanged session task as it was; only newly written ones are held to rule 7.
+  assert.deepEqual(evidence([],{rules:PRD_SELF_CHECK_RULES,change:true,scopes:{'1.walk':{exempt:['T-001','T-002'],evidence:held}}}),[]);
+  // A re-check outside the session (record saved under rule 7) keeps the check and the same exemption.
   assert.equal(evidence([],{rules:1,sessionTasks:['1.walk'],sessionEvidence:['1.walk']}).length,1);
+  assert.deepEqual(evidence([],{rules:1,sessionTasks:['1.walk'],sessionEvidence:['1.walk'],sessionEvidenceExempt:{'1.walk':held}}),[]);
+});
+// 防回归（审查 r1 B2）：只写「运行:」时 cm-ai 不启用必验合同，cm-prd 自检也不能算通过。
+test('rule 7 accepts only declarations that enable the cm-ai mandatory contract, not a bare 运行 line',()=>{
+  // 必跑命令/运行/执行/验证命令 are command labels, but cm-ai's explicitOnly contract stays off without a 必验/必跑检查 marker.
+  for(const line of ['  - 运行: `sh scripts/check-walk.sh`','  - 执行: `sh scripts/check-walk.sh`','  - 验证命令: `sh scripts/check-walk.sh`',
+    '  - 必跑命令: `sh scripts/check-walk.sh`'])assert.equal(evidence([line]).length,1,line);
+  assert.deepEqual(evidence(['  - 必验: 走查核对','  - 运行: `sh scripts/check-walk.sh`']),[],'a 必验 marker enables the contract, as in cm-ai');
+});
+// 防回归（审查 r1 B3）：只列目录、只查语法或 -c/-ec 包装的命令承担不了走查核对。
+test('rule 7 requires running a script file; listing, syntax-only and shell -c wrappers fail',()=>{
+  for(const command of ['sh -ec ls','bash -c ls docs','node --check scripts/check-walk.js','node -c scripts/check-walk.js',
+    'sh -n scripts/check-walk.sh','node scripts/check-walk.sh','python3 -m pytest','./','sh /tmp/check.sh','sh ../check.sh'])
+    assert.equal(evidence([`  - 必跑检查: \`${command}\``]).length,1,command);
+  for(const command of ['bash scripts/check-walk.sh docs/qa.md','python3 scripts/check_walk.py','./scripts/check-walk.sh'])
+    assert.deepEqual(evidence([`  - 必跑检查: \`${command}\``]),[],command);
+});
+// 防回归（审查 r1 B4）：变更里把已批准的开发任务改标会话、保留编号，旧编号不能豁免新写的会话任务；
+// 已批准的会话任务只要内容改了也要补检查。
+test('a change exempts only approved session tasks left unchanged, never a task newly marked as session',()=>{
+  const sha=text=>createHash('sha256').update(text).digest('hex');
+  const approved=['- [ ] T-001: Build','  - 范围: `src/a.js`','- [ ] T-002: Walk','  - 范围: `docs/qa.md`','  - 开发: 会话',''].join('\n');
+  const exemptions=text=>approvedScopeExemptions({files:{'1.walk/tasks.md':text},
+    status:JSON.stringify({status:'approved',specFiles:[{path:'1.walk/tasks.md',sha256:sha(text)}]})},['1.walk'],TASK_GRAMMAR);
+  const check=(before,after)=>checkPrdDraftMechanics({draftDigest:'f'.repeat(64),features:[{directory:'1.walk',name:'walk',documents:[
+    {path:'requirements.md',content:'## 功能需求\n1. [F-001] Walk\n- [ ] [AC-001] Walk it.'},{path:'design.md',content:'## 方案摘要\nx'},
+    {path:'tasks.md',content:after}]}]},{rules:PRD_SELF_CHECK_RULES,change:true,previous:{'1.walk':before},scopes:exemptions(before)})
+    .findings.filter(item=>item.code==='session_task_evidence_missing').flatMap(item=>item.reason.tasks);
+  assert.deepEqual(check(approved,approved),[],'unchanged approved session task stays exempt');
+  assert.deepEqual(check(approved,approved.replace('- [ ] T-002: Walk','- [ ] T-002: Walk again [CHANGED v2]')),['T-002']);
+  const devOnly=['- [ ] T-001: Build','  - 范围: `src/a.js`','- [ ] T-002: Wire','  - 范围: `src/b.js`',''].join('\n');
+  const marked=devOnly.replace('- [ ] T-002: Wire','- [ ] T-002: Walk [CHANGED v2]').replace('`src/b.js`','`docs/qa.md`\n  - 开发: 会话');
+  assert.deepEqual(check(devOnly,marked),['T-002'],'an approved task id never exempts a newly marked session task');
+});
+// 防回归（审查 r1 B4）：变更保存后的复查（修正、处置、汇总）沿用同一豁免，只认原样保留的已批准会话任务。
+test('a rule-7 change save records the unchanged approved session tasks for later re-checks',t=>{
+  const {dir}=specs(t),sha=text=>createHash('sha256').update(text).digest('hex');
+  const approved=['- [ ] T-001: Build','  - 范围: `src/a.js`','- [ ] T-002: Walk','  - 范围: `docs/qa.md`','  - 开发: 会话',''].join('\n');
+  const exemptions=approvedScopeExemptions({files:{'1.walk/tasks.md':approved},
+    status:JSON.stringify({status:'approved',specFiles:[{path:'1.walk/tasks.md',sha256:sha(approved)}]})},['1.walk'],TASK_GRAMMAR);
+  const feature=content=>({directory:'1.walk',name:'walk',documents:[{path:'requirements.md',content:'## 功能需求\n1. [F-001] Walk\n- [ ] [AC-001] Walk it.'},
+    {path:'design.md',content:'## 方案摘要\nx'},{path:'tasks.md',content}]});
+  recordPrdTaskScopes(dir,[feature(approved)],exemptions,{selfCheckRules:PRD_SELF_CHECK_RULES});
+  const options=prdTaskScopeOptions(dir,'1.walk');
+  assert.deepEqual(options.sessionEvidenceExempt,{'1.walk':{'T-002':sessionTaskDigest(approved,'T-002')}});
+  const recheck=content=>checkPrdDraftMechanics({draftDigest:'d'.repeat(64),features:[feature(content)]},options)
+    .findings.filter(item=>item.code==='session_task_evidence_missing').length;
+  assert.equal(recheck(approved),0);
+  assert.equal(recheck(approved.replace('T-002: Walk','T-002: Walk faster')),1);
+  // Earlier rules never write the field, and a record carrying it under another rule is refused.
+  recordPrdTaskScopes(dir,[feature(approved)],exemptions,{selfCheckRules:5});
+  assert.equal(prdTaskScopeOptions(dir,'1.walk').sessionEvidenceExempt,undefined);
+  fs.writeFileSync(path.join(dir,'.reviews/prd-walk-task-scope.json'),JSON.stringify({version:1,enforced:true,exempt:[],selfCheckRules:5,
+    sessionEvidenceExempt:{'T-002':'a'.repeat(64)}})+'\n',{mode:0o600});
+  assert.throws(()=>prdTaskScopeOptions(dir,'1.walk'),/prd_task_scope_record_invalid/);
 });

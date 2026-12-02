@@ -17,7 +17,10 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {need} from '../cm-ai/effect-contract.mjs';
 import {parseFeatureTaskText} from '../cm-ai/cm-ai-admission.mjs';
-import {checkPrdDraftMechanics,PRD_SELF_CHECK_RULE_VERSIONS,ruleReadsGrammar3,ruleExemptsInapplicable,ruleChecksSessionEvidence} from './self-check.mjs';
+import {checkPrdDraftMechanics,PRD_SELF_CHECK_RULE_VERSIONS,ruleReadsGrammar3,ruleExemptsInapplicable,ruleChecksSessionEvidence,
+  sessionTaskDigest,validTaskDigests} from './self-check.mjs';
+import {parseTaskScopes} from '../task-scope.mjs';
+import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {readPrdSessionFile,replaceSessionFile} from './session.mjs';
 import {normalizeRuntimeMarkBytes} from '../../../scripts/cm-spec-manifest.mjs';
 
@@ -37,7 +40,11 @@ function parseRecord(raw){
   need(value!==null&&typeof value==='object'&&value.version===1&&typeof value.enforced==='boolean'
     &&Array.isArray(value.exempt)&&value.exempt.every(id=>typeof id==='string')
     &&(!Object.hasOwn(value,'selfCheckRules')||PRD_SELF_CHECK_RULE_VERSIONS.includes(value.selfCheckRules)&&recordedRule(value.selfCheckRules))
-    &&Object.keys(value).length===(Object.hasOwn(value,'selfCheckRules')?4:3),'prd_task_scope_record_invalid');
+    // sessionEvidenceExempt only with rule 7, and only when non-empty.
+    &&(!Object.hasOwn(value,'sessionEvidenceExempt')||ruleChecksSessionEvidence(value.selfCheckRules)
+      &&validTaskDigests(value.sessionEvidenceExempt)&&Object.keys(value.sessionEvidenceExempt).length>0)
+    &&Object.keys(value).length===3+Number(Object.hasOwn(value,'selfCheckRules'))+Number(Object.hasOwn(value,'sessionEvidenceExempt')),
+  'prd_task_scope_record_invalid');
   return value;
 }
 // The record texts a change snapshot binds (only features that have one).
@@ -46,7 +53,13 @@ export function prdTaskScopeRecords(specs,directories){
   for(const directory of directories){const raw=readPrdSessionFile(specs,recordPath(directory));if(raw!==null)records[directory]=raw;}
   return records;
 }
-// {directory: {exempt}} for a change. A feature whose tasks.md is exactly the
+// Session tasks of an approved grammar-3 tasks.md, each with the digest of its own block: rule 7
+// exempts such a task from the evidence check only while that block is unchanged (review r1 B4).
+function approvedSessionTasks(text,grammar){
+  if(grammar!==TASK_GRAMMAR||typeof text!=='string'||parseFeatureTaskText(text,{grammar}).error)return {};
+  return Object.fromEntries([...parseTaskScopes(text,{grammar}).sessions].sort().map(id=>[id,sessionTaskDigest(text,id)]));
+}
+// {directory: {exempt, evidence}} for a change. A feature whose tasks.md is exactly the
 // approved bytes exempts the tasks of that approval, read with its grammar. An
 // unapproved state (a draft, or a change awaiting review) keeps what its own save
 // recorded, which traces back to an approval or is empty.
@@ -59,9 +72,9 @@ export function approvedScopeExemptions(before,directories,grammar){
   return Object.fromEntries(directories.map(directory=>{
     const file=`${directory}/tasks.md`,text=before.files[file];
     if(typeof text==='string'&&approved.some(item=>item?.path===file&&digests(text).includes(item.sha256)))
-      return [directory,{exempt:taskIds(text,grammar)}];
-    const record=before.scopeRecords?.[directory];
-    return [directory,{exempt:record===undefined?[]:parseRecord(record).exempt}];
+      return [directory,{exempt:taskIds(text,grammar),evidence:approvedSessionTasks(text,grammar)}];
+    const record=before.scopeRecords?.[directory]===undefined?null:parseRecord(before.scopeRecords[directory]);
+    return [directory,{exempt:record?.exempt??[],evidence:record?.sessionEvidenceExempt??{}}];
   }));
 }
 
@@ -78,11 +91,12 @@ export function recordPrdTaskScopes(specs,features,exemptions={},{selfCheckRules
   for(const feature of features){
     if(!feature.documents.some(doc=>doc.path==='tasks.md'))continue;
     const exempt=[...(exemptions[feature.directory]?.exempt??[])].sort();
+    const evidence=ruleChecksSessionEvidence(selfCheckRules)?exemptions[feature.directory]?.evidence??{}:{};
     const report=checkPrdDraftMechanics({draftDigest:'task-scope-record',features:[feature]},
       {scopes:{[feature.directory]:{exempt}}});
     const enforced=!report.findings.some(item=>SCOPE_CODES.has(item.code));
     const relative=recordPath(feature.directory),bytes=JSON.stringify({version:1,enforced,exempt,
-      ...(recordedRule(selfCheckRules)?{selfCheckRules}:{})})+'\n';
+      ...(recordedRule(selfCheckRules)?{selfCheckRules}:{}),...(Object.keys(evidence).length?{sessionEvidenceExempt:evidence}:{})})+'\n';
     const prior=readPrdSessionFile(specs,relative);
     if(prior!==bytes)replaceSessionFile(specs,relative,prior,bytes);
   }
@@ -90,7 +104,7 @@ export function recordPrdTaskScopes(specs,features,exemptions={},{selfCheckRules
 
 // The checkPrdDraftMechanics options a re-check of saved features must use.
 export function prdTaskScopeOptions(specs,directories){
-  const scopes={},sessionTasks=[],inapplicableAcceptance=[],sessionEvidence=[];
+  const scopes={},sessionTasks=[],inapplicableAcceptance=[],sessionEvidence=[],sessionEvidenceExempt={};
   for(const directory of typeof directories==='string'?[directories]:directories){
     const raw=readPrdSessionFile(specs,recordPath(directory));
     if(raw===null)continue;
@@ -101,7 +115,9 @@ export function prdTaskScopeOptions(specs,directories){
     if(ruleExemptsInapplicable(value.selfCheckRules))inapplicableAcceptance.push(directory);
     // Saved under rule 7: a correction cannot drop a new session task's evidence check.
     if(ruleChecksSessionEvidence(value.selfCheckRules))sessionEvidence.push(directory);
+    if(value.sessionEvidenceExempt)sessionEvidenceExempt[directory]=value.sessionEvidenceExempt;
   }
   return {...(Object.keys(scopes).length?{scopes}:{}),...(sessionTasks.length?{sessionTasks}:{}),
-    ...(inapplicableAcceptance.length?{inapplicableAcceptance}:{}),...(sessionEvidence.length?{sessionEvidence}:{})};
+    ...(inapplicableAcceptance.length?{inapplicableAcceptance}:{}),...(sessionEvidence.length?{sessionEvidence}:{}),
+    ...(Object.keys(sessionEvidenceExempt).length?{sessionEvidenceExempt}:{})};
 }

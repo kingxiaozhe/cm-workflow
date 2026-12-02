@@ -43,7 +43,18 @@ export function inspectPrdFailedCorrection({specs,receipt}){
   const sessionTasks=draft.sessionTasks;
   need(sessionTasks===undefined||Array.isArray(sessionTasks)&&sessionTasks.length===1&&sessionTasks[0]===feature,
     'prd_failed_check_binding');
-  const bound={...(scopes===undefined?{}:{scopes}),...(sessionTasks===undefined?{}:{sessionTasks})};
+  // And the rule 5/6 exemption and rule 7 evidence check a recorded rule bound.
+  const lists={};
+  for(const key of ['inapplicableAcceptance','sessionEvidence']){
+    const value=draft[key];
+    need(value===undefined||Array.isArray(value)&&value.length===1&&value[0]===feature,'prd_failed_check_binding');
+    if(value!==undefined)lists[key]=value;
+  }
+  const evidenceExempt=draft.sessionEvidenceExempt;
+  need(evidenceExempt===undefined||evidenceExempt!==null&&typeof evidenceExempt==='object'
+    &&Object.keys(evidenceExempt).length===1&&Object.hasOwn(evidenceExempt,feature),'prd_failed_check_binding');
+  if(evidenceExempt!==undefined)lists.sessionEvidenceExempt=evidenceExempt;
+  const bound={...(scopes===undefined?{}:{scopes}),...(sessionTasks===undefined?{}:{sessionTasks}),...lists};
   // Evidence recorded before the policy joined the check input has neither:
   // it ran either without a scope record or under the record still on disk.
   need(Object.keys(bound).length?matchesPrdDraftMechanics(draft,mechanical,bound)
