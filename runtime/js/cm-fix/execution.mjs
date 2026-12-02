@@ -33,7 +33,7 @@ import {publishCauseEvidence} from './cause-evidence.mjs';
 import {createFixRedTest,inspectFixRedTest,verifyFixRedEvidence,redTestFiles} from './red-test.mjs';
 import {createFixBaseline,inspectFixBaseline,fixBaselineFiles} from './baseline.mjs';
 import {prepareFixTestAuthor,inspectFixTestAuthor} from './test-author.mjs';
-import {captureReviewBaseline,readReviewBaseline,readReviewPackage,reviewSpecsPath,createReviewPackage,readReviewSourceFiles,checkReviewSelection} from '../cm-ai/review-package.mjs';
+import {captureReviewBaseline,readReviewBaseline,readReviewPackage,reviewSpecsPath,createReviewPackage,readReviewSourceFiles,checkReviewSelection,readReviewScope} from '../cm-ai/review-package.mjs';
 import {prepareFixRepair,inspectFixRepair,verifyFixRepair,isFixMapPath} from './repair.mjs';
 import {validateDeveloperScope} from '../cm-ai/developer-adapter.mjs';
 import {createFixRegression,inspectFixRegression} from './regression.mjs';
@@ -289,14 +289,20 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   const initial={workflow:'cm-fix-stages-v1',identity,configuration};
   const evidenceSpecsRoot=fs.realpathSync(specsRoot);
   const runRed=configuration.redTest?createFixRedTest(configuration.redTest,{specsRoot:evidenceSpecsRoot,identity,protectedSpecsRoot}):null;
-  // Path lists are checked at create by the same rules the later review baseline and
-  // file reads apply (non-empty, safe, no case duplicates, no dependency/Pods trees,
-  // no specs files). Before this a bad list passed creation and the frozen run failed
-  // at its own step with no reason given (real run: repair.requirements [] ->
-  // repair_preparation_failed). Existing runs keep their original behavior on resume.
-  const references=(list,code)=>{if(!create)return;
-    try{checkReviewSelection({root:configuration.reproduction.cwd,specsRoot:evidenceSpecsRoot,files:list});}catch{need(false,code);}};
-  if(runRed&&!isVisual(configuration.redTest))references(configuration.redTest.testFiles,'red_test_files_invalid');
+  // Path lists are checked at create by the rules their later step applies. Lists that
+  // become a review-baseline scope or requirements get the baseline rules (non-empty,
+  // safe, no case duplicates, no dependency/Pods trees, no specs files); lists that are
+  // only read as test evidence get the file-read rules (non-empty, safe, no case
+  // duplicates), so a test kept under node_modules or the specs tree still works.
+  // Before this a bad list passed creation and the frozen run failed at its own step
+  // with no reason given (real run: repair.requirements [] -> repair_preparation_failed).
+  // Existing runs keep their original behavior on resume.
+  const references=(list,code,baselineRules=true)=>{if(!create)return;
+    try{baselineRules?checkReviewSelection({root:configuration.reproduction.cwd,specsRoot:evidenceSpecsRoot,files:list}):readReviewScope(list);}
+    catch{need(false,code);}};
+  // With a test author the red test files are that step's baseline scope; otherwise
+  // the red step only reads them.
+  if(runRed&&!isVisual(configuration.redTest))references(configuration.redTest.testFiles,'red_test_files_invalid',Boolean(configuration.testAuthor));
   if(configuration.testAuthor){
     shape(configuration.testAuthor,['requirements']);need(runRed,'red_test_configuration_required');
     references(configuration.testAuthor.requirements,'test_author_requirements_invalid');
@@ -305,12 +311,13 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   if(runRed)need(fs.realpathSync(configuration.redTest.cwd)===fs.realpathSync(configuration.reproduction.cwd),'red_test_project_mismatch');
   const runBaseline=configuration.baseline?createFixBaseline(configuration.baseline,{specsRoot:protectedSpecsRoot}):null;
   // An explicit noExistingTests declaration is the only allowed empty baseline list.
-  if(runBaseline&&!Object.hasOwn(configuration.baseline,'noExistingTests'))references(configuration.baseline.testFiles,'baseline_test_files_invalid');
+  if(runBaseline&&!Object.hasOwn(configuration.baseline,'noExistingTests'))references(configuration.baseline.testFiles,'baseline_test_files_invalid',false);
   if(runBaseline)need(runRed&&fs.realpathSync(configuration.baseline.cwd)===fs.realpathSync(configuration.reproduction.cwd),'baseline_project_mismatch');
   if(configuration.repair){
     shape(configuration.repair,['scope','requirements']);need(runBaseline,'baseline_configuration_required');
-    validateDeveloperScope(configuration.repair.scope);
     references(configuration.repair.scope,'repair_scope_invalid');
+    if(create){try{validateDeveloperScope(configuration.repair.scope);}catch{need(false,'repair_scope_invalid');}}
+    else validateDeveloperScope(configuration.repair.scope);
     references(configuration.repair.requirements,'repair_requirements_invalid');
   }
   if(create)assertFixEvidenceNamesFree(evidenceSpecsRoot,identity,configuration);

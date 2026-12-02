@@ -23,9 +23,10 @@
    `{cwd, command, expectedFailure:{exitCode,outputIncludes}, timeoutMs}`，命令使用 argv 数组。
    可选 `redTest`、`baseline`、`testAuthor`、`repair`、`walkthrough`、`applicableAgentFiles`
    必须先按 `../../../runtime/js/cm-fix/` 中对应模块的实际合同配置，不能临场发明字段。
-   路径清单在建运行时按后续审查基线同一规则核对（非空、安全相对路径、不分大小写不重名、不在依赖/Pods 目录、不指向规格文件）：
-   `redTest.testFiles`（视觉红灯除外）、`baseline.testFiles`（声明 `noExistingTests` 除外）、`testAuthor.requirements`、
-   `repair.scope`、`repair.requirements`。不合格报 `red_test_files_invalid` / `baseline_test_files_invalid` /
+   路径清单在建运行时按后续步骤的同一规则核对：只读作测试证据的 `redTest.testFiles`（无 `testAuthor`，视觉红灯除外）与
+   `baseline.testFiles`（声明 `noExistingTests` 除外）须非空、安全相对路径、不分大小写不重名；`testAuthor.requirements`、
+   `repair.scope`、`repair.requirements` 及有 `testAuthor` 时的 `redTest.testFiles` 进入审查基线，另须不在依赖/Pods 目录、
+   不指向规格文件。不合格报 `red_test_files_invalid` / `baseline_test_files_invalid` /
    `test_author_requirements_invalid` / `repair_scope_invalid` / `repair_requirements_invalid` 且不建运行（实跑：空清单曾到修复步才失败）。
    首次启动前固定所需配置；持久运行不支持通过改配置文件解除阻断。
    新运行会预检 Jest 从命令 cwd 向上能否发现配置；`--rootDir` 不替代 `--config`。
