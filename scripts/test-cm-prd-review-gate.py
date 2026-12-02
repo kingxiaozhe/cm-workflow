@@ -77,6 +77,27 @@ def runtime_mark_fixtures(root: Path) -> None:
     assert receipt.read_bytes() == receipt_bytes
 
 
+def narrow_decision_binding_fixtures(receipt: Path, inspect_args: list[str]) -> None:
+    """Both implementations read the optional design-only user-decision binding alike."""
+    saved = receipt.read_bytes()
+    base = json.loads(saved)
+    impls = [ROOT / "scripts" / "cm-prd-review-gate.mjs",
+             ROOT / "scripts" / "fixtures" / "prd-review-gate-python-oracle.py"]
+    cases = [("a" * 64, True), ("A" * 64, False), ("a" * 63, False), (7, False)]
+    try:
+        for value, accepted in cases:
+            receipt.write_text(json.dumps({**base, "narrow_user_decision_sha256": value}) + "\n", encoding="utf-8")
+            for impl in impls:
+                runner = sys.executable if impl.suffix == ".py" else os.environ.get("CM_NODE_BIN", "node")
+                done = subprocess.run([runner, str(impl), *inspect_args], cwd=ROOT, text=True,
+                                      encoding="utf-8", capture_output=True, check=False)
+                ok = done.returncode == 0 and json.loads(done.stdout).get("outcome") == "completed"
+                if ok != accepted:
+                    raise AssertionError(f"{impl.name} narrow binding {value!r}: expected accepted={accepted}\n{done.stderr}")
+    finally:
+        receipt.write_bytes(saved)
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="cm-prd-review-gate-") as raw:
         root = Path(raw)
@@ -221,6 +242,7 @@ def main() -> int:
             str(receipt),
         )
         assert completed["outcome"] == "completed"
+        narrow_decision_binding_fixtures(receipt, inspect_args)
 
         artifact.write_text("# changed after disposition\n", encoding="utf-8")
         artifact_mismatch = invoke(

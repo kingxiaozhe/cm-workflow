@@ -268,6 +268,16 @@ test('review_limit card offers a spec change exit and says the third review only
   const rejected=result('blocked','review_continuation_rejected','none',{identity:{...identity,attempt:2},reviewLimitCard:reviewLimitCard(limitEvidence())});
   rejected.guidance=operatorGuidance(rejected,{protocol:'v2'});assert.match(rejected.guidance.nextStep,/规格本身/);
 });
+// Review r1/r2 (minor): an old run already stopped at review_limit sees the same exit after an upgrade.
+// It stays read-only guidance there: no grant, no dispatch, no continuation.
+test('an old run card shows spec_change only as read-only guidance',()=>{
+  const card=reviewLimitCard(limitEvidence());
+  assert.equal(card.readOnly,true);assert.equal(card.authorizationGranted,false);assert.equal(card.dispatchedCalls,0);
+  assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['spec_change',true],['review_continuation',false],['human_correction',false]]);
+  const old=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
+  old.guidance=operatorGuidance(old,{protocol:'legacy'});
+  assert.match(guidanceText(old),/spec_change/);assert.doesNotMatch(guidanceText(old),/--review-continuation/);
+});
 // dogfood 2026-12-01（问题 20）：旧运行留在代码根的文件会让重开报 supersede_code_drift，卡片和前提要先说。
 test('v2 supersede exit and prerequisites warn about files the old run left in the code root',()=>{
   const card=reviewLimitCard(limitEvidence(),{continuation:null});
