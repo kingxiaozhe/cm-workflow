@@ -1061,7 +1061,7 @@ async function main(){
   if(plan.mode==='create')printHandoff(definition.specsDir);
   // dogfood 2026-11-30（问题 11）：create 下的 status 也会建出运行记录并冻结配置指纹，之后直接改 workflow 配置会报 fingerprint_mismatch。
   if(plan.mode==='create'&&operation==='status'&&!fs.existsSync(path.join(definition.specsDir,'.reviews','.execution',definition.identity.runId,'state.json')))
-    stderr('[drive] 注意：宿主接受本次 create 启动后，status 也会建出本运行记录并冻结当前配置；之后直接改配置再启动会报 fingerprint_mismatch。只有已启用 QA 的单任务运行可按 js-host-qa-recovery.md「QA 配置修订」改 QA 配置；以 qa:"disabled" 创建的单任务完成后，可按同文件「补挂 QA」在原 run 补开一次 QA；其余改动要以新 runId 重建。');
+    stderr('[drive] 注意：宿主接受本次 create 启动后，status 也会建出本运行记录并冻结当前配置；之后直接改配置再启动会报 fingerprint_mismatch。只有已启用 QA 的单任务运行可按 js-host-qa-recovery.md「QA 配置修订」改 QA 配置；单任务完成后若原运行没开 QA，可按同文件「补挂 QA」在原 run 补开一次（v2 以 qa:"disabled" 创建的只把策略 qa 改为 run；legacy 原无 workflow 或 qa:null 的加 --allow-qa）；其余改动要以新 runId 重建。');
   driveHost({host:HOST,args:[...buildCmAiDriveHostArgs(plan,permissions,config,loaded.control?.file),...(loaded.holdRevision?['--hold-revision']:[])],cwd:definition.codeProject,operation,request,
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),

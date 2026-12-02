@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {operatorGuidance,guidanceText,reviewLimitCard} from '../runtime/js/cm-ai/operator-guidance.mjs';
+import {operatorGuidance,guidanceText,reviewLimitCard,reviewLimitCardLines} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {batchMemberResult} from './cm-ai-batch-run.mjs';
 
 const identity={repositoryId:'fixture',runId:'guidance-run',taskId:'T-001',attempt:1};
@@ -276,7 +276,10 @@ test('an old run card shows spec_change only as read-only guidance',()=>{
   assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['spec_change',true],['review_continuation',false],['human_correction',false]]);
   const old=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
   old.guidance=operatorGuidance(old,{protocol:'legacy'});
-  assert.match(guidanceText(old),/spec_change/);assert.doesNotMatch(guidanceText(old),/--review-continuation/);
+  assert.doesNotMatch(guidanceText(old),/--review-continuation/);
+  // Review (todo r1): assert the rendered exits line itself, not text nextStep also carries.
+  const exitsLine=reviewLimitCardLines(card).find(line=>line.startsWith('可用出口：'));
+  assert.match(exitsLine,/^可用出口：supersede（.*；spec_change（意见指向规格本身/);
 });
 // dogfood 2026-12-01（问题 20）：旧运行留在代码根的文件会让重开报 supersede_code_drift，卡片和前提要先说。
 test('v2 supersede exit and prerequisites warn about files the old run left in the code root',()=>{

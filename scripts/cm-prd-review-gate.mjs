@@ -132,7 +132,7 @@ function loadReceipt(file,args,evidence){
     'evidence','evidence_sha256','artifacts','at',...(value?.disposition==='self_check_failed'?['correction_check']:[]),
     ...(Object.hasOwn(value??{},'narrow_user_decision_sha256')?['narrow_user_decision_sha256']:[])]),'PRD review receipt fields do not match the contract','prd_review_receipt_invalid',where);
   // Design only: the user's accept-risks decision this receipt released on (narrow review stop).
-  if(Object.hasOwn(value,'narrow_user_decision_sha256'))need(value.stage==='design'&&/^[0-9a-f]{64}$/.test(value.narrow_user_decision_sha256),
+  if(Object.hasOwn(value,'narrow_user_decision_sha256'))need(value.stage==='design'&&typeof value.narrow_user_decision_sha256==='string'&&/^[0-9a-f]{64}$/.test(value.narrow_user_decision_sha256),
     'PRD review receipt narrow decision binding is invalid','prd_review_receipt_invalid',where);
   need(value.schema_version===1&&value.stage===args.stage&&value.feature===args.feature&&value.status==='completed'
     &&value.evidence===path.basename(evidence)&&value.evidence_sha256===hash(evidence,'prd_review_evidence_invalid',{evidence:reviewFile(evidence)}),'PRD review receipt does not match current evidence',
