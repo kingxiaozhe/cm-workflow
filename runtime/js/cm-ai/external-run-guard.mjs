@@ -54,7 +54,13 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
   const binding={version:1,kind:'cm-external-code-binding',specsDir},file=codeBinding(codeProject);
   if(!fs.existsSync(file))try{writeModelJson(file,binding,{expectedSha256:null,replace:false});}
     catch(error){if(!['model_configuration_exists','model_configuration_changed'].includes(error.code))throw error;}
-  need(digest(readModelJsonRecord(file).value)===digest(binding),'external_code_specs_conflict');
+  const bound=readModelJsonRecord(file).value;
+  if(digest(bound)!==digest(binding)){
+    // Rebinding is deliberately not automatic: old evidence, path aliases and live writers
+    // cannot all be proven settled here. Say where the code root belongs and the safe way out.
+    if(typeof bound?.specsDir==='string')process.stderr.write(`[cm-ai] 代码根 ${JSON.stringify(codeProject)} 已绑定规格根 ${JSON.stringify(bound.specsDir)}（外部模型/效率策略运行的归属保护，防止换规格掩盖旧运行的未结调用）。换用新规格时，请用 git worktree add 另开一个代码工作树来跑新规格；不要删除或改写 .cm-external-models-v1.json。\n`);
+    need(false,'external_code_specs_conflict');
+  }
   const root=path.join(specsDir,'.cm-external-models-v1');
   try{fs.mkdirSync(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
   const stat=fs.lstatSync(root);
