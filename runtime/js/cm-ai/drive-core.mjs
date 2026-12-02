@@ -100,7 +100,7 @@ export const DRIVE_LIVENESS_DEFAULTS=Object.freeze({startupMs:180000,operationMs
 // rate limited is redispatched by re-running this same driver command after a
 // wait, without printing the interim result or notifying; the re-run's result is
 // the one printed. Only the runner's automatic pending_review state qualifies.
-export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null}){
+export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null,onStepTiming=null}){
   const budget={...DRIVE_LIVENESS_DEFAULTS,...liveness};
   for(const value of Object.values(budget))if(!Number.isSafeInteger(value)||value<1)throw Error('driver_liveness_invalid');
   const ownGroup=process.platform!=='win32';
@@ -112,6 +112,9 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   let hostStderrOpenLine=false; // the verdict line written at exit must not join a half host line
   child.stderr.on('data',chunk=>{if(chunk.length)hostStderrOpenLine=chunk[chunk.length-1]!==0x0a;process.stderr.write(chunk);});
   let done=false,refused=false,rejected=null,unanswered=false,finalRow=null,finalAt=null,noticed=false,failureCode=null,retry=null;
+  // onStepTiming (cm-fix driver only): called once after the host has closed, so
+  // whatever it writes can never delay a host reply, heartbeat or cancellation.
+  let sentAt=null;const answered=[];
   const retriesDone=rateLimitRetriesDone();
   let sessionId=null,ready=false,heartbeat=false,lastBeat=0,waitingFor='drive',stopping=false,closed=false;
   let deadline=Date.now()+budget.startupMs,phase='startup',closeDeadline=null,killTimer=null,forceTimer=null;
@@ -307,7 +310,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
         if(stopping||closed)return;
         if(refusal){refused=true;failureCode='driver_refused';stderr(refusal);process.exitCode=2;closeHost(false);return;}
       }
-      send({requestId:'drive',operation,...request});return;
+      sentAt=Date.now();send({requestId:'drive',operation,...request});return;
     }
     if(row.type==='host_request'){
       if(done||unanswered||rejected!==null)return;
@@ -320,6 +323,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
         closeHost(true);return;
       }
       stderr(`应答 ${row.kind}`);
+      answered.push(row.kind);
       send({type:'host_result',sessionId:row.sessionId,callId:row.callId,requestDigest:row.requestDigest,result});
       return;
     }
@@ -368,5 +372,8 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     closed=true;control.abort();clearInterval(watchdog);
     if(!stopping)clearTimeout(killTimer);
     clearTimeout(forceTimer);lines.close();notice(failureCode??(done?null:'host_exited'));
+    if(typeof onStepTiming==='function'&&sentAt!==null)
+      try{onStepTiming({operation,sentAt,finalAt,row:finalRow,answered:[...answered],failureCode});}
+      catch{stderr('步骤计时记录失败；业务结果不受影响');}
   });
 }

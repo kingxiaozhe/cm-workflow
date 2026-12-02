@@ -9,7 +9,6 @@ import {openFixExecution} from '../runtime/js/cm-fix/execution.mjs';
 import {createFixHost} from '../runtime/js/cm-fix/host.mjs';
 import {createFixLearningPreparation} from '../runtime/js/cm-fix/learning.mjs';
 import {createHostToolBridge,HOST_ANSWER_BACKSTOP_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
-import {createFixStepTimer} from '../runtime/js/cm-fix/step-timing.mjs';
 import {serveCmAiHost,parseHostInputLimit,inputLimitReason} from '../runtime/js/cm-ai/host-session.mjs';
 import {id,json,need,shape,digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {readConversationReviewConfiguration} from './cm-ai-host.mjs';
@@ -96,9 +95,6 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       codeProject:config.reproduction.cwd,hostContextId:argv[6],runtime,reviewRuntime,review,verification:config.reviewVerification??null,
       permissions:[...extra.keys()],workerFactory:reviewWorkerFactory,externalModels,executionPolicy,specsDir:config.specsRoot??null});
     bridge=createHostToolBridge({responseLimit:inputLimit,answerTimeoutMs:HOST_ANSWER_BACKSTOP_MS});
-    // Timing sees the owner's requests to this session; the served bridge stays the original.
-    const stepTimer=createFixStepTimer({specsRoot:config.specsRoot??null,runId:config.identity.runId});
-    const ownerBridge=stepTimer?stepTimer.wrapBridge(bridge):bridge;
     owner=openFixExecution({specsRoot:config.specsRoot??null,identity:config.identity,create:argv[4]==='create',
       hostContextId:argv[6],
       configuration:{...(executionPolicy?{executionPolicy}:{}),...(externalModels?{externalModels}:{}),hostContextId:originalHostContext??argv[6],defect:config.defect,reproduction:config.reproduction,
@@ -113,15 +109,15 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         ...(Object.hasOwn(config,'testAuthor')?{testAuthor:config.testAuthor}:{}),
         ...(Object.hasOwn(config,'repair')?{repair:config.repair}:{}),
         ...(Object.hasOwn(config,'walkthrough')?{walkthrough:config.walkthrough}:{}),
-        ...(Object.hasOwn(config,'applicableAgentFiles')?{applicableAgentFiles:config.applicableAgentFiles}:{})}},{bridge:ownerBridge,
+        ...(Object.hasOwn(config,'applicableAgentFiles')?{applicableAgentFiles:config.applicableAgentFiles}:{})}},{bridge,
       ...reviewExecution,
-      prepare:createFixLearningPreparation({bridge:ownerBridge,codeProject:config.reproduction.cwd,
+      prepare:createFixLearningPreparation({bridge,codeProject:config.reproduction.cwd,
         applicableAgentFiles:config.applicableAgentFiles??[]})});
-    const host=createFixHost({owner,config,runtime,reviewRuntime,permissions:[...extra.keys(),'--allow-reproduction'],authority,finalAuthority,recoveryInvocationId,verificationRecoveryAuthorization,stepTimer});
+    const host=createFixHost({owner,config,runtime,reviewRuntime,permissions:[...extra.keys(),'--allow-reproduction'],authority,finalAuthority,recoveryInvocationId,verificationRecoveryAuthorization});
     const rawMode=input.isTTY&&typeof input.setRawMode==='function';
     if(rawMode)input.setRawMode(true);
     try{await serveCmAiHost({host,input,output,toolBridge:bridge,inputLimit});}
-    finally{if(rawMode)input.setRawMode(false);await stepTimer?.flush(2000);}
+    finally{if(rawMode)input.setRawMode(false);}
     return 0;
   }catch(cause){
     const code=typeof cause?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(cause.code)?cause.code:'fix_host_failed';

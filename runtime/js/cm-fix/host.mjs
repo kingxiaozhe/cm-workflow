@@ -6,13 +6,9 @@ import {digest,need,shape} from '../cm-ai/effect-contract.mjs';
 import {fixArchiveRoot} from './layout.mjs';
 import {fixProgress} from './progress.mjs';
 
-export function createFixHost({owner,config,runtime='codex',reviewRuntime,permissions=[],authority=null,finalAuthority=null,recoveryInvocationId=null,verificationRecoveryAuthorization=null,stepTimer=null}){
+export function createFixHost({owner,config,runtime='codex',reviewRuntime,permissions=[],authority=null,finalAuthority=null,recoveryInvocationId=null,verificationRecoveryAuthorization=null}){
   const extra=new Set(permissions);
-    // Optional observation (cm-fix-step-timing); it never changes what dispatch returns or throws.
-    const host={handle(request){
-      return stepTimer?stepTimer.time(request?.operation,()=>dispatch(request)):dispatch(request);
-    }};
-    async function dispatch(request){
+    const host={async handle(request){
       shape(request,['requestId','operation',...(request.operation==='resume'?['evidenceFiles']:[]),
         ...(['abandon_step','abandon_review','rediagnose','rerun_blocked_step'].includes(request.operation)&&Object.hasOwn(request,'reason')?['reason']:[]),
         ...(request.operation==='prepare_revision'&&Object.hasOwn(request,'tests')?['tests']:[]),
@@ -106,7 +102,7 @@ export function createFixHost({owner,config,runtime='codex',reviewRuntime,permis
         return owner.advance({authorized:true});
       }
       need(false,'fix_operation_unavailable');
-    }
+    }};
   // In-process sequencing only; every step still uses the original dispatcher
   // and its independently supplied permissions. Unknown/blocked stages stop.
   host.run=async requestId=>{
