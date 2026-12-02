@@ -128,10 +128,10 @@ test('late design response cannot erase an existing draft or reset self-check ro
   assert.equal(host.status().selfCheckRound,1);assert.deepEqual(host.status().draft,original);
   assert.equal(host.status().designDraft,null);
 });
-for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','promote','saved-promote','split-correct','split-manual','split-requirements','split-failed-design','split-failed-requirements','design-narrow','split-correct-narrow'])test(`actual CLI disposed design to tasks: ${mode}`, {timeout:FIXTURE_TIMEOUT_MS},async t=>{
-  const promotes=['promote','saved-promote'].includes(mode),succeeds=['design-narrow','split-correct-narrow','self-check-revision','saved','late-risk','promote','saved-promote','split-correct','split-manual','split-requirements','split-failed-design','split-failed-requirements'].includes(mode);
+for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','promote','saved-promote','split-correct','split-manual','split-requirements','split-failed-design','split-failed-requirements','design-narrow','split-correct-narrow','design-narrow-accept'])test(`actual CLI disposed design to tasks: ${mode}`, {timeout:FIXTURE_TIMEOUT_MS},async t=>{
+  const promotes=['promote','saved-promote'].includes(mode),succeeds=['design-narrow','split-correct-narrow','design-narrow-accept','self-check-revision','saved','late-risk','promote','saved-promote','split-correct','split-manual','split-requirements','split-failed-design','split-failed-requirements'].includes(mode);
   const revisesSplit=mode.startsWith('split-');let splitPackage,pendingSplit,checks=0;
-  let originalDigest,originalDecisions,narrowArtifacts;
+  let originalDigest,originalDecisions,narrowArtifacts,narrowDecisionProbe;
   const dir=fixture(t);fs.mkdirSync(path.join(dir,'mirror'));
   const child=spawn(process.execPath,[path.join(root,'scripts/cm-prd-host.mjs'),'serve',
     '--skill-dir',path.join(root,'skills/cm-prd'),'--project',dir,'--specs',dir,'--runtime','codex',
@@ -150,9 +150,12 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
         assert.ok(message.error,JSON.stringify(message));
         send({requestId:'narrow2',operation:'narrow_review',stage:'design',feature:'1.guide',packageDigest:originalDigest,round:2,
           designSha256:sha(fs.readFileSync(path.join(dir,'1.guide/design.md'),'utf8')),reviewer:'codex-gpt-6.2-sol',
-          sessionId:'narrow-reviewer-2',independent:true,at:'2026-11-24T02:00:00.000Z',verdict:'approved',summary:'Narrow review 2',findings:[]});continue;
+          sessionId:'narrow-reviewer-2',independent:true,at:'2026-11-24T02:00:00.000Z',summary:'Narrow review 2',
+          ...(mode==='design-narrow-accept'?{verdict:'changes_requested',findings:[{id:'N2',severity:'major',security:false,dataLoss:false,
+            silentFailure:false,violatesWrittenRule:false,scenario:'Concurrent edit loses the merge',message:'Merge race stays open'}]}
+            :{verdict:'approved',findings:[]})});continue;
       }
-      assert.equal(message.error,undefined,JSON.stringify(message));
+      if(message.requestId!=='summary-missing-decision')assert.equal(message.error,undefined,JSON.stringify(message));
       if(message.type==='host_ready'){sessionId=message.sessionId;send({requestId:'start',operation:'start',text:'Analyze'});}
       else if(message.type==='host_request'){
         let result;
@@ -243,7 +246,7 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
         send({requestId:'correct',operation:'correct_findings',stage:'design',feature:'1.guide'});
       }else if(message.requestId==='correct'){
         assert.equal(message.result.status,'correction_saved');
-        if(['design-narrow','split-correct-narrow'].includes(mode)){
+        if(['design-narrow','split-correct-narrow','design-narrow-accept'].includes(mode)){
           originalDecisions=message.result.decisions;originalDigest=message.result.packageDigest;
           send({requestId:'narrow1',operation:'narrow_review',stage:'design',feature:'1.guide',packageDigest:originalDigest,round:1,
             designSha256:sha(fs.readFileSync(path.join(dir,'1.guide/design.md'),'utf8')),reviewer:'codex-gpt-6.2-sol',
@@ -259,6 +262,16 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
       }else if(message.requestId==='correct2'){
         assert.equal(message.result.status,'correction_saved');assert.equal(message.result.narrow,true);narrowArtifacts=message.result.artifacts;
         send({requestId:'dispose-too-early',operation:'review_disposition',stage:'design',feature:'1.guide',
+          packageDigest:originalDigest,decisions:originalDecisions,artifacts:narrowArtifacts});
+      }else if(message.requestId==='narrow2'&&mode==='design-narrow-accept'){
+        // dogfood 2026-11-30: the second-round stop had no way forward but cancel.
+        assert.equal(message.result.phase.status,'awaiting_user_decision');
+        send({requestId:'accept',operation:'narrow_user_decision',stage:'design',feature:'1.guide',packageDigest:originalDigest,round:2,
+          designSha256:sha(fs.readFileSync(path.join(dir,'1.guide/design.md'),'utf8')),decision:'accept_risks',
+          userWords:'带风险继续',acceptedFindingIds:['N2'],at:'2026-11-24T03:00:00.000Z'});
+      }else if(message.requestId==='accept'){
+        assert.equal(message.result.phase.status,'user_accepted');
+        send({requestId:'dispose',operation:'review_disposition',stage:'design',feature:'1.guide',
           packageDigest:originalDigest,decisions:originalDecisions,artifacts:narrowArtifacts});
       }else if(message.requestId==='narrow2'){
         assert.equal(message.result.phase.status,'approved');
@@ -304,13 +317,34 @@ for(const mode of ['self-check-revision','saved','rewrite','drift','late-risk','
       }else if(message.requestId==='split-dispose'){
         assert.equal(message.result.gate.outcome,'completed');
         if(mode.startsWith('split-failed'))assert.equal(message.result.gate.disposition,'self_check_failed');
+        if(mode==='design-narrow-accept'){
+          // Review r1: a decision lost or rewritten after the receipt must block, never drop the accepted risks.
+          const file=path.join(dir,'.reviews/prd-guide-design-narrow-decision.json'),original=fs.readFileSync(file);
+          narrowDecisionProbe={file,original};fs.renameSync(file,file+'.aside');
+          send({requestId:'summary-missing-decision',operation:'prepare_summary'});continue;
+        }
         send(revisesSplit?{requestId:'split-resaved',operation:'save_draft'}:{requestId:'summary',operation:'prepare_summary'});
+      }else if(message.requestId==='summary-missing-decision'){
+        // The narrow chain then reads as an open user stop, so the host refuses outright; either way nothing publishes.
+        assert.ok(message.error||message.result.blockers.includes('1.guide: narrow_user_decision_binding_mismatch'),JSON.stringify(message));
+        const {file,original}=narrowDecisionProbe;fs.renameSync(file+'.aside',file);
+        const value=JSON.parse(original.toString('utf8'));value.userWords='改写后的话';
+        fs.chmodSync(file,0o600);fs.writeFileSync(file,JSON.stringify(value)+'\n');
+        send({requestId:'summary-rewritten-decision',operation:'prepare_summary'});
+      }else if(message.requestId==='summary-rewritten-decision'){
+        assert.ok(message.result.blockers.includes('1.guide: narrow_user_decision_binding_mismatch'),JSON.stringify(message.result.blockers));
+        fs.writeFileSync(narrowDecisionProbe.file,narrowDecisionProbe.original);
+        send({requestId:'summary',operation:'prepare_summary'});
       }else if(message.requestId==='split-resaved'){
         assert.equal(message.result.status,'draft_saved');assert.equal(checks,2);
         send({requestId:'summary',operation:'prepare_summary'});
       }else if(message.requestId==='summary'){
         assert.equal(message.result.readyForAwaitingReview,true);
         if(mode==='self-check-revision')assert.match(message.result.details.risks,/整稿自检失败.*未另做设计审查/);
+        if(mode==='design-narrow-accept'){
+          assert.match(message.result.details.risks,/设计窄审第 2 轮仍有阻断，用户决定带风险继续（原话："带风险继续"）；未解决：N2（major）Merge race stays open/);
+          assert.ok(message.result.publicationInput.some(item=>item.path==='.reviews/prd-guide-design-narrow-decision.json'));
+        }
         assert.deepEqual(message.result.blockers,[]);
         if(mode.startsWith('split-failed')){
           assert.equal(message.result.features[0].reviews.split.correctionSelfCheck.status,'failed');

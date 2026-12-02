@@ -132,7 +132,7 @@ export function main(argv=process.argv.slice(2)){
     codeProjects:projectResults.map(item=>item.codeProject),
     projectAdmissions:projectResults.map(item=>({codeProject:item.codeProject,state:item.state,reason:item.reason}))};
   if(result.state==='awaiting_spec_approval'&&(result.approvalIntent!=='explicit'||input.assumeYes))
-    result.message='确认规格摘要后，用 --approval-response 传入用户原话，并明确回复“开始”。';
+    result.message='确认规格摘要后，用 --approval-response 传入用户原话，并明确回复“开始”（也认“开工”“批准开工”“同意开始”等整句）。';
   // An explicit feature with nothing left never prints a definition, whether the
   // project still has other work (ready) or none (complete).
   if(input.printRunDefinition&&!result.approveRefused&&input.feature!==undefined&&result.requestedFeatureComplete===input.feature){

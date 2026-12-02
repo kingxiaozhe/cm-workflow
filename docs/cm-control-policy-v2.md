@@ -231,7 +231,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
   --supersede-reviewed-evidence --supersede-reason "单行原因" --supersede-target target.json
 ```
 
-宿主在建新 journal 前沿用旧版重开的全部前提（tasks.md 未勾选、旧 writer 已关闭、无未结 effect、代码漂移规则不变），并额外要求：只有一条未被取代的直接前驱运行，且它当前的启动投影与 `target.json` 完全一致；宿主先锁住旧运行的 writer，再比较目标并**在锁内重新发现同任务运行**（必须仍只有这一条未被取代的直接前驱，且 `.execution` 下的运行目录集合与本次调用首次发现时完全相同（新增或消失的目录，包括尚无 journal 记录的失败残留目录，都算变化；首次发现之前就存在、无法归属任务的历史空目录不在此保证内）——否则 `snapshot_changed`；错开时间的第二次重开因此也被拒），并一直持有到新运行写完替代记录、归档完成（或失败）才释放；本次调用自己持有的这把锁不会被「旧运行 writer 是否被占用」的检查（含执行优化的 prior-writer guard）误判为外部占用，其他进程同时打开该文件时仍判占用：预览后旧运行已变化返回 `snapshot_changed`；旧运行正被恢复或另一次重开占用时返回 `supersede_unavailable`。两种情况都不自动刷新目标、不归档证据、不建新运行。缺少目标返回 `invalid_input`；legacy 入口带 `--supersede-target` 返回 `invalid_arguments`。新运行从第 1 轮开始，旧运行 journal 原样保留，旧 handoff／回执按旧版规则归档到 `.reviews/.superseded/`，最后一次审查结论作为参考带入。驾驶脚本 PLAN 把三项放进 `permissions`（`--supersede-target` 路径相对 PLAN）。
+宿主在建新 journal 前沿用旧版重开的全部前提（tasks.md 未勾选、旧 writer 已关闭、无未结 effect、代码漂移规则不变），并额外要求：只有一条未被取代的直接前驱运行，且它当前的启动投影与 `target.json` 完全一致；宿主先锁住旧运行的 writer，再比较目标并**在锁内重新发现同任务运行**（必须仍只有这一条未被取代的直接前驱，且 `.execution` 下的运行目录集合与本次调用首次发现时完全相同（新增或消失的目录，包括尚无 journal 记录的失败残留目录，都算变化；首次发现之前就存在、无法归属任务的历史空目录不在此保证内）——否则 `snapshot_changed`；错开时间的第二次重开因此也被拒），并一直持有到新运行写完替代记录、归档完成（或失败）才释放；本次调用自己持有的这把锁不会被「旧运行 writer 是否被占用」的检查（含执行优化的 prior-writer guard）误判为外部占用，其他进程同时打开该文件时仍判占用：预览后旧运行已变化返回 `snapshot_changed`；旧运行正被恢复或另一次重开占用时返回 `supersede_unavailable`。两种情况都不自动刷新目标、不归档证据、不建新运行。缺少目标返回 `invalid_input`；legacy 入口带 `--supersede-target` 返回 `invalid_arguments`。新运行从第 1 轮开始，旧运行 journal 原样保留，旧 handoff／回执按旧版规则归档到 `.reviews/.superseded/`，最后一次审查结论作为参考带入。驾驶脚本 PLAN 把三项放进 `permissions`（`--supersede-target` 路径相对 PLAN）。旧运行写进代码根、与它开工前基线不一致的文件（如走查记录）会让重开报 `supersede_code_drift`；决策卡的 supersede 出口与恢复前提会先提示：开工前已有的文件恢复到原路径和原内容，只有开工后新增的文件才可移出（删除已有文件也算漂移），确需保留时经用户确认按报错说明重建（实跑教训 2026-12-01）。
 
 ## 旧运行与迁移拒绝
 
@@ -261,7 +261,7 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 新版（control policy v2）单任务、当前会话开发、未受保护、单代码根的运行，与一次 a2 开发续次一样不需要创建时开关：
 是否可用由运行历史推导。批次成员（按批次固定的 `task-` 运行号识别，两代成员都算）、旧入口、provider/外部模型、
 范围追加或开发续次之后都不提供。
-两轮独立审查都要求修改、停在 `blocked/review_limit` 后，先读决策卡（`reviewLimitCard`）；用户批准后，
+两轮独立审查都要求修改、停在 `blocked/review_limit` 后，先读决策卡（`reviewLimitCard`）。续审只修实现，审查仍以已批准规格为准；意见指向规格本身时改走决策卡 `spec_change`（先规格变更再重开）；升级前停在 `review_limit` 的旧运行也显示这条只读指引，不改状态或授权。用户批准续审后，
 把原 `status.launchControlTarget` 保存为文件，以原配置 `serve --mode resume --expected-control FILE
 --review-continuation --review-continuation-reason REASON` 启动一次。原因须为非空单行（最多 500 UTF-8 字节）。
 
@@ -275,9 +275,9 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 批准后完成门禁按八份证据勾选任务；任何其他结论停在 `blocked/review_continuation_rejected`，回到决策卡，不再开发或审查。
 
 拒绝条件：本任务已有续审标记或任一人工/受控补正证据，含 `.superseded` 归档
-（`review_continuation_used`，跨重开运行也只给一次）；剩余调用名额不够再开发和审查各一次（`review_continuation_budget_exhausted`）；
+（`review_continuation_used`，跨重开运行也只给一次）；
 有在途操作、范围追加或开发续次、任务已勾选、规格漂移，或不是 `review_limit`（`review_continuation_unavailable`）。
-仍受原 6 calls / 6 effects 上限，没有额外名额：补正交付与第 2 轮相同或检查没过，会直接用完名额（`develop_retry_limit`）。
+名额从授权时起算，正好再开发和审查各一次（原 6 calls / 6 effects 剩余更多时按原上限）；原名额已被检查失败的重试用完也照样可用（实跑教训 2026-12-01）。补正交付与第 2 轮相同或检查没过，会直接用完这两次（`develop_retry_limit`）。
 启动追加一次记录后，从后续 PLAN.permissions 去掉这三项和 `--expected-control`，再按原配置 `advance`。
 驾驶员的补正答案写在 `answers/develop-a2-continuation.json`，不会复用第 2 轮的 `develop-a2.json`；缺少时启动前停下。
 授权与推进必须分两次：带授权参数的驾驶员调用只允许 `status`。

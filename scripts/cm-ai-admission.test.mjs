@@ -52,11 +52,12 @@ test('spec approval accepts only normalized explicit start phrases',()=>fixture(
     const result=spawnSync(process.execPath,[entry,'--specs-dir',specs,'--code-project',code,'--approval-response',reply],{encoding:'utf8'});
     assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
   };
-  for(const reply of ['开始','开始吧','可以开始','确认开始','开始执行','现在开始',' 开始吧。 ','现在开始！  ','可以开始!.～~ ']){
+  for(const reply of ['开始','开始吧','可以开始','确认开始','开始执行','现在开始',' 开始吧。 ','现在开始！  ','可以开始!.～~ ',
+    '开工','开工吧','批准开工','批准开工。','同意开工','批准开始','同意开始']){
     const result=run(reply);assert.equal(result.approvalIntent,'explicit',reply);
     assert.equal(result.reason,'approval_write_required',reply);
   }
-  for(const reply of ['继续','可以','好','好的','OK','按最优解处理','你看着办','行','开始开发','开始吧，请继续']){
+  for(const reply of ['继续','可以','好','好的','OK','按最优解处理','你看着办','行','开始开发','开始吧，请继续','批准','同意','批准开工，但先别动数据库']){
     const result=run(reply);assert.equal(result.approvalIntent,'not_approval',reply);
     assert.equal(result.reason,'spec_approval_required',reply);
     assert.match(result.message,/回复.*开始/);

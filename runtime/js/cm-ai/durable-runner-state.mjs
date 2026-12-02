@@ -532,17 +532,24 @@ export const completedEffectCount=(cache,calls=[],recheckEffects=[])=>cache.filt
 // The six-effect cap counts develop and review effects only; completion (above),
 // QA, documentation and finalization hold no slot.
 export const MAX_RUNNER_EFFECTS=6;
+// An authorized third controlled review gets exactly one develop and one review
+// slot counted from its authorization, never fewer than the original caps leave
+// (user decision 2026-12-01, dogfood finding 12: a failed-check retry had used the
+// original slots, leaving only a full restart). The baseline is derived on replay.
+export const REVIEW_CONTINUATION_SLOTS=2;
+const callCap=continuation=>continuation?Math.max(MAX_RUNNER_CALLS,continuation.baseCalls+REVIEW_CONTINUATION_SLOTS):MAX_RUNNER_CALLS;
+const effectCap=continuation=>continuation?Math.max(MAX_RUNNER_EFFECTS,continuation.baseEffects+REVIEW_CONTINUATION_SLOTS):MAX_RUNNER_EFFECTS;
 // Only develop and review intents need a free slot; complete is gated by stage.
 // Only journal-derived rework identities may use the one extra slot. Once its
 // develop intent is recorded, even a free timeout slot cannot dispatch again.
-export const effectSlotFree=(kind,cache,calls,recheckEffects=[],rework=null,effectId=null,before=null)=>{
+export const effectSlotFree=(kind,cache,calls,recheckEffects=[],rework=null,effectId=null,before=null,continuation=null)=>{
   if(kind==='complete')return true;
   const checkOnly=kind==='develop'&&before?.state==='blocked'&&RECHECK_CODES.includes(before.code);
   if(rework&&kind==='develop'&&!checkOnly&&(rework.developerConsumed||effectId!==rework.developerEffectId))return false;
   const bound=rework&&(kind==='develop'&&!rework.developerConsumed&&effectId===rework.developerEffectId
     ||checkOnly&&rework.developerConsumed
     ||kind==='review'&&rework.developerConsumed&&/^review-2(?:-retry-[1-9][0-9]*)?(?:-resume-[1-9][0-9]*)?$/.test(effectId??''));
-  return completedEffectCount(cache,calls,recheckEffects)<MAX_RUNNER_EFFECTS+(bound?1:0);
+  return completedEffectCount(cache,calls,recheckEffects)<effectCap(continuation)+(bound?1:0);
 };
 export const verificationBlockCount=(cache,recheckEffects=[])=>cache.filter(entry=>entry.effect.kind==='develop'
   &&entry.result?.state==='blocked'
@@ -557,13 +564,13 @@ export const verificationBlockCount=(cache,recheckEffects=[])=>cache.filter(entr
 // also holds a counted call, so the call term decides; the effect term keeps
 // the rule true for blocks that could stop before their developer call.)
 export const developBudget=(s,recheckEffects=[])=>({calls:countedCalls(s.calls,s.cache),effects:completedEffectCount(s.cache,s.calls,recheckEffects)});
-export const developBudgetExhausted=(s,recheckEffects=[],rework=null)=>{
+export const developBudgetExhausted=(s,recheckEffects=[],rework=null,continuation=null)=>{
   if(!stageAllowed('develop',s.state,s.code,s.priorReview?.verdict))return false;
   // A re-check makes no developer call: only its review needs one.
   const used=developBudget(s,recheckEffects),calls=RECHECK_CODES.includes(s.code)?1:2;
   const credit=rework&&s.attempt===2&&s.state==='blocked'
     &&(!rework.developerConsumed&&s.code==='develop_checks_not_passed'||rework.developerConsumed&&RECHECK_CODES.includes(s.code))?1:0;
-  return used.calls+calls>MAX_RUNNER_CALLS||used.effects+2>MAX_RUNNER_EFFECTS+credit;
+  return used.calls+calls>callCap(continuation)||used.effects+2>effectCap(continuation)+credit;
 };
 // At most this many re-checks after a blocked completion. Each re-runs only the
 // local checks and the commit gate, so a small fixed bound keeps the journal
@@ -662,8 +669,6 @@ export function reviewContinuationBinding(records,s,config,used=null){
     &&first.result.verdict==='changes_requested'&&second.result.verdict==='changes_requested'
     &&s.priorReview?.verdict==='changes_requested'&&digest(s.receipt)===digest(second)
     &&s.reviewPackage?.identity.attempt===2&&s.reviewPackage.packageDigest===second.packageDigest,'review_continuation_unavailable');
-  const budget=developBudget(s);
-  need(budget.calls+2<=MAX_RUNNER_CALLS&&budget.effects+2<=MAX_RUNNER_EFFECTS,'review_continuation_budget_exhausted');
   return {fromDigest:records.at(-1).digest,packageDigest:second.packageDigest,
     receiptDigests:[first.receiptDigest,second.receiptDigest]};
 }
@@ -685,9 +690,9 @@ export const completionRetriesExhausted=s=>s.state==='blocked'&&COMPLETION_RETRY
 export const completionRetryLimitReason=({fromCode,completionBlocks})=>
   `completion_retry_limit: 完成前复查已 ${completionBlocks} 次被拦下（最多重试 ${MAX_COMPLETION_RETRIES} 次），上次停在 blocked/${fromCode}。`
   +'先修好检查环境（结果不稳定的检查、会在代码根生成新文件的命令），再用 --supersede-reviewed-evidence 新建运行';
-export const developRetryLimitReason=({countedCalls:calls,countedEffects:effects,fromState,fromCode})=>
-  `develop_retry_limit: 本运行已用 ${calls} 次计数调用（上限 ${MAX_RUNNER_CALLS}）、${effects} 个计数 effect`
-  +`（上限 ${MAX_RUNNER_EFFECTS}），再交付一次将无法送审；上次停在 ${fromState}${fromCode?`/${fromCode}`:''}。`
+export const developRetryLimitReason=({countedCalls:calls,countedEffects:effects,fromState,fromCode},continuation=null)=>
+  `develop_retry_limit: 本运行已用 ${calls} 次计数调用（上限 ${callCap(continuation)}）、${effects} 个计数 effect`
+  +`（上限 ${effectCap(continuation)}），再交付一次将无法送审；上次停在 ${fromState}${fromCode?`/${fromCode}`:''}。`
   +'按该原因修好根因后，用 --supersede-reviewed-evidence 新建运行';
 // The latest review of the current attempt was checkpointed unknown with a
 // journaled, never-accepted result: a final message cut off by a timeout, or a
@@ -1008,12 +1013,12 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
   // An abandoned invocation holds no effect slot (its pending effect was never
   // checkpointed, or its journaled result was abandoned), so it holds no call
   // slot either; the attempt's one redispatch is bounded by reviewRetrySpent.
-  need(Array.isArray(s.calls) && countedCalls(s.calls,s.cache)<=MAX_RUNNER_CALLS && s.sequence===s.calls.length,'runner_calls');
+  need(Array.isArray(s.calls) && countedCalls(s.calls,s.cache)<=callCap(continuation) && s.sequence===s.calls.length,'runner_calls');
   // The current check-only intent is already derived from the validated journal;
   // its checkpoint still has to pass the unchanged-call/Learning checks below.
   const rechecks=version===3&&effect.kind==='develop'&&before.state==='blocked'&&RECHECK_CODES.includes(before.code)
     ?[...recheckEffects,effect.id]:recheckEffects;
-  need(Array.isArray(s.receipts) && s.receipts.length<=(continuation?3:2) && Array.isArray(s.cache) && completedEffectCount(s.cache,s.calls,rechecks)<=MAX_RUNNER_EFFECTS+(rework?.developerConsumed?1:0),'runner_limits');
+  need(Array.isArray(s.receipts) && s.receipts.length<=(continuation?3:2) && Array.isArray(s.cache) && completedEffectCount(s.cache,s.calls,rechecks)<=effectCap(continuation)+(rework?.developerConsumed?1:0),'runner_limits');
   prefix(before.calls,s.calls);prefix(before.receipts,s.receipts);prefix(before.cache,s.cache);
   need(s.cache.length===before.cache.length+1,'runner_cache');
   const entry=s.cache.at(-1);shape(entry,['effect','digest','result']);same(entry.effect,effect);same(entry.digest,digest(effect));
@@ -1514,7 +1519,12 @@ export function readRunnerHistory(raw,config,version=1) {
       if(Object.hasOwn(e,'learningInput')){need(e.kind==='develop'&&Object.hasOwn(config,'taskLearning'),'runner_learning');
         validTaskLearningInput(e.learningInput,e.identity,config.taskLearning.feature);}
       same(e.identity,{...config.identity,attempt:state.attempt});need(e.version===1 && stageAllowed(e.kind,state.state,state.code,state.priorReview?.verdict),'runner_stage');
-      need(effectSlotFree(e.kind,state.cache,state.calls,developRecheckEffects,developmentRework,e.id,state) && !state.cache.some(c=>c.effect.id===e.id),'runner_cache');
+      need(effectSlotFree(e.kind,state.cache,state.calls,developRecheckEffects,developmentRework,e.id,state,reviewContinuation) && !state.cache.some(c=>c.effect.id===e.id),'runner_cache');
+      // After a continuation grant, replay applies the same reserve-a-review-slot rule as
+      // live dispatch: a delivery that could no longer be reviewed is refused (review r1 of
+      // finding 12). Runs without a grant keep their historical replay unchanged.
+      if(reviewContinuation&&e.kind==='develop')
+        need(!developBudgetExhausted(state,developRecheckEffects,developmentRework,reviewContinuation),'runner_retry_limit');
       if(developmentRework){
         if(e.kind==='develop')developmentRework.developerConsumed=true;
         if(e.kind==='review'&&e.id===developmentRework.reviewEffectId)developmentRework.reviewConsumed=true;
@@ -1583,10 +1593,10 @@ export function readRunnerHistory(raw,config,version=1) {
       // be reviewed. Every field is recomputed from the replayed state.
       shape(p,[...common,'fromState','fromCode','countedCalls','countedEffects']);
       const used=developBudget(state,developRecheckEffects);
-      need(r.kind==='result'&&pending===null&&developBudgetExhausted(state,developRecheckEffects,developmentRework)&&p.fromState===state.state
+      need(r.kind==='result'&&pending===null&&developBudgetExhausted(state,developRecheckEffects,developmentRework,reviewContinuation)&&p.fromState===state.state
         &&p.fromCode===state.code&&p.countedCalls===used.calls&&p.countedEffects===used.effects,'runner_retry_limit');
       state.state='blocked';state.code='develop_retry_limit';
-      state.reason=developRetryLimitReason(p);lastReview=null;
+      state.reason=developRetryLimitReason(p,reviewContinuation);lastReview=null;
     } else if(version===3&&p.type==='develop-answer-retry') {
       // Written by advance for a current-session answer the host rejected as
       // invalid; replay re-derives the whole condition from the journal.
@@ -1633,7 +1643,9 @@ export function readRunnerHistory(raw,config,version=1) {
       need(r.kind==='result'&&pending===null&&transaction===null&&scopeRevisions===0&&developmentRework===null
         &&p.fromDigest===records[index-1].digest,'review_continuation_unavailable');
       state=applyReviewContinuation(records.slice(0,index),state,config,p,reviewContinuation);
-      reviewContinuation={authorizationDigest:r.digest,markerSha256:p.markerSha256,fromDigest:p.fromDigest,at:p.at,reason:p.reason};lastReview=null;
+      const base=developBudget(state,developRecheckEffects);
+      reviewContinuation={authorizationDigest:r.digest,markerSha256:p.markerSha256,fromDigest:p.fromDigest,at:p.at,reason:p.reason,
+        baseCalls:base.calls,baseEffects:base.effects};lastReview=null;
     } else if(version===3&&p.type==='completion-rework-requested') {
       shape(p,[...common,'effectId','failedCheckpointDigest','packageDigest','receiptDigest','artifactDigest','handoffDigest',
         'fromAttempt','toAttempt','reason','at']);

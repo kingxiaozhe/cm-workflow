@@ -34,7 +34,7 @@ import {inspectCmPrdAdmission,inspectCmPrdSources} from './cm-prd-entry.mjs';
 import {loadConfig} from './cm-workflow-config.mjs';
 import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatureInventory} from '../runtime/js/cm-prd/draft.mjs';
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
-import {inspectPrdChangeSnapshot,inspectPrdChangeProposal} from '../runtime/js/cm-prd/change.mjs';
+import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,inspectPrdChangeVersionHistory} from '../runtime/js/cm-prd/change.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
 import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES,executorRelease} from '../runtime/js/executor-version.mjs';
@@ -49,7 +49,7 @@ import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
 import {prdAiDraftPolicy,prdAiDraftAskedIds,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
-import {assertPrdNarrowDispositionReady,narrowCorrectionReview} from '../runtime/js/cm-prd/review-correction.mjs';
+import {assertPrdNarrowDispositionReady,narrowCorrectionReview,previewPrdCorrectionProposal} from '../runtime/js/cm-prd/review-correction.mjs';
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 
 // PLAN.liveEvidence: fresh current-session evidence; see docs/live-evidence-drivers.md.
@@ -57,7 +57,7 @@ const HOST=fileURLToPath(new URL('./cm-prd-host.mjs',import.meta.url));
 const SKILL=fileURLToPath(new URL('../skills/cm-prd',import.meta.url));
 const KNOWN=new Set(['repair_review_response','start','advance','plan_design','promote_design','select_design_reviews','status','cancel',
   'final_review_package','final_review','review_findings','review_disposition','save_draft','save_design',
-  'correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','narrow_review','narrow_status',
+  'correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','narrow_review','narrow_status','narrow_user_decision',
   'prepare_revision','decision','resume','read_batch','replace_inputs']);
 const FILES={prd_analyze:'analyze.json',prd_generate:'generate.json',prd_review:'review.json',
   prd_correct:'correct.json',prd_summary:'summary.json'};
@@ -92,7 +92,7 @@ function load(){
   if(plan.permissions?.includes('--allow-review-write')&&!nonempty(plan.hostContext))stop(2,'--allow-review-write 需要 hostContext');
   if(['save_draft','save_design','publish_summary','resume_correction','correct_findings'].includes(operation)
     &&!plan.permissions?.includes('--allow-spec-write'))stop(2,`${operation} 需要 --allow-spec-write`);
-  if(['final_review','repair_review_response','narrow_review'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))stop(2,`${operation} 需要 --allow-review-write`);
+  if(['final_review','repair_review_response','narrow_review','narrow_user_decision'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))stop(2,`${operation} 需要 --allow-review-write`);
   if(operation==='review_disposition'&&!plan.permissions?.includes('--allow-disposition-write'))stop(2,'review_disposition 需要 --allow-disposition-write');
   if(['correct_findings','resume_correction'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))
     stop(2,`${operation} 需要 --allow-review-write`);
@@ -116,12 +116,13 @@ function load(){
   const request=plan.request??{};
   exact(request,['text','stage','feature','mode','packageDigest','decisions','artifacts','summaryDigest','draftDigest',
     'risks','reason','proposalDigest','approved','allowUserCaseChanges','resolution','successorSpecs','successorSessionId','binding',
-    'round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason'], 'PLAN.request');
+    'round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decision','userWords','acceptedFindingIds'], 'PLAN.request');
   const needed={repair_review_response:['binding'],start:['text'],advance:['text'],plan_design:['text'],promote_design:['draftDigest','reason'],
     select_design_reviews:['draftDigest','risks'],final_review_package:['stage','feature'],final_review:['stage','feature','mode'],
     review_findings:['stage','feature'],review_disposition:['stage','feature','packageDigest','decisions','artifacts'],
     correct_findings:['stage','feature'],inspect_correction:['stage','feature'],resume_correction:['stage','feature'],narrow_status:['stage','feature'],
     narrow_review:['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings'],
+    narrow_user_decision:['stage','feature','packageDigest','round','designSha256','decision','userWords','acceptedFindingIds','at'],
     publish_summary:['summaryDigest'],prepare_revision:['reason'],decision:['proposalDigest','approved','allowUserCaseChanges'],
     replace_inputs:['approved','reason','successorSpecs','successorSessionId']};
   for(const key of needed[operation]??[])if(!Object.hasOwn(request,key))stop(2,`${operation} 缺少 PLAN.request.${key}`);
@@ -155,8 +156,11 @@ function load(){
       // discard: re-ask the last recorded answer the host refused (its answer file is preflighted below).
       if(v.discard===true){
         if(!pending||pending.requestDigest!==v.requestDigest||!nonempty(v.evidence)||Object.hasOwn(v,'result')
-          ||!Object.hasOwn(pending,'result')||state.active.calls.at(-1)!==pending||['prd_review','prd_correct'].includes(pending.kind))
-          stop(2,'discard 只能作废最后一个已记录且被拒的应答（不含 prd_review、prd_correct），需要 callId/requestDigest/evidence');
+          ||!Object.hasOwn(pending,'result')||state.active.calls.at(-1)!==pending||pending.kind==='prd_review')
+          stop(2,'discard 只能作废最后一个已记录且被拒的应答（不含 prd_review；prd_correct 由宿主核对未写存档且原答复确被拒收），需要 callId/requestDigest/evidence');
+        // Re-asking prd_correct runs the pending correct_findings, which needs both correction permissions.
+        if(pending.kind==='prd_correct'&&!['--allow-spec-write','--allow-review-write'].every(p=>plan.permissions?.includes(p)))
+          stop(2,'作废重问 prd_correct 需要 --allow-spec-write 与 --allow-review-write');
       }else if(v.abandonReview===true){
         if(!pending||pending.kind!=='prd_review'||pending.requestDigest!==v.requestDigest||!nonempty(v.evidence)||Object.hasOwn(v,'result')
           ||!plan.permissions?.includes('--allow-review-write')||!plan.permissions?.includes('--allow-review-abandon'))
@@ -215,7 +219,10 @@ function load(){
     if(value===undefined)stop(2,`步骤 ${operation} 会反问 ${kind}，但答案文件不存在: ${file}`);
     // Same rule as the host: a stored session keeps its own contract; a new one in new mode drafts.
     const aiDraft=state?prdAiDraftPolicy(state)!==null:admission.mode==='new';
-    validate(kind,value,{stage,change,sources,config,specs,state,request,operation,admission,hostContext:plan.hostContext,aiDraft});return value;
+    // A discard re-asks under the pending operation: its stage/feature live in state.active.request,
+    // never in the resume request (review r1 A1: a resolution-only resume stopped before launch).
+    const asked=operation==='resume'&&request.resolution?.discard===true&&kind==='prd_correct'?state.active.request:request;
+    validate(kind,value,{stage,change,sources,config,specs,state,request:asked,operation,admission,hostContext:plan.hostContext,aiDraft});return value;
   });
   if(asks.includes('prd_self_check')){
     if(!Array.isArray(plan.contextChecks)||plan.contextChecks.length===0)
@@ -281,6 +288,10 @@ function validate(kind,value,ctx){
         const selected=ctx.state.checkpoint.change.selected;
         for(const f of value.features){check(selected.includes(f.directory)||!fs.existsSync(path.join(ctx.specs,f.directory)),'generate.json 越过 scope');
           check(Array.isArray(f.documents)&&f.documents.every(d=>['requirements.md','design.md'].includes(d.path)&&nonempty(d.content)),'generate.json.documents');}
+        // 与宿主同一检查：改过的已有需求/设计文档须追加版本表行，发送前就拦下（dogfood 2026-12-01）。
+        try{const own=ctx.stage==='change_requirements'?'requirements.md':'design.md';
+          inspectPrdChangeVersionHistory(inspectPrdChangeSnapshot(ctx.specs),value.features.map(f=>({directory:f.directory,documents:f.documents.filter(d=>d.path===own)})));}
+        catch(e){fail('generate.json 改过的文档缺少新版本行（保留原 `| … v1 … |` 行并追加一行 v{n}）',e.code??e.message);}
       }
     }else{
       exact(value,['status','summary','features','selfCheckRevisionReason'],'generate.json');
@@ -327,8 +338,14 @@ function validate(kind,value,ctx){
     const artifacts=value.documents.map(doc=>({path:doc.path,sha256:createHash('sha256').update(doc.content).digest('hex')}));
     try{inspectPrdDispositionPlan(review,value.decisions,artifacts);}
     catch(e){fail('correct.json 决定或修改范围无效',e.code??e.message);}
+    // dogfood 2026-12-01 问题 7: the host's own pre-write inspection (prdTaskScopeOptions + mechanics),
+    // run read-only before launch. Only rule codes and file names are reported, never content.
+    let preview;try{preview=previewPrdCorrectionProposal({specs:ctx.specs,stage:ctx.request.stage,feature:ctx.request.feature,proposal:value});}
+    catch(e){fail('correct.json 预检无法读取原审查',e.code??e.message);}
+    if(preview.status!=='passed')stop(2,`correct.json 过不了宿主的修正检查（${preview.reason}）`
+      +(preview.failedChecks?.length?`：${preview.failedChecks.map(item=>`${item.field??item.feature} ${item.code}`).join('；')}`:''));
     // AI-draft: a correction keeps the decision lines and the technical-decision table. The host
-    // cannot discard a recorded prd_correct answer, so the driver refuses it before launch.
+    // discards a recorded prd_correct answer only after a pre-write refusal, so the driver refuses it before launch.
     // The whole current batch: decisions may be recorded in another feature; this
     // feature's corrected documents replace its saved ones.
     // Saved bytes only (a missing file is empty, never the session snapshot); the saved

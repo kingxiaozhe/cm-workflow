@@ -155,8 +155,17 @@ def load_receipt(path: Path, *, stage: str, feature: str, evidence: Path) -> dic
         "artifacts",
         "at",
     }
+    if isinstance(value, dict) and "narrow_user_decision_sha256" in value:
+        # Design only: the user's accept-risks decision this receipt released on (mirrors the JS gate).
+        required = required | {"narrow_user_decision_sha256"}
     if not isinstance(value, dict) or set(value) != required:
         raise GateError("PRD review receipt fields do not match the contract")
+    if "narrow_user_decision_sha256" in value and (
+        value["stage"] != "design"
+        or not isinstance(value["narrow_user_decision_sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", value["narrow_user_decision_sha256"])
+    ):
+        raise GateError("PRD review receipt narrow decision binding is invalid")
     if (
         value["schema_version"] != 1
         or value["stage"] != stage

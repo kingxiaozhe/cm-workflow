@@ -14,18 +14,42 @@ import {runPrdHostReview,validatePrdReviewMode} from '../runtime/js/cm-prd/revie
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
 import {savePrdDraft,savePrdDesign,savePrdPromotedDraft} from '../runtime/js/cm-prd/draft-save.mjs';
-import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost} from '../runtime/js/cm-prd/review-correction.mjs';
+import {createPrdCorrectionOwner,assertPrdCorrectionRefused,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost,recordPrdNarrowUserDecisionHost} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
 import {PRD_AI_DRAFT_POLICY,PRD_AI_DRAFT_REFUSALS,PRD_AI_DRAFT_CORRECT_INSTRUCTIONS,prdAiDraftAskedIds} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.mjs';
 import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
+import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {need,shape,json,id,digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {openPrdSession,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
+import {openPrdSession,assertPrdSessionExecutor,MAX_ANSWER_DISCARDS} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {createPrdChange,assertPrdReviewsSettled} from '../runtime/js/cm-prd/change.mjs';
 import {publishPrdReview,inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
 import {abandonPrdReviewAttempt} from './cm-prd-review-gate.mjs';
+
+// dogfood 2026-12-01（问题 5、19）：请求字段对不上时，错误输出写明多余和缺少的字段名，不只报 invalid_input。
+// 只报本宿主请求里已知的字段名；其他键可能是误放的敏感文本，只报个数（审查 r1）。不回显字段值，返回结果不变。
+const KNOWN_REQUEST_FIELDS=new Set(['requestId','operation','text','stage','feature','packageDigest','round','designSha256',
+  'reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decisions','artifacts',
+  'summaryDigest','draftDigest','risks','reason','proposalDigest','approved','allowUserCaseChanges','mode','binding',
+  'successorSpecs','successorSessionId','resolution','decision','userWords','acceptedFindingIds']);
+const fieldList=keys=>{const known=keys.filter(key=>KNOWN_REQUEST_FIELDS.has(key)),unknown=keys.length-known.length;
+  return [...known,...(unknown?[`另有 ${unknown} 个非本宿主字段`]:[])].join(', ');};
+function requestShape(request,names){
+  try{shape(request,names);}
+  catch(error){
+    try{
+      if(request!==null&&typeof request==='object'&&!Array.isArray(request)){
+        const keys=Object.keys(request),extra=keys.filter(key=>!names.includes(key)),missing=names.filter(key=>!Object.hasOwn(request,key));
+        const parts=[...(extra.length?[`多余字段：${fieldList(extra)}`]:[]),...(missing.length?[`缺少字段：${fieldList(missing)}`]:[])];
+        const operation=typeof request.operation==='string'&&/^[a-z_]{1,40}$/.test(request.operation)?request.operation:'该';
+        if(parts.length)tagDiagnosticReason(error,`${operation} 请求${parts.join('；')}`);
+      }
+    }catch{/* the diagnostic never replaces the original refusal */}
+    throw error;
+  }
+}
 
 const sessionFailureCodes=new Set(['prd_operation_recovery_required','prd_host_result_unknown','prd_nothing_to_resume',
   'prd_recovery_binding','prd_recovery_evidence_required','prd_replay_inputs_changed','cancelled','prd_turn_not_ready',
@@ -35,7 +59,7 @@ const sessionFailureCodes=new Set(['prd_operation_recovery_required','prd_host_r
   'prd_predecessor_binding','prd_successor_inputs_changed',
   'prd_answer_discard_limit','prd_correction_recovery_required','prd_review_abandon_not_enabled','prd_review_result_publishable',
   'prd_review_abandon_unavailable','prd_review_abandon_limit','prd_review_abandon_reason_required','prd_review_abandon_binding',
-  'prd_correction_recovery_conflict']);
+  'prd_correction_recovery_conflict','prd_correction_not_enabled']);
 
 export async function main(argv=process.argv.slice(2),{input=process.stdin,output=process.stdout,error=process.stderr}={}){
   let bridge,analysis,session,change=null,started=false,closed=false,record;
@@ -44,7 +68,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       output.write('replace_inputs {requestId,operation,approved:true,reason,successorSpecs,successorSessionId} ends a changed-input batch with immutable history; read_batch/status remain available. Start the bound fresh specs root with --session SUCCESSOR_ID --predecessor ABSOLUTE_RECEIPT_PATH. No approvals transfer.\n');
       output.write('New and --change SELECTOR share this host. --session prd-ID resumes a durable local conversation; obtain runId from status. resume {requestId,operation,resolution:null|{callId,requestDigest,result,evidence}} consumes only the original host result, never re-dispatches an unknown call. decision {requestId,operation,proposalDigest,approved,allowUserCaseChanges} confirms an exact change proposal; save_draft archives and writes awaiting_review. prepare_revision {requestId,operation,reason} revises the saved current batch with original review history retained; no review counters reset.\n');
       output.write('resume also accepts resolution:{callId,requestDigest,abandon:true,evidence} with result absent: discard the entire pending operation and restore its before checkpoint, only if no call is prd_review. Explicit cancel is terminal: checkpoint cancelled and active cleared; resume cannot continue it. Session failures return {status:blocked,reason,recovery,completionAuthorized:false} (2026-09-17 dogfood: cancelled checkpoint retained active and hid recovery errors).\n');
-      output.write('resume resolution:{callId,requestDigest,discard:true,evidence} discards the last RECORDED answer the host then refused (not prd_review/prd_correct), keeps an append-only discardedAnswers record and asks that call again under the same pending operation; at most 2 per call kind in a session. resolution:{callId,requestDigest,abandonReview:true,evidence} needs --allow-review-write and --allow-review-abandon: only for a pending final_review whose prd_review result was lost or fails publication, it releases the gate claim into prd-<feature>-<stage>-dispatch-abandoned-N.json (at most 2 per feature and stage), records abandonedReviews and restores the before checkpoint; then send final_review again for a fresh independent review. A recorded result that would publish is never abandoned.\n');
+      output.write('resume resolution:{callId,requestDigest,discard:true,evidence} discards the last RECORDED answer the host then refused (not prd_review; prd_correct only in a session created with correctionDiscard, while no correction archive exists and the recorded proposal still fails the same inspection), keeps an append-only discardedAnswers record and asks that call again under the same pending operation; at most 2 per call kind in a session. resolution:{callId,requestDigest,abandonReview:true,evidence} needs --allow-review-write and --allow-review-abandon: only for a pending final_review whose prd_review result was lost or fails publication, it releases the gate claim into prd-<feature>-<stage>-dispatch-abandoned-N.json (at most 2 per feature and stage), records abandonedReviews and restores the before checkpoint; then send final_review again for a fresh independent review. A recorded result that would publish is never abandoned.\n');
       output.write('promote_design {requestId,operation,draftDigest,reason} moves an unreviewed full draft to design while preserving draft and self-check rounds. Saved drafts require complete exact original bytes with private permissions; partial/conflicting saves, prior review and exhausted rounds are rejected. Saved task revisions archive both versions before replacement; no approval is implied.\n');
       output.write('select_design_reviews {requestId,operation,draftDigest,risks:[{feature,signals,evidence}]} at design_ready freezes host-reported Step 9.5 risks for every feature. Only high-risk features may request design review; low-risk exact saved designs continue without it. Not approval; existing attempts cannot be downgraded.\n');
       output.write('plan_design {requestId,operation,text} generates requirements/design only. design_ready permits save_design with --allow-spec-write and original design review. After original design disposition, advance generates tasks from the exact current design, then original self-check/save_draft. No approval is implied.\n');
@@ -152,8 +176,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         ({callId,requestDigest,kind,status:result===undefined?'unknown':'recorded'}))}:null});
     const handle=async raw=>{
       const request=json(raw);
-      need(['start','advance','plan_design','promote_design','select_design_reviews','status','cancel','final_review_package','final_review','review_findings','review_disposition','save_draft','save_design','correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','prepare_revision','decision','narrow_review','narrow_status'].includes(request.operation),'host_operation_invalid');
-      shape(request,['requestId','operation',...(['start','advance','plan_design'].includes(request.operation)?['text']:
+      need(['start','advance','plan_design','promote_design','select_design_reviews','status','cancel','final_review_package','final_review','review_findings','review_disposition','save_draft','save_design','correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','prepare_revision','decision','narrow_review','narrow_status','narrow_user_decision'].includes(request.operation),'host_operation_invalid');
+      requestShape(request,['requestId','operation',...(['start','advance','plan_design'].includes(request.operation)?['text']:
+        request.operation==='narrow_user_decision'?['stage','feature','packageDigest','round','designSha256','decision','userWords','acceptedFindingIds','at']:
         request.operation==='narrow_review'?['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings',...(Object.hasOwn(request,'degradedReason')?['degradedReason']:[])]:
         ['final_review_package','review_findings','correct_findings','inspect_correction','resume_correction','narrow_status'].includes(request.operation)?['stage','feature',...(request.operation==='review_findings'&&Object.hasOwn(request,'packageDigest')?['packageDigest','decisions','artifacts']:[])]:
           request.operation==='review_disposition'?['stage','feature','packageDigest','decisions','artifacts']:
@@ -173,7 +198,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       if(change!==null){
         if(request.operation==='decision')return change.confirm(request);
         if(request.operation==='save_draft'){
-          const result=change.save(specWriteEnabled);for(const phase of ['changed','awaiting_review'])record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length}});
+          const result=change.save(specWriteEnabled);
+          // dogfood 2026-12-01（问题 21）：用规格状态的发布时间写这两行，审批时才能按同一秒对上并记下等待时长。
+          for(const phase of ['changed','awaiting_review'])record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length},at:result.at??null});
           publishedSummary=true;return result;
         }
         need(['start','advance'].includes(request.operation)&&!publishedSummary,'prd_change_operation_invalid');
@@ -216,8 +243,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
           taskGrammar:session.versions().taskGrammar});
         // Even an uncertain status write must not be silently retried.
         publishedSummary=true;
+        // dogfood 2026-12-01（问题 21）：用本次发布（或恢复时已核验）的状态时间，审批写入才能按同一秒对上；不再重读状态文件（审查 r1）。
         if(result.status==='awaiting_review')for(const phase of ['generated','awaiting_review'])
-          record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks}});
+          record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks},at:result.at??null});
         return result;
       }
       if(request.operation==='save_draft')return (analysis.checkpoint().selfCheckRevision?savePrdDraft:analysis.status().designPromotion?.saved===true?savePrdPromotedDraft:savePrdDraft)({specs:admission.specs,
@@ -226,6 +254,12 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         selfCheckRules:session.selfCheckRules()});
       if(request.operation==='save_design')return savePrdDesign({specs:admission.specs,
         writeEnabled:specWriteEnabled,getDraft:()=>analysis.currentDesignForSave()});
+      if(request.operation==='narrow_user_decision'){
+        need(request.stage==='design','prd_narrow_stage_invalid');need(reviewEnabled,'prd_review_not_enabled');
+        const {operation:_operation,requestId:_requestId,stage:_stage,feature:_feature,packageDigest:_packageDigest,...fields}=request;
+        return recordPrdNarrowUserDecisionHost({specs:admission.specs,feature:request.feature,packageDigest:request.packageDigest,input:fields,
+          authorContextId,writeEnabled:reviewEnabled});
+      }
       if(['narrow_review','narrow_status'].includes(request.operation)){
         need(request.stage==='design','prd_narrow_stage_invalid');
         if(request.operation==='narrow_status')return inspectPrdNarrowReview({specs:admission.specs,feature:request.feature});
@@ -279,7 +313,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const phaseFor=request=>{
       const stage=change?.status().stage??analysis?.status().stage;
       if(request.operation==='final_review')return request.stage==='design'?['prd-design-review','design_review']:['prd-spec-review','spec_review'];
-      if(['review_disposition','correct_findings','narrow_review'].includes(request.operation))return request.stage==='design'?['prd-design-review','design_review']:['prd-spec-review','spec_review'];
+      if(['review_disposition','correct_findings','narrow_review','narrow_user_decision'].includes(request.operation))return request.stage==='design'?['prd-design-review','design_review']:['prd-spec-review','spec_review'];
       if(['save_draft','decision'].includes(request.operation)&&change)return ['prd-spec-validation','spec_validation'];
       if(!['start','advance','plan_design'].includes(request.operation))return null;
       if(['ready','awaiting_user'].includes(stage))return ['prd-requirements','requirements_analysis'];
@@ -292,13 +326,13 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       ended=readPrdInputsReplacement(admission.specs,runId);
       if(request.operation==='status')return status();
       if(request.operation==='repair_review_response'){
-        shape(request,['requestId','operation','binding']);need(reviewEnabled,'prd_review_not_enabled');
+        requestShape(request,['requestId','operation','binding']);need(reviewEnabled,'prd_review_not_enabled');
         need(!ended,'prd_batch_inputs_replaced');
         return {outcome:'original_response_repaired',repair:session.repairReviewResponse(request.binding),completionAuthorized:false};
       }
       if(request.operation==='read_batch')return ended??session.state;
       if(request.operation==='replace_inputs'){
-        shape(request,['requestId','operation','approved','reason','successorSpecs','successorSessionId']);
+        requestShape(request,['requestId','operation','approved','reason','successorSpecs','successorSessionId']);
         ended=replacePrdInputs({session,sessionId:runId,approved:request.approved,reason:request.reason,
           successorSpecs:request.successorSpecs,successorSessionId:request.successorSessionId});
         return status();
@@ -310,12 +344,21 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       need(!reviewController.signal.aborted,'cancelled');
       let operation=request;
       if(request.operation==='resume'){
-        shape(request,['requestId','operation','resolution']);
+        requestShape(request,['requestId','operation','resolution']);
         need(!reviewController.signal.aborted&&session.state.checkpoint?.analysis?.stage!=='cancelled'
           &&session.state.checkpoint?.change?.stage!=='cancelled','cancelled');
         if(request.resolution?.discard===true){
-          const {operation:discardedOperation,kind,callId,evidence}=session.discardAnswer(request.resolution);
-          record({event:'decision',phase:'recovery',data:{operation:discardedOperation,kind,callId,evidence,outcome:'answer_discarded'}});
+          // dogfood 2026-12-01 问题 7: a refused original correction is re-asked only when nothing was written.
+          const active=session.state.active,target=active?.calls.find(item=>item.callId===request.resolution.callId);
+          let refusal=null;
+          if(target?.kind==='prd_correct'&&Object.hasOwn(target,'result')&&active.request.operation==='correct_findings'){
+            // Before anything is written: the re-asked correct_findings needs both permissions (review r1 A3).
+            need(specWriteEnabled&&reviewEnabled,'prd_correction_not_enabled');
+            refusal=assertPrdCorrectionRefused({specs:admission.specs,stage:active.request.stage,feature:active.request.feature,proposal:target.result});
+          }
+          const {operation:discardedOperation,kind,callId,evidence}=session.discardAnswer(request.resolution,{correctionRefused:refusal!==null});
+          record({event:'decision',phase:'recovery',data:{operation:discardedOperation,kind,callId,evidence,outcome:'answer_discarded',
+            ...(refusal?{refusal}:{})}});
         }else if(request.resolution?.abandonReview===true){
           need(reviewAbandonEnabled,'prd_review_abandon_not_enabled');
           const active=session.state.active,call=active?.calls.find(item=>item.callId===request.resolution.callId);
@@ -401,6 +444,19 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       catch(cause){
         if(sessionFailureCodes.has(cause?.code)||PRD_AI_DRAFT_REFUSALS.includes(cause?.code))return {status:'blocked',reason:cause.code,
           recovery:status().recovery,completionAuthorized:false};
+        // dogfood 2026-12-01 问题 7: say which checks refused the correction (codes and file names only) and the exit.
+        if(cause?.code==='prd_correction_mechanics_failed'&&Array.isArray(cause.failedChecks)){
+          const recovery=status().recovery,last=recovery?.calls.at(-1),stored=session.state;
+          const spent=(stored.discardedAnswers??[]).filter(item=>item.kind==='prd_correct').length>=MAX_ANSWER_DISCARDS;
+          return {status:'blocked',reason:cause.code,failedChecks:cause.failedChecks,recovery,
+            ...(last?.kind==='prd_correct'&&stored.correctionDiscard!==undefined?{guidance:spent?{
+              summary:`修正稿没过机械检查，宿主没有写任何规格文件；本会话作废重问 prd_correct 已达上限（${MAX_ANSWER_DISCARDS} 次）。`,
+              nextStep:'不能再重问。用 cancel 结束本会话，再以新会话重走修正；或由人核对 failedChecks 后决定。',
+              authorizationGranted:false}:{
+              summary:'修正稿没过机械检查，宿主没有写任何规格文件。',
+              nextStep:`按 failedChecks 修好修正稿，再发 resume，resolution 填 {callId:${last.callId},requestDigest:${last.requestDigest},discard:true,evidence:原因}，宿主会重问一次 prd_correct。`,
+              authorizationGranted:false}}:{}),completionAuthorized:false};
+        }
         throw cause;
       }
     }};

@@ -36,7 +36,7 @@ async function client(t,dir,respond,{session,change=true,review=false}={}){
     '--project',dir,'--specs',dir,'--runtime','codex','--allow-log-write','--allow-spec-write',
     ...(change?['--change','1.guide']:[]),...(session?['--session',session]:[]),
     ...(review?['--allow-review-write','--allow-disposition-write','--host-context','synthetic-author']:[])],
-    {env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
+    {env:{...process.env,TZ:'America/Los_Angeles',CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
   t.after(()=>{if(child.exitCode===null)child.kill();});let error='',sessionId,seq=0;
   child.stderr.on('data',bytes=>error+=bytes);const pending=new Map();let readyResolve,readyReject;
   const ready=new Promise((yes,no)=>{readyResolve=yes;readyReject=no;});
@@ -51,7 +51,7 @@ async function client(t,dir,respond,{session,change=true,review=false}={}){
   });
   child.on('close',code=>{if(!sessionId)readyReject(Error(error));for(const resolve of pending.values())resolve({closed:code,error});pending.clear();});
   await ready;
-  return {child,request:async(operation,fields={})=>{const requestId=`test-${++seq}`;return new Promise(resolve=>{
+  return {child,stderr:()=>error,request:async(operation,fields={})=>{const requestId=`test-${++seq}`;return new Promise(resolve=>{
     pending.set(requestId,resolve);send({requestId,operation,...fields});});},
     close:async()=>{send({type:'host_close',sessionId});const [code]=await once(child,'close');assert.equal(code,0,error);}};
 }
@@ -93,6 +93,10 @@ test('actual change CLI resumes unsaved phase across processes and stops at huma
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).specFiles.length,3);await c.close();
   const rows=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
   const progress=rows.filter(row=>row.event==='progress');assert.ok(progress.length>0);
+  // dogfood 2026-12-01（问题 21）：awaiting_review 行用规格状态的发布时间，审批写入才能按同一秒找到它记下等待时长。
+  const published=JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).at;
+  const publishedRows=rows.filter(row=>row.event==='spec_lifecycle'&&row.phase==='awaiting_review');
+  assert.equal(publishedRows.length,1);assert.equal(publishedRows[0].at,`${published.slice(0,19)}+00:00`);
   for(const row of progress.filter(row=>row.phase==='start'))assert.equal(progress.filter(other=>other.phase==='complete'
     &&other.operation_id===row.operation_id&&other.segment===row.segment).length,1);
   c=await client(t,dir,()=>assert.fail('completed recovery must not call host'),{session:runId});
@@ -389,4 +393,62 @@ test('change_tasks may omit unchanged documents of an existing feature; the 64 K
   const fresh={status:'draft',summary:'New',removed:[],features:[...sent.features,{directory:'2.extra',testCasesReason:'no_observable_behavior',
     documents:[{path:'tasks.md',content:'## 任务版本'+'\n| 日期 | 版本 | 说明 |\n| --- | --- | --- |\n| 2026-09-08 | v1 | new |\n- [ ] T-001: [NEW] Extra\n'}]}]};
   assert.throws(()=>inspectPrdChangeProposal(before,fresh,['1.guide'],config),/prd_draft_triad_missing|prd_change/);
+});
+
+// dogfood 2026-12-01：需求阶段漏写版本行时宿主照收，到任务阶段才报 prd_change_version_history_missing，前两阶段已无法回退，只能取消会话重来。
+test('change requirements and design phases reject a changed document without a new version row on the spot', {timeout:25000},async t=>{
+  const dir=fixture(t);let omit=null;
+  const respond=message=>{const value=changeResponse(message);
+    const target=omit==='change_requirements'?'requirements.md':'design.md';
+    if(message.kind==='prd_generate'&&omit===message.payload.phase)for(const doc of value.features[0].documents)
+      if(doc.path===target)doc.content=doc.content.replace('\n| 2026-09-08 | v2 | change |','');
+    return value;};
+  const c=await client(t,dir,respond);
+  assert.equal((await c.request('start',{text:'Add example'})).result.stage,'change_requirements');
+  // 拒收后按现有 V1 恢复：丢弃被拒的那份答复（discard），同一阶段重新索要，不必取消会话。
+  const rejectedThenRetried=async(text,next)=>{const before=c.stderr().length;
+    assert.equal((await c.request('advance',{text})).error?.code,'host_request_failed');
+    assert.match(c.stderr().slice(before),/prd_change_version_history_missing/);
+    const blocked=(await c.request('status')).result;
+    assert.equal(blocked.stage,`change_${text.toLowerCase()}`,'rejected phase does not advance');
+    const call=blocked.recovery?.calls?.at(-1)??(await c.request('advance',{text})).result.recovery.calls.at(-1);omit=null;
+    const again=await c.request('resume',{resolution:{callId:call.callId,requestDigest:call.requestDigest,discard:true,evidence:'reply lacked version row'}});
+    assert.equal(again.result?.stage,next,JSON.stringify(again).slice(0,400)+c.stderr().slice(-400));};
+  omit='change_requirements';await rejectedThenRetried('Requirements','change_design');
+  omit='change_design';await rejectedThenRetried('Design','change_tasks');
+  await c.close();
+});
+// 审查 r1：代码围栏里的示例行、重复已有行都不算新增版本行。
+test('version history ignores fenced example rows and duplicated old rows',async()=>{
+  const {inspectPrdChangeVersionHistory}=await import('../runtime/js/cm-prd/change.mjs');
+  const old='## 需求版本\n| 日期 | 版本 | 说明 |\n| 2026-09-08 | v1 | original |\n\nBody\n';
+  const before={files:{'1.guide/requirements.md':old}};
+  const check=content=>()=>inspectPrdChangeVersionHistory(before,[{directory:'1.guide',documents:[{path:'requirements.md',content}]}]);
+  assert.throws(check(`${old}Changed\n\`\`\`\n| 示例 | v2 | 非版本表 |\n\`\`\`\n`),/prd_change_version_history_missing/);
+  assert.throws(check(`${old}Changed\n| 2026-09-08 | v1 | original |\n`),/prd_change_version_history_missing/);
+  assert.doesNotThrow(check(old.replace('| original |','| original |\n| 2026-12-01 | v2 | change |')+'Changed\n'));
+  assert.doesNotThrow(check(old),'unchanged document needs no new row');
+  // 审查 r2：四反引号里的三反引号不提前结束围栏；三反引号里的 ~~~ 也不结束它。
+  assert.throws(check(`${old}Changed\n\`\`\`\`\n\`\`\`\n| 示例 | v2 | 非版本表 |\n\`\`\`\n\`\`\`\`\n`),/prd_change_version_history_missing/);
+  assert.doesNotThrow(check(`${old}Changed\n\`\`\`\n~~~\n\`\`\`\n| 2026-12-01 | v2 | change |\n`));
+  // 审查 r3：块内「三反引号加 ~」混合字符行不关闭围栏。
+  assert.throws(check(`${old}Changed\n\`\`\`\n\`\`\`~\n| 示例 | v2 | 非版本表 |\n\`\`\`\n`),/prd_change_version_history_missing/);
+});
+// dogfood 2026-12-01（问题 5、19）：请求多带或少带字段时，错误输出要说清是哪个字段，不能只有 invalid_input。
+test('a request with an extra or missing field names the field in the diagnostic', {timeout:25000},async t=>{
+  const dir=fixture(t);const c=await client(t,dir,changeResponse);
+  // stderr is a separate pipe: wait for the diagnostic line instead of racing the stdout reply.
+  // Wait for the whole diagnostic line (up to its newline), so a later chunk cannot hide part of it.
+  const seen=async pattern=>{const line=new RegExp(pattern.source+'[^\\n]*\\n');
+    for(let i=0;i<100&&!line.test(c.stderr());i++)await new Promise(r=>setTimeout(r,20));return c.stderr();};
+  const extra=await c.request('cancel',{reason:'leftover-value'});
+  assert.equal(extra.error?.code,'host_request_failed');
+  assert.match(await seen(/多余字段：reason/),/"code":"invalid_input"/);
+  const missing=await c.request('decision',{approved:true,allowUserCaseChanges:false});
+  assert.equal(missing.error?.code,'host_request_failed');assert.match(await seen(/缺少字段：proposalDigest/),/缺少字段：proposalDigest/);
+  // Review r1: an unknown key may be misplaced secret text, so only its count is reported; values never appear.
+  await c.request('cancel',{'sk-secret-token-AAAA':'v'});
+  const text=await seen(/另有 1 个非本宿主字段/);
+  assert.match(text,/另有 1 个非本宿主字段/);assert.doesNotMatch(text,/sk-secret|leftover-value/);
+  await c.close();
 });

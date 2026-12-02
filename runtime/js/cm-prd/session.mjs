@@ -33,6 +33,9 @@ export function replaceSessionFile(root,relative,before,after){
   }finally{if(fd!==undefined)fs.closeSync(fd);try{fs.unlinkSync(tmp);}catch(e){if(e.code!=='ENOENT')throw e;}}
 }
 export const MAX_ANSWER_DISCARDS=2;
+// dogfood 2026-12-01 问题 7: sessions created with this marker may discard a recorded prd_correct
+// answer the host refused before writing anything; the host proves that (assertPrdCorrectionRefused).
+export const PRD_CORRECTION_DISCARD=1;
 // Session formats: 1 and 2 predate createdBy (2 = with an execution policy).
 // 3 records the creating CM release; whether it carries a policy is the presence
 // of executionPolicy. 0.21.7 and earlier accept only 1 and 2, so they refuse a 3.
@@ -99,7 +102,9 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null,sp
   let bytes,state;
   try{bytes=read();state=bytes===null?{version:PRD_SESSION_VERSION,identity,createdBy:createdByRecord(),checkpoint:null,active:null,segments:{},
     ...prdSessionVersions(null,specs),...(specDrafting===null?{}:{specDrafting}),
-    ...(executionPolicy===null?{}:{executionPolicy:readExecutionPolicy(executionPolicy),responseRepairs:[]})}:JSON.parse(bytes);
+    ...(executionPolicy===null?{}:{executionPolicy:readExecutionPolicy(executionPolicy),responseRepairs:[]}),
+    // Created now: a refused original prd_correct answer may be discarded (discardAnswer); stored sessions keep their rule.
+    correctionDiscard:PRD_CORRECTION_DISCARD}:JSON.parse(bytes);
     checkPrdSessionCreator(state);
     need([1,2,PRD_SESSION_VERSION].includes(state.version)&&digest(state.identity)===digest(identity),'prd_session_identity_changed');
     need(Object.hasOwn(state,'taskGrammar')===Object.hasOwn(state,'selfCheckRules')&&(!Object.hasOwn(state,'taskGrammar')
@@ -108,6 +113,7 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null,sp
       // A grammar-3 rule only with grammar 3, and rule 6 (grammar-2 exemption) only with grammar 2.
       &&(!ruleReadsGrammar3(state.selfCheckRules)||state.taskGrammar===TASK_GRAMMAR)
       &&(state.selfCheckRules!==PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES||state.taskGrammar===2)),'prd_session_versions_invalid');
+    need(!Object.hasOwn(state,'correctionDiscard')||state.version===PRD_SESSION_VERSION&&state.correctionDiscard===PRD_CORRECTION_DISCARD,'prd_session_versions_invalid');
     need(!Object.hasOwn(state,'specDrafting')||state.version===PRD_SESSION_VERSION&&state.specDrafting===PRD_AI_DRAFT_POLICY,'prd_session_versions_invalid');
     if(prdSessionHasPolicy(state)){readExecutionPolicy(state.executionPolicy);need(Array.isArray(state.responseRepairs),'prd_recovery_binding');}
     else need(executionPolicy===null,'execution_policy_legacy_run');}
@@ -184,9 +190,10 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null,sp
     // after recording, so a plain resume replays the same refusal forever) is
     // discarded by an explicit, append-only record and asked again under the same
     // pending operation. Only the last recorded answer, never prd_review (its own
-    // abandon path, below) or prd_correct (its archive drives recovery); at most
-    // MAX_ANSWER_DISCARDS per call kind in a session.
-    discardAnswer(resolution){
+    // abandon path, below) or prd_correct (its archive drives recovery), except a
+    // prd_correct the host proved refused before any write (correctionRefused) in a
+    // session created with correctionDiscard; at most MAX_ANSWER_DISCARDS per call kind in a session.
+    discardAnswer(resolution,{correctionRefused=false}={}){
       need(resolution!==null&&typeof resolution==='object'&&!Array.isArray(resolution)&&resolution.discard===true
         &&!Object.hasOwn(resolution,'result')
         &&Object.keys(resolution).every(key=>['callId','requestDigest','discard','evidence'].includes(key)),'prd_recovery_binding');
@@ -194,7 +201,8 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null,sp
       const active=state.active,index=active?active.calls.findIndex(item=>item.callId===resolution.callId):-1,call=active?.calls[index];
       need(call&&index===active.calls.length-1&&call.requestDigest===resolution.requestDigest&&Object.hasOwn(call,'result'),'prd_recovery_binding');
       need(call.kind!=='prd_review','prd_review_recovery_required');
-      need(call.kind!=='prd_correct','prd_correction_recovery_required');
+      need(call.kind!=='prd_correct'||correctionRefused===true&&state.correctionDiscard===PRD_CORRECTION_DISCARD
+        &&active.request.operation==='correct_findings','prd_correction_recovery_required');
       const discarded=state.discardedAnswers??[];
       need(discarded.filter(item=>item.kind===call.kind).length<MAX_ANSWER_DISCARDS,'prd_answer_discard_limit');
       const decision={operation:active.request.operation,kind:call.kind,callId:call.callId,requestDigest:call.requestDigest,

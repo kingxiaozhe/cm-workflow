@@ -187,7 +187,7 @@ test(`trusted host execution uses the same entry and sole gate: ${mode} nested=$
       assert.equal(card.rounds[1].findings[0].sameFileAsRound1,true);
       assert.deepEqual(card.checks,{fromAttempt:2,fromReview:2,items:[{id:'content',outcome:'passed'}]});
       assert(card.changes.items.some(c=>c.path==='a.js'&&c.kind==='modified'));
-      assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['review_continuation',false],['human_correction',false]]);
+      assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['spec_change',true],['review_continuation',false],['human_correction',false]]);
       assert.equal(JSON.parse(stdout).result.guidance.recoveryOperation,null);
     }
     assert.equal(fs.readFileSync(path.join(f.specsDir,'1.login','tasks.md'),'utf8').includes('[x]'),completed);

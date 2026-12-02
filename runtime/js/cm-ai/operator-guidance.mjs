@@ -116,7 +116,8 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     +'原运行确无合法恢复出口时，用原配置只读 inspect-history 取得 supersedeTarget 并保存，向用户展示旧状态与重开原因；'
     +'用户批准后按 v2 create 重开流程以新 runId 重开同一任务（docs/cm-control-policy-v2.md「卡死任务重开」）。目标与旧运行不符返回 snapshot_changed 时停止，不自动刷新。'
     :'修好后按 reason 用 --supersede-reviewed-evidence 新建运行重做。';
-  const supersedePrerequisites=v2?['原运行记录与现有文件保留，不改写','重开须经用户批准且绑定已展示的 supersedeTarget','不改变原运行的协议、身份或恢复预算']
+  const supersedePrerequisites=v2?['原运行记录与现有文件保留，不改写','重开须经用户批准且绑定已展示的 supersedeTarget','不改变原运行的协议、身份或恢复预算',
+    SUPERSEDE_DRIFT_NOTE]
     :['原运行记录保留，不改写','本运行留在盘上的改动需还原，或加 --accept-superseded-code-drift'];
   if(result?.workflow!=='cm-ai'||!result.state||!result.identity)return null;
   const {state,code,pendingAction:action,outcome}=result;
@@ -202,12 +203,12 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
   if(state==='blocked'&&code==='review_limit'){
     const continuation=result.reviewLimitCard?.exits?.find(e=>e.id==='review_continuation')?.available===true;
     return explain('第 2 轮独立审查仍要求修改，本运行两轮审查已用完，任务没有完成。',
-      `先读决策卡，对照两轮审查意见、检查实跑结果和改动清单再定出口；本卡不放行，也不增加审查轮次。${supersede}`
+      `先读决策卡，对照两轮审查意见、检查实跑结果和改动清单再定出口；本卡不放行，也不增加审查轮次。意见指向规格本身时，先按决策卡 spec_change 改规格再重开。${supersede}`
       +(continuation&&v2&&!batch?`或者经用户批准使用本运行的第三次受控审查（每任务最多一次）：${CONTINUATION_LAUNCH}`:''),
       null,supersedePrerequisites);
   }
   if(state==='blocked'&&code==='review_continuation_rejected')return explain('第三次受控审查仍未通过，本任务的续审额度已用完，任务没有完成。',
-    `先读决策卡，对照三次审查意见；本运行不再开发或审查。${supersede}`,null,supersedePrerequisites);
+    `先读决策卡，对照三次审查意见；本运行不再开发或审查。意见指向规格本身时，先按决策卡 spec_change 改规格再重开。${supersede}`,null,supersedePrerequisites);
   if(code==='review_redispatch_limit')return explain('本轮独立审查已无结论重派 2 次，不再重派；这不计为审查轮次。',
     `先查清审查进程为何一直没有结论（登录、额度、网络或审查答复格式）；${supersede}`,
     null,supersedePrerequisites);
@@ -344,6 +345,9 @@ const cardText=value=>{
   let text='';for(const char of flat){if(text.length>=CARD_TEXT){text+='…';break;}text+=char;}
   return text;
 };
+// dogfood 2026-12-01（问题 20）：旧运行写进代码根、与开工前基线不一致的文件会让重开报 supersede_code_drift。
+const SUPERSEDE_DRIFT_NOTE='旧运行留在代码根、与它开工前基线不一致的文件会让重开报 supersede_code_drift：重开前把开工前已有的文件恢复到原路径和原内容，只有开工后新增的文件才可移出代码根（删除已有文件也算漂移）；确需保留时，经用户确认后按该报错 reason 的说明重建（保留的文件算作已有代码，不进新运行的审查改动）';
+const SPEC_CHANGE_EXIT='意见指向规格本身（要求做不到，或用户决定改要求）时：先用 cm-prd --change 改规格并重新批准，再 supersede 以新 runId 重开；审查只认已批准规格，对话里批准的例外不算';
 const HUMAN_CORRECTION_NA='人工补正（docs/human-correction.md）与兼容受控补正只适用于兼容任务门禁，不能完成 cm-ai 运行';
 export function reviewLimitCard(evidence,{continuation=null}={}){
   const missing=[],valid=evidence&&typeof evidence==='object';
@@ -367,9 +371,11 @@ export function reviewLimitCard(evidence,{continuation=null}={}){
     if(!file.present)missing.push(file.round===3?`第三次受控审查的${names[file.kind]??file.kind}文件`
       :`第 ${file.round} 轮${names[file.kind]??file.kind}文件`);
   const exits=[
-    Object.freeze({id:'supersede',available:true,description:'保留本运行全部记录，经用户批准后以新 runId 重开同一任务；新运行从第 1 轮开始，第 2 轮意见只作参考带入'}),
+    Object.freeze({id:'supersede',available:true,description:`保留本运行全部记录，经用户批准后以新 runId 重开同一任务；新运行从第 1 轮开始，第 2 轮意见只作参考带入；${SUPERSEDE_DRIFT_NOTE}`}),
+    // dogfood 2026-12-01：意见指向规格本身时，续审仍按已批准规格判，对话里批准的例外不算；直接指向规格变更。
+    Object.freeze({id:'spec_change',available:true,description:SPEC_CHANGE_EXIT}),
     Object.freeze({id:'review_continuation',available:continuation?.available===true,
-      description:continuation?.available===true?'第三次受控审查：原文件范围内补正一次、重跑检查、再做一次 fresh 独立审查；每任务最多一次'
+      description:continuation?.available===true?'第三次受控审查：原文件范围内补正一次、重跑检查、再做一次 fresh 独立审查；每任务最多一次；只修实现，审查只认已批准规格'
         :cardText(continuation?.reason??'当前运行未提供第三次受控审查（仅新版单任务运行）')}),
     Object.freeze({id:'human_correction',available:false,description:HUMAN_CORRECTION_NA}),
   ];

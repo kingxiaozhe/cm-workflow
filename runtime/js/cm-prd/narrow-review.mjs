@@ -22,11 +22,16 @@ const FINDING_KEYS=['id','severity',...FLAGS,'scenario','message'];
 const REVIEW_KEYS=['version','kind','feature','packageDigest','round','priorDigest','designSha256','reviewer','sessionId',
   'independent','at','verdict','summary','findings'];
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const DECISION_KEYS=['version','kind','feature','packageDigest','round','reviewDigest','designSha256','decision',
+  'userWords','acceptedFindingIds','sessionId','at'];
+const ISO=value=>typeof value==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)&&!Number.isNaN(Date.parse(value));
+const blockingIds=review=>review.findings.filter(isBlockingNarrowFinding).map(item=>item.id);
 
 export function narrowNames(feature){
   const name=feature.replace(/^\d+\./,'');
   return {review:round=>`prd-${name}-design-narrow-review-r${round}.json`,
-    correction:round=>`prd-${name}-design-narrow-correction-r${round}.md`};
+    correction:round=>`prd-${name}-design-narrow-correction-r${round}.md`,
+    decision:`prd-${name}-design-narrow-decision.json`};
 }
 // Reviewer's grade plus four yes/no answers decide blocking; the author cannot reclassify.
 export const isBlockingNarrowFinding=item=>item.severity!=='minor'||FLAGS.some(flag=>item[flag]===true);
@@ -90,6 +95,21 @@ function validateReviewRecord(value,{feature,packageDigest,round,priorDigest,des
   return value;
 }
 
+// The user's explicit "continue with the remaining risks" after the review stop (dogfood 2026-11-30: two
+// narrow rounds that never converged left only cancel). It never approves the design: the accepted blocking
+// findings travel to the summary as risks and the human still approves or rejects the whole batch.
+function validateUserDecision(value,{feature,packageDigest,round,reviewDigest,designSha,ids}){
+  shape(value,DECISION_KEYS);
+  need(value.version===1&&value.kind==='prd_design_narrow_user_decision'&&value.feature===feature&&value.packageDigest===packageDigest
+    &&value.round===round&&value.reviewDigest===reviewDigest&&value.designSha256===designSha&&value.decision==='accept_risks',
+    'prd_narrow_user_decision_invalid');
+  need(typeof value.userWords==='string'&&value.userWords.trim()&&value.userWords.length<=1000,'prd_narrow_user_decision_invalid');
+  need(Array.isArray(value.acceptedFindingIds)&&value.acceptedFindingIds.length===ids.length
+    &&ids.every(item=>value.acceptedFindingIds.includes(item)),'prd_narrow_user_decision_findings_mismatch');
+  id(value.sessionId);need(ISO(value.at),'prd_narrow_user_decision_invalid');
+  return value;
+}
+
 // base: {designSha256 (design.md after the original correction), originalDesignSha256, archiveSha256}.
 export function inspectPrdNarrowState({specs,feature,packageDigest,base,currentDesignSha256}){
   need(hex(packageDigest)&&hex(base.designSha256)&&hex(base.archiveSha256)&&hex(base.requirementsSha256)&&hex(currentDesignSha256),'prd_narrow_binding_invalid');
@@ -144,6 +164,14 @@ export function inspectPrdNarrowState({specs,feature,packageDigest,base,currentD
     }catch{need(false,'prd_narrow_record_invalid');}
     row.correction=value;last=value;tip=value.afterSha256;prior=sha(correction.bytes);
   }
+  const decision=readReview(specs,names.decision);
+  if(decision!==null){
+    // Only a stop for the user can be answered; any later review or other phase makes the record stray.
+    need(phase.status==='awaiting_user_decision','prd_narrow_record_invalid');
+    const row=rounds.at(-1);
+    validateUserDecision(decision,{feature,packageDigest,round:phase.round,reviewDigest:row.reviewDigest,designSha:tip,ids:blockingIds(row.review)});
+    phase={status:'user_accepted',round:phase.round,...(phase.reason?{reason:phase.reason}:{})};
+  }
   // Nothing may exist beyond the chain's current phase (a dangling or stray later round is never ignored).
   const exists=name=>{try{fs.lstatSync(path.join(specs,'.reviews',name));return true;}catch(error){if(error.code==='ENOENT')return false;return true;}};
   for(let round=1;round<=PRD_NARROW_SCAN_ROUNDS;round++){
@@ -158,12 +186,14 @@ export function inspectPrdNarrowState({specs,feature,packageDigest,base,currentD
     else need(false,rounds.length===0&&currentDesignSha256===base.originalDesignSha256&&base.originalDesignSha256!==base.designSha256
       ?'prd_narrow_original_correction_incomplete':'prd_narrow_design_changed');
   }
-  return {feature,packageDigest,phase,rounds,tipDesignSha256:tip,priorDigest:prior,currentDesignSha256};
+  // readReview enforced canonical bytes, so this hash is of exactly the record validated above (review r3: no second read).
+  return {feature,packageDigest,phase,rounds,tipDesignSha256:tip,priorDigest:prior,currentDesignSha256,userDecision:decision,
+    userDecisionSha256:decision===null?null:sha(Buffer.from(JSON.stringify(decision)+'\n'))};
 }
 
 export function narrowPublicState(state){
   const nextByPhase={awaiting_review:`record_narrow_review_r${state.phase.round}`,awaiting_correction:'correct_findings',
-    correction_incomplete:'correct_findings',approved:'review_disposition',awaiting_user_decision:'user_decision_required'};
+    correction_incomplete:'correct_findings',approved:'review_disposition',awaiting_user_decision:'user_decision_required',user_accepted:'review_disposition'};
   return {status:'narrow_state',feature:state.feature,packageDigest:state.packageDigest,maxRounds:PRD_NARROW_MAX_ROUNDS,
     phase:state.phase,designSha256:state.currentDesignSha256,
     rounds:state.rounds.map(({round,review,reviewDigest,correction})=>({round,verdict:review.verdict,reviewer:review.reviewer,
@@ -172,6 +202,9 @@ export function narrowPublicState(state){
       degraded:review.reviewer==='self-degraded'})),
     next:state.phase.independentFollowUpAllowed?`record_independent_narrow_review_r${state.phase.round+1}`:nextByPhase[state.phase.status],
     independentFollowUpAllowed:state.phase.independentFollowUpAllowed===true,userDecisionRequired:state.phase.status==='awaiting_user_decision',
+    ...(state.userDecision?{userDecision:{round:state.userDecision.round,decision:state.userDecision.decision,
+      acceptedFindingIds:state.userDecision.acceptedFindingIds,at:state.userDecision.at}}:{}),
+    ...(state.phase.status==='awaiting_user_decision'?{userDecisionOptions:['narrow_user_decision accept_risks（用户原话决定带风险继续，阻断项进摘要风险）','cancel']}:{}),
     autoReleaseAllowed:false,completionAuthorized:false};
 }
 
@@ -189,6 +222,7 @@ export function recordPrdNarrowReview({specs,feature,packageDigest,state,input,a
   const followUp=status==='awaiting_user_decision'&&state.phase.independentFollowUpAllowed===true;
   need(status!=='awaiting_user_decision'||followUp,'prd_narrow_awaiting_user_decision');
   need(status!=='approved','prd_narrow_already_approved');
+  need(status!=='user_accepted','prd_narrow_user_decided');
   need(followUp?input.round===state.phase.round+1&&!degraded:status==='awaiting_review'&&state.phase.round===input.round,
     followUp&&degraded?'prd_narrow_reviewer_not_independent':'prd_narrow_round_out_of_order');
   need(input.designSha256===state.currentDesignSha256,'prd_narrow_design_changed');
@@ -207,4 +241,30 @@ export function recordPrdNarrowReview({specs,feature,packageDigest,state,input,a
   writeImmutableWorkflowFile({reviewsDir:path.join(specs,'.reviews'),name:narrowNames(feature).review(input.round),
     bytes,validate:permissions,exclusive:true});
   return value;
+}
+
+// Records the user's own decision after the stop. The relaying host context signs it; the words are the user's,
+// quoted verbatim by the driver (a source declaration, like reviewer identities, not proof).
+export function recordPrdNarrowUserDecision({specs,feature,packageDigest,state,input,authorContextId,writeEnabled}){
+  need(writeEnabled===true,'prd_narrow_not_enabled');
+  need(typeof authorContextId==='string','prd_review_host_context_required');
+  shape(input,['round','designSha256','decision','userWords','acceptedFindingIds','at']);
+  need(state.phase.status!=='user_accepted','prd_narrow_user_decided');
+  need(state.phase.status==='awaiting_user_decision','prd_narrow_user_decision_not_available');
+  need(input.designSha256===state.currentDesignSha256&&input.designSha256===state.tipDesignSha256,'prd_narrow_design_changed');
+  const row=state.rounds.at(-1);
+  const value=validateUserDecision({version:1,kind:'prd_design_narrow_user_decision',feature,packageDigest,round:input.round,
+    reviewDigest:row.reviewDigest,designSha256:input.designSha256,decision:input.decision,userWords:input.userWords,
+    acceptedFindingIds:input.acceptedFindingIds,sessionId:authorContextId,at:input.at},
+    {feature,packageDigest,round:state.phase.round,reviewDigest:row.reviewDigest,designSha:state.tipDesignSha256,ids:blockingIds(row.review)});
+  writeImmutableWorkflowFile({reviewsDir:path.join(specs,'.reviews'),name:narrowNames(feature).decision,
+    bytes:Buffer.from(JSON.stringify(value)+'\n'),validate:permissions,exclusive:true});
+  return value;
+}
+// For the summary: the accepted blocking findings of a user decision, or null.
+export function narrowAcceptedRisks(state){
+  if(state?.phase?.status!=='user_accepted')return null;
+  const row=state.rounds.at(-1),ids=state.userDecision.acceptedFindingIds;
+  return {round:state.phase.round,userWords:state.userDecision.userWords,degradedOnly:state.phase.reason==='degraded_review_only',
+    findings:row.review.findings.filter(item=>ids.includes(item.id)).map(item=>({id:item.id,severity:item.severity,message:item.message}))};
 }

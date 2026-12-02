@@ -43,11 +43,31 @@ export function inspectPrdFailedCorrection({specs,receipt}){
   const sessionTasks=draft.sessionTasks;
   need(sessionTasks===undefined||Array.isArray(sessionTasks)&&sessionTasks.length===1&&sessionTasks[0]===feature,
     'prd_failed_check_binding');
-  const bound={...(scopes===undefined?{}:{scopes}),...(sessionTasks===undefined?{}:{sessionTasks})};
-  // Evidence recorded before the policy joined the check input has neither:
+  // And the options a rule-8 save bound (review-disposition.mjs): exemption, evidence check, held session tasks.
+  const extra={};
+  for(const key of ['inapplicableAcceptance','sessionEvidence']){
+    const value=draft[key];
+    need(value===undefined||Array.isArray(value)&&value.length===1&&value[0]===feature,'prd_failed_check_binding');
+    if(value!==undefined)extra[key]=value;
+  }
+  const held=draft.sessionEvidenceExempt;
+  need(held===undefined||held!==null&&typeof held==='object'&&!Array.isArray(held)
+    &&Object.keys(held).length===1&&Object.hasOwn(held,feature),'prd_failed_check_binding');
+  if(held!==undefined)extra.sessionEvidenceExempt=held;
+  // Only a rule-8 input binds them, and it always binds the evidence check.
+  need(!Object.keys(extra).length||extra.sessionEvidence!==undefined,'prd_failed_check_binding');
+  const bound={...(scopes===undefined?{}:{scopes}),...(sessionTasks===undefined?{}:{sessionTasks}),...extra};
+  // Evidence recorded before the policy joined the check input has none of it:
   // it ran either without a scope record or under the record still on disk.
-  need(Object.keys(bound).length?matchesPrdDraftMechanics(draft,mechanical,bound)
-    :matchesPrdDraftMechanics(draft,mechanical)||matchesPrdDraftMechanics(draft,mechanical,prdTaskScopeOptions(specs,feature)),
+  // A rule 5-7 input binds scopes and session tasks but not the options those rules add
+  // (inputs stay as the older version wrote them), so it also matches with exactly those
+  // options: the NOT_APPLICABLE exemption (5, 6), plus the first evidence check (7). They are
+  // derived from the input, not the record on disk, which a later save may have rewritten
+  // (review r3 blocker 1, review r2 #2).
+  const legacy=[{inapplicableAcceptance:[feature]},{inapplicableAcceptance:[feature],firstSessionEvidence:[feature]}];
+  need(extra.sessionEvidence!==undefined?matchesPrdDraftMechanics(draft,mechanical,bound)
+    :Object.keys(bound).length?[{},...legacy].some(options=>matchesPrdDraftMechanics(draft,mechanical,{...bound,...options}))
+      :matchesPrdDraftMechanics(draft,mechanical)||matchesPrdDraftMechanics(draft,mechanical,prdTaskScopeOptions(specs,feature)),
   'prd_failed_check_binding');
   const stored=correctionCheckStore({specs,feature,packageDigest:review.packageDigest,inputDigest:digest(proof.input)}).inspect();
   need(stored.status==='recorded','prd_failed_check_evidence_required');

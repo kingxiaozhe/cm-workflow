@@ -608,8 +608,15 @@ test('driver forwards --feature for a later approved feature and --review-runtim
   const bound=['--feature','1.work','--review-runtime','claude'];
   const created=f.drive(f.plan({...bare,permissions:bound}),'status');
   assert.equal(created.status,0,created.stderr);assert.equal(fs.existsSync(f.store),true);
+  // dogfood 2026-11-30（问题 11）：create 下的 status 建出记录时先提醒配置已冻结；已有记录的 resume 不再提醒。
+  assert.match(created.stderr,/宿主接受本次 create 启动后，status 也会建出本运行记录并冻结当前配置/);assert.match(created.stderr,/只有已启用 QA 的单任务运行/);
+  // Review r2 (P3): disabled-QA single tasks can attach QA on the original run, so the hint must not send every change to a new runId.
+  assert.match(created.stderr,/单任务完成后若原运行没开 QA，可按同文件「补挂 QA」在原 run 补开一次/);
+  assert.match(created.stderr,/v2 以 qa:"disabled" 创建的只把策略 qa 改为 run/);assert.match(created.stderr,/legacy 原无 workflow 或 qa:null 的加 --allow-qa/);
+  // Review r1: once the record exists, a repeated create+status says nothing.
+  const again=f.drive(f.plan({...bare,permissions:bound}),'status');assert.doesNotMatch(again.stderr,/冻结当前配置/);
   const resumed=f.drive(f.plan({...bare,mode:'resume',permissions:bound}),'status');
-  assert.equal(resumed.status,0,resumed.stderr);
+  assert.equal(resumed.status,0,resumed.stderr);assert.doesNotMatch(resumed.stderr,/冻结当前配置/);
   const unbound=f.drive(f.plan({...bare,mode:'resume'}),'status');
   assert.notEqual(unbound.status,0);assert.match(unbound.stdout+unbound.stderr,/fingerprint_mismatch/);
 });

@@ -1665,7 +1665,7 @@ export function createTaskRunner(options) {
   // No delivery can still be reviewed: journal the terminal limit instead of an
   // intent, so no developer call runs (see developBudgetExhausted).
   const retryLimitDue=()=>invocationMode&&store&&!poisoned
-    &&developBudgetExhausted({state,code,attempt,priorReview,calls,cache:[...cache.values()]},parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework);
+    &&developBudgetExhausted({state,code,attempt,priorReview,calls,cache:[...cache.values()]},parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework,continuation);
   function recordRetryLimit(){
     const used=developBudget({calls,cache:[...cache.values()]},parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework);
     persist('develop-retry-limit',{fromState:state,fromCode:code,countedCalls:used.calls,countedEffects:used.effects});
@@ -1733,7 +1733,7 @@ export function createTaskRunner(options) {
       }
       answerRetry=v.kind==='develop'&&state==='blocked'&&code==='failed'&&answerRetryable();
       need(timeoutBasis!==null||answerRetry||recheck!==null||completeSource!==null||dispatchBasis!==null
-        ||stageAllowed(v.kind,state,code,priorReview?.verdict),'stage_mismatch');need(effectSlotFree(v.kind,[...cache.values()],calls,parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework,v.id,recheck!==null?{state:'blocked',code:recheck}:{state,code}),'limit_exceeded');
+        ||stageAllowed(v.kind,state,code,priorReview?.verdict),'stage_mismatch');need(effectSlotFree(v.kind,[...cache.values()],calls,parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework,v.id,recheck!==null?{state:'blocked',code:recheck}:{state,code},continuation),'limit_exceeded');
       if(v.kind==='develop'&&parsedHistory?.developmentRework&&!parsedHistory.developmentRework.developerConsumed)need(digest(captureReviewInventory(config.root,original,{withMode:true}))===parsedHistory.developmentRework.sourceDigest,'development_rework_source_changed');
       if(Object.hasOwn(original,'specification'))verifySpecificationMaterial(original);
       if(v.kind==='develop'&&bootstrap!==null)bootstrap.assertWriteAuthorized();
@@ -2344,7 +2344,6 @@ export function createTaskRunner(options) {
     return {history,binding};
   };
   const CONTINUATION_REASONS={review_continuation_used:'该任务已用过第三次受控审查或补正（每任务最多一次）',
-    review_continuation_budget_exhausted:'本运行剩余的调用名额不够再开发和审查各一次',
     review_continuation_unavailable:'当前状态或运行配置不满足试点条件（仅 v2 单任务、当前会话开发、单代码根，且停在 review_limit）'};
   const reviewContinuationAvailability=()=>{
     try{need(!busy&&!poisoned,'review_continuation_unavailable');continuationRefusal();return freeze({available:true,reason:null});}

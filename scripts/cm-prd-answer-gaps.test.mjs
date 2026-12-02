@@ -171,7 +171,7 @@ test('O05/O06: a recorded review that would publish is never abandoned',{timeout
   await c.close();
 });
 
-test('O02: at most two discards per call kind in a session; prd_review and prd_correct are never discarded',async t=>{
+test('O02: at most two discards per call kind in a session; prd_review is never discarded (prd_correct: 问题7 tests)',async t=>{
   const dir=fixture(t),session=openPrdSession({specs:dir,sessionId:'prd-discard-cap',identity:{entry:{fixture:true},runtime:'codex'}});
   try{
     session.begin({requestId:'one',operation:'advance',text:'x'},null);
@@ -214,4 +214,108 @@ test('O05/O06: the gate finishes a release interrupted after the abandoned recor
   // A different call on a new claim still meets the cap.
   claimPrdReview({...args,package_sha256:'3'.repeat(64)});
   assert.throws(()=>abandonPrdReviewAttempt({...args,call_id:'call-3',reason:'x'}),{code:'prd_review_abandon_limit'});
+});
+
+// dogfood 2026-12-01（问题 7）：单轮 prd_correct 被机械检查拒收后，会话没有合法下一步——
+// resume 重放同一份被拒答复，discard 又一律拒绝 prd_correct。新会话里，存档未写（磁盘未改）
+// 且原答复仍过不了同一机械检查时，可以作废这份答复并重问；检查本身和次数上限不变，旧会话照旧。
+function refusedCorrectionResponder(){
+  const flags={bad:true,corrections:0};
+  const respond=({kind,payload})=>{
+    if(kind==='prd_analyze')return aiDraftAnalyzed({status:'analyzed',summary:'New documentation',sourcePaths:['docs/input.md'],openQuestions:[]});
+    if(kind==='prd_generate')return {status:'draft',summary:'New guide',features:[{name:'new-guide',documents:withAiDraftSections(docs()).map(doc=>({
+      ...doc,content:doc.content.replace('[x]','[ ]')})),testCasesReason:'no_observable_behavior'}]};
+    if(kind==='prd_self_check')return {draftDigest:payload.draft.draftDigest,features:payload.draft.features.map(f=>({directory:f.directory,
+      checks:payload.draft.mechanicalSelfCheck.pending.map(id=>({id,status:'passed',evidence:['Synthetic original context check']}))}))};
+    if(kind==='prd_review')return {reviewer:'codex-subagent',contextId:'synthetic-independent',independent:true,at:'2026-09-08T00:00:00.000Z',
+      result:{verdict:'changes_requested',packageDigest:payload.package.packageDigest,examinedPaths:payload.examinedPaths,
+        findings:[{id:'R1',severity:'P2',path:'2.new-guide/design.md',message:'Clarify design',evidence:'Synthetic finding'}],summary:'Synthetic review'}};
+    assert.equal(kind,'prd_correct');flags.corrections++;
+    // The refused shape: tasks.md loses its recorded task scopes (task_scope_missing).
+    return {documents:payload.documents.map(doc=>({path:doc.path,content:doc.path.endsWith('/design.md')?doc.content+'\nClarified design'
+      :flags.bad&&doc.path.endsWith('/tasks.md')?doc.content.replace(/\n {2}- 范围: `README.md`/g,''):doc.content})),
+    decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:['2.new-guide/design.md',...(flags.bad?['2.new-guide/tasks.md']:[])]}]};
+  };
+  return {flags,respond};
+}
+async function refusedCorrection(t){
+  const dir=fixture(t),{flags,respond}=refusedCorrectionResponder();
+  const c=await client(t,dir,respond,{change:false,review:true});
+  await c.request('start',{text:'New guide'});await c.request('advance',{text:'Draft'});await c.request('advance',{text:'Check'});
+  await c.request('save_draft');
+  const runId=(await c.request('status')).result.runId;
+  assert.equal((await c.request('final_review',{stage:'split',feature:'2.new-guide',mode:'independent'})).result.reviewState.status,'review_recorded');
+  const tasksBefore=fs.readFileSync(path.join(dir,'2.new-guide/tasks.md'),'utf8');
+  const refused=await c.request('correct_findings',{stage:'split',feature:'2.new-guide'});
+  const recorded=stateOf(dir,runId).active.calls.at(-1);assert.equal(recorded.kind,'prd_correct');
+  return {dir,c,runId,flags,refused,recorded,tasksBefore,
+    resolution:{callId:recorded.callId,requestDigest:recorded.requestDigest,discard:true,evidence:'修正稿删掉了任务范围，被机械检查拒收'}};
+}
+
+test('问题7: 机械检查拒收的 prd_correct 可作废重问，不再卡死会话（仅新会话，存档未写）',{timeout:60000},async t=>{
+  const {dir,c,runId,flags,refused,recorded,tasksBefore,resolution}=await refusedCorrection(t);
+  assert.equal(refused.result?.reason,'prd_correction_mechanics_failed',JSON.stringify(refused));
+  // Field and file names with the rule code only, never the proposed content.
+  assert.deepEqual(refused.result.failedChecks,[{feature:'2.new-guide',code:'task_scope_missing',field:'2.new-guide/tasks.md'}]);
+  assert.doesNotMatch(JSON.stringify(refused.result),/Clarified design/);
+  assert.equal(fs.readFileSync(path.join(dir,'2.new-guide/tasks.md'),'utf8'),tasksBefore);
+  assert.equal(fs.existsSync(path.join(dir,'.reviews/prd-new-guide-split-correction.md')),false);
+  assert.match(refused.result.guidance.nextStep,/discard:true/);
+  // A plain resume still replays the same refused answer; the discard is the explicit exit.
+  assert.equal((await c.request('resume',{resolution:null})).result?.reason,'prd_correction_mechanics_failed');
+  assert.equal(flags.corrections,1);
+  flags.bad=false;
+  const again=await c.request('resume',{resolution});
+  assert.equal(again.result?.status,'correction_saved',JSON.stringify(again)+c.stderr());
+  assert.equal(flags.corrections,2,'asked again under the same pending correct_findings');
+  const state=stateOf(dir,runId);
+  assert.equal(state.active,null);
+  assert.deepEqual(state.discardedAnswers.map(item=>[item.kind,item.callId,item.operation]),[['prd_correct',recorded.callId,'correct_findings']]);
+  assert.match(fs.readFileSync(path.join(dir,'2.new-guide/design.md'),'utf8'),/Clarified design/);
+  assert.equal(fs.readFileSync(path.join(dir,'2.new-guide/tasks.md'),'utf8'),tasksBefore);
+  await c.close();
+});
+
+test('问题7: 旧会话（无 correctionDiscard）照旧不作废 prd_correct，状态不变',{timeout:60000},async t=>{
+  const {dir,c,runId,resolution}=await refusedCorrection(t);await c.close();
+  const file=path.join(dir,'.reviews/prd-sessions',runId,'state.json'),state=JSON.parse(fs.readFileSync(file,'utf8'));
+  delete state.correctionDiscard;fs.writeFileSync(file,JSON.stringify(state),{mode:0o600});
+  const before=fs.readFileSync(file,'utf8');
+  const legacy=await client(t,dir,refusedCorrectionResponder().respond,{session:runId,change:false,review:true});
+  const refused=await legacy.request('resume',{resolution});
+  assert.equal(refused.result?.reason,'prd_correction_recovery_required',JSON.stringify(refused));
+  assert.equal(fs.readFileSync(file,'utf8'),before);
+  await legacy.close();
+});
+
+// Review r1 A3: a host reopened without the correction permissions must refuse before the discard is
+// written, and keep the pending operation (no discard spent, nothing cleared).
+test('问题7 r1-A3: 缺修正权限时先拒绝，作废不落盘、待恢复操作保留',{timeout:60000},async t=>{
+  const {dir,c,runId,resolution}=await refusedCorrection(t);await c.close();
+  const file=path.join(dir,'.reviews/prd-sessions',runId,'state.json'),before=fs.readFileSync(file,'utf8');
+  const limited=await client(t,dir,refusedCorrectionResponder().respond,{session:runId,change:false});
+  const refused=await limited.request('resume',{resolution});
+  assert.equal(refused.result?.reason,'prd_correction_not_enabled',JSON.stringify(refused));
+  assert.equal(fs.readFileSync(file,'utf8'),before);
+  assert.equal(JSON.parse(before).active.request.operation,'correct_findings');
+  await limited.close();
+});
+
+// Review r1 A4: once the discards for prd_correct are spent the guidance stops offering one.
+test('问题7 r1-A4: 作废次数用完后，指引改为说明已达上限并给出 cancel 出路',{timeout:90000},async t=>{
+  const {c,runId,refused,resolution,dir}=await refusedCorrection(t);
+  assert.match(refused.result.guidance.nextStep,/discard:true/);
+  let last=resolution;
+  for(let index=0;index<2;index++){
+    const again=await c.request('resume',{resolution:last});
+    assert.equal(again.result?.reason,'prd_correction_mechanics_failed',JSON.stringify(again));
+    const call=stateOf(dir,runId).active.calls.at(-1);last={...resolution,callId:call.callId,requestDigest:call.requestDigest};
+    if(index===0)assert.match(again.result.guidance.nextStep,/discard:true/);
+    else{
+      assert.doesNotMatch(again.result.guidance.nextStep,/discard:true/);
+      assert.match(again.result.guidance.summary,/上限/);assert.match(again.result.guidance.nextStep,/cancel/);
+    }
+  }
+  assert.equal((await c.request('resume',{resolution:last})).result?.reason,'prd_answer_discard_limit');
+  await c.close();
 });

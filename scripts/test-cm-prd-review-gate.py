@@ -75,6 +75,30 @@ def runtime_mark_fixtures(root: Path) -> None:
         assert "changed after disposition" in invoke("inspect", *flags, expected_exit=1)["stderr"]
         (root / name).write_bytes(saved)
     assert receipt.read_bytes() == receipt_bytes
+    # Review (todo r1): the user-decision binding is design-only; a split receipt carrying it is rejected by both.
+    narrow_decision_binding_fixtures(receipt, ["inspect", *flags], accept_valid=False)
+
+
+def narrow_decision_binding_fixtures(receipt: Path, inspect_args: list[str], *, accept_valid: bool = True) -> None:
+    """Both implementations read the optional design-only user-decision binding alike."""
+    saved = receipt.read_bytes()
+    base = json.loads(saved)
+    impls = [ROOT / "scripts" / "cm-prd-review-gate.mjs",
+             ROOT / "scripts" / "fixtures" / "prd-review-gate-python-oracle.py"]
+    cases = [("a" * 64, True), ("A" * 64, False), ("a" * 63, False), (7, False), (["a" * 64], False), (None, False)]
+    try:
+        for value, accepted in cases:
+            accepted = accepted and accept_valid
+            receipt.write_text(json.dumps({**base, "narrow_user_decision_sha256": value}) + "\n", encoding="utf-8")
+            for impl in impls:
+                runner = sys.executable if impl.suffix == ".py" else os.environ.get("CM_NODE_BIN", "node")
+                done = subprocess.run([runner, str(impl), *inspect_args], cwd=ROOT, text=True,
+                                      encoding="utf-8", capture_output=True, check=False)
+                ok = done.returncode == 0 and json.loads(done.stdout).get("outcome") == "completed"
+                if ok != accepted:
+                    raise AssertionError(f"{impl.name} narrow binding {value!r}: expected accepted={accepted}\n{done.stderr}")
+    finally:
+        receipt.write_bytes(saved)
 
 
 def main() -> int:
@@ -221,6 +245,7 @@ def main() -> int:
             str(receipt),
         )
         assert completed["outcome"] == "completed"
+        narrow_decision_binding_fixtures(receipt, inspect_args)
 
         artifact.write_text("# changed after disposition\n", encoding="utf-8")
         artifact_mismatch = invoke(
