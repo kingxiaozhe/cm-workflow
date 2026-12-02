@@ -7,7 +7,8 @@ import {createHash} from 'node:crypto';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {publishPrdReview} from '../runtime/js/cm-prd/review-publication.mjs';
 import {recordPrdHostDisposition} from '../runtime/js/cm-prd/review-disposition.mjs';
-import {createPrdCorrectionOwner,inspectPrdNarrowReview,recordPrdNarrowReviewHost} from '../runtime/js/cm-prd/review-correction.mjs';
+import {createPrdCorrectionOwner,inspectPrdNarrowReview,recordPrdNarrowReviewHost,recordPrdNarrowUserDecisionHost,
+  prdNarrowUserDecisionEvidence} from '../runtime/js/cm-prd/review-correction.mjs';
 import {claimPrdReview,recordPrdReview} from './cm-prd-review-gate.mjs';
 import {narrowCorrectionBytes} from '../runtime/js/cm-prd/narrow-review.mjs';
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
@@ -115,6 +116,42 @@ test('blocking findings after the second round stop for the user and never relea
   assert.equal(fs.existsSync(path.join(ctx.specs,'.reviews/prd-guide-design-disposition.json')),false);
 });
 
+const userDecision=(ctx,{round=2,ids=['N2'],words='带着这些风险继续，拆分阶段再补',design=designSha(ctx),decision='accept_risks',author=AUTHOR,writeEnabled=true}={})=>
+  recordPrdNarrowUserDecisionHost({specs:ctx.specs,feature:FEATURE,packageDigest:ctx.packageDigest,authorContextId:author,writeEnabled,
+    input:{round,designSha256:design,decision,userWords:words,acceptedFindingIds:ids,at:'2026-11-24T02:00:00.000Z'}});
+test('after the second-round stop the user can accept the remaining risks and continue (dogfood: only cancel was left)',async t=>{
+  const ctx=fixture(t);await originalCorrection(ctx);
+  changes(ctx,1);await narrowCorrection(ctx);changes(ctx,2,['N2']);
+  assert.ok(state(ctx).userDecisionOptions.some(item=>item.startsWith('narrow_user_decision')));
+  // The decision must cover exactly the blocking findings, quote the user, and is never written implicitly.
+  assert.throws(()=>userDecision(ctx,{ids:[]}),/prd_narrow_user_decision_findings_mismatch/);
+  assert.throws(()=>userDecision(ctx,{words:'  '}),/prd_narrow_user_decision_invalid/);
+  assert.throws(()=>userDecision(ctx,{decision:'approve'}),/prd_narrow_user_decision_invalid/);
+  assert.throws(()=>userDecision(ctx,{writeEnabled:false}),/prd_narrow_not_enabled/);
+  assert.equal(fs.existsSync(path.join(ctx.specs,'.reviews/prd-guide-design-narrow-decision.json')),false);
+  const recorded=userDecision(ctx);
+  assert.equal(recorded.status,'narrow_user_decision_recorded');assert.equal(recorded.phase.status,'user_accepted');
+  assert.equal(recorded.next,'review_disposition');assert.equal(recorded.completionAuthorized,false);
+  assert.deepEqual(recorded.acceptedRisks.findings.map(item=>item.id),['N2']);
+  // Once decided: no second decision, no more reviews or corrections; the disposition proceeds.
+  assert.throws(()=>userDecision(ctx),/prd_narrow_user_decided/);
+  assert.throws(()=>narrowReview(ctx,2,{verdict:'approved',findings:[]}),/prd_narrow_user_decided/);
+  await assert.rejects(narrowCorrection(ctx,{ids:['N2']}),/prd_narrow_user_decided/);
+  assert.equal(disposition(ctx).status,'disposition_recorded');
+  const evidence=prdNarrowUserDecisionEvidence({specs:ctx.specs,feature:FEATURE});
+  assert.equal(evidence.risks.userWords,'带着这些风险继续，拆分阶段再补');assert.deepEqual(evidence.risks.findings.map(item=>item.id),['N2']);
+});
+test('a user decision is refused before the stop and when the design changed',async t=>{
+  const ctx=fixture(t);await originalCorrection(ctx);
+  changes(ctx,1);
+  assert.throws(()=>userDecision(ctx,{round:1,ids:['N1']}),/prd_narrow_user_decision_not_available/);
+  await narrowCorrection(ctx);changes(ctx,2,['N2']);
+  assert.throws(()=>userDecision(ctx,{design:'0'.repeat(64)}),/prd_narrow_design_changed/);
+  // A tampered decision record fails closed instead of releasing.
+  userDecision(ctx);const file=path.join(ctx.specs,'.reviews/prd-guide-design-narrow-decision.json');
+  const value=JSON.parse(fs.readFileSync(file,'utf8'));value.acceptedFindingIds=[];fs.writeFileSync(file,JSON.stringify(value)+'\n',{mode:0o600});
+  assert.throws(()=>disposition(ctx),/prd_narrow_user_decision_findings_mismatch/);
+});
 test('a correction without its review record is rejected, also a second one after a correction',async t=>{
   const ctx=fixture(t);await originalCorrection(ctx);
   const before=fs.readFileSync(ctx.designFile,'utf8');

@@ -57,7 +57,7 @@ const HOST=fileURLToPath(new URL('./cm-prd-host.mjs',import.meta.url));
 const SKILL=fileURLToPath(new URL('../skills/cm-prd',import.meta.url));
 const KNOWN=new Set(['repair_review_response','start','advance','plan_design','promote_design','select_design_reviews','status','cancel',
   'final_review_package','final_review','review_findings','review_disposition','save_draft','save_design',
-  'correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','narrow_review','narrow_status',
+  'correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','narrow_review','narrow_status','narrow_user_decision',
   'prepare_revision','decision','resume','read_batch','replace_inputs']);
 const FILES={prd_analyze:'analyze.json',prd_generate:'generate.json',prd_review:'review.json',
   prd_correct:'correct.json',prd_summary:'summary.json'};
@@ -92,7 +92,7 @@ function load(){
   if(plan.permissions?.includes('--allow-review-write')&&!nonempty(plan.hostContext))stop(2,'--allow-review-write 需要 hostContext');
   if(['save_draft','save_design','publish_summary','resume_correction','correct_findings'].includes(operation)
     &&!plan.permissions?.includes('--allow-spec-write'))stop(2,`${operation} 需要 --allow-spec-write`);
-  if(['final_review','repair_review_response','narrow_review'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))stop(2,`${operation} 需要 --allow-review-write`);
+  if(['final_review','repair_review_response','narrow_review','narrow_user_decision'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))stop(2,`${operation} 需要 --allow-review-write`);
   if(operation==='review_disposition'&&!plan.permissions?.includes('--allow-disposition-write'))stop(2,'review_disposition 需要 --allow-disposition-write');
   if(['correct_findings','resume_correction'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))
     stop(2,`${operation} 需要 --allow-review-write`);
@@ -116,12 +116,13 @@ function load(){
   const request=plan.request??{};
   exact(request,['text','stage','feature','mode','packageDigest','decisions','artifacts','summaryDigest','draftDigest',
     'risks','reason','proposalDigest','approved','allowUserCaseChanges','resolution','successorSpecs','successorSessionId','binding',
-    'round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason'], 'PLAN.request');
+    'round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decision','userWords','acceptedFindingIds'], 'PLAN.request');
   const needed={repair_review_response:['binding'],start:['text'],advance:['text'],plan_design:['text'],promote_design:['draftDigest','reason'],
     select_design_reviews:['draftDigest','risks'],final_review_package:['stage','feature'],final_review:['stage','feature','mode'],
     review_findings:['stage','feature'],review_disposition:['stage','feature','packageDigest','decisions','artifacts'],
     correct_findings:['stage','feature'],inspect_correction:['stage','feature'],resume_correction:['stage','feature'],narrow_status:['stage','feature'],
     narrow_review:['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings'],
+    narrow_user_decision:['stage','feature','packageDigest','round','designSha256','decision','userWords','acceptedFindingIds','at'],
     publish_summary:['summaryDigest'],prepare_revision:['reason'],decision:['proposalDigest','approved','allowUserCaseChanges'],
     replace_inputs:['approved','reason','successorSpecs','successorSessionId']};
   for(const key of needed[operation]??[])if(!Object.hasOwn(request,key))stop(2,`${operation} 缺少 PLAN.request.${key}`);

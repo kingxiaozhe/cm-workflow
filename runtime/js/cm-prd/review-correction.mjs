@@ -13,7 +13,7 @@ import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {writeReviewEvidence} from '../cm-ai/review-evidence-file.mjs';
 import {need,json,shape,digest} from '../cm-ai/effect-contract.mjs';
 import {inspectPrdNarrowState,narrowPublicState,narrowNames,narrowCorrectionBytes,recordPrdNarrowReview,
-  PRD_NARROW_MAX_ROUNDS} from './narrow-review.mjs';
+  recordPrdNarrowUserDecision,narrowAcceptedRisks,PRD_NARROW_MAX_ROUNDS} from './narrow-review.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const archiveBytes=value=>Buffer.from('# Original review correction proposal\n\nNot review approval or completion. Private host-attested material.\n```json\n'
   +JSON.stringify(value)+'\n```\n');
@@ -233,8 +233,29 @@ export function assertPrdNarrowDispositionReady({specs,feature,pendingSplit=null
   const found=narrowFound({specs,feature,pendingSplit,designSha256});need(found,'prd_narrow_requires_original_correction');
   const status=found.state.phase.status;
   need(status!=='awaiting_user_decision','prd_narrow_awaiting_user_decision');
-  need(status==='approved','prd_narrow_review_pending');
-  return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions};
+  // The user's recorded accept-risks decision releases like an approval; its blockers go to the summary.
+  need(status==='approved'||status==='user_accepted','prd_narrow_review_pending');
+  return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions,
+    acceptedRisks:narrowAcceptedRisks(found.state)};
+}
+export function recordPrdNarrowUserDecisionHost({specs,feature,packageDigest,input,authorContextId,writeEnabled}){
+  assertPrdBatchActive(specs,[feature]);
+  const found=narrowFound({specs,feature});need(found,'prd_narrow_requires_original_correction');
+  need(found.value.review.gate.outcome==='resume_disposition','prd_narrow_closed');
+  need(packageDigest===found.value.review.packageDigest,'prd_narrow_package_changed');
+  recordPrdNarrowUserDecision({specs,feature,packageDigest,state:found.state,input,authorContextId,writeEnabled});
+  const after=narrowFound({specs,feature});
+  return json({...narrowPublicState(after.state),status:'narrow_user_decision_recorded',acceptedRisks:narrowAcceptedRisks(after.state)});
+}
+// Summary input: the accepted narrow risks of a design feature plus the decision file that binds them, or null.
+export function prdNarrowUserDecisionEvidence({specs,feature}){
+  const name=narrowNames(feature).decision;
+  const bytes=readCmInitSource(specs,`.reviews/${name}`);if(bytes===null)return null;
+  let designSha256;try{designSha256=JSON.parse(bytes.toString('utf8')).designSha256;}catch{need(false,'prd_narrow_record_invalid');}
+  // After the design receipt a saved split correction may change design.md; the chain is checked at the decided bytes.
+  const found=narrowFound({specs,feature,designSha256});need(found,'prd_narrow_requires_original_correction');
+  const risks=narrowAcceptedRisks(found.state);need(risks,'prd_narrow_record_invalid');
+  return {path:`.reviews/${name}`,sha256:sha(bytes),risks};
 }
 
 async function narrowCorrection({specs,feature,correct,attempts,signal}){
@@ -245,6 +266,7 @@ async function narrowCorrection({specs,feature,correct,attempts,signal}){
   need(phase.status!=='awaiting_review'||resumed,'prd_narrow_review_required');
   need(phase.status!=='approved','prd_narrow_already_approved');
   need(phase.status!=='awaiting_user_decision','prd_narrow_awaiting_user_decision');
+  need(phase.status!=='user_accepted','prd_narrow_user_decided');
   const round=resumed?lastRow.round:phase.round,archive=`.reviews/${names.correction(round)}`;
   const designRelative=designPath(feature),packageDigest=value.review.packageDigest;
   const current=()=>{
@@ -314,7 +336,7 @@ export function assertNarrowReceiptAllowed({specs,slug,findingCount,unresolvedCo
     const dirs=fs.readdirSync(specs).filter(name=>new RegExp(`^[1-9]\\d*\\.${slug}$`).test(name));
     need(dirs.length===1,'prd_narrow_record_invalid');
     const found=narrowFound({specs,feature:dirs[0]});need(found,'prd_narrow_requires_original_correction');
-    need(found.state.phase.status==='approved','prd_narrow_review_pending');
+    need(['approved','user_accepted'].includes(found.state.phase.status),'prd_narrow_review_pending');
     const decisions=found.value.plan.decisions;
     need(findingCount===decisions.length&&unresolvedCount===decisions.filter(item=>item.status==='escalated').length,
       'prd_narrow_disposition_decisions_changed');

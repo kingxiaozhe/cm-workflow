@@ -14,7 +14,7 @@ import {runPrdHostReview,validatePrdReviewMode} from '../runtime/js/cm-prd/revie
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
 import {savePrdDraft,savePrdDesign,savePrdPromotedDraft} from '../runtime/js/cm-prd/draft-save.mjs';
-import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost} from '../runtime/js/cm-prd/review-correction.mjs';
+import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost,recordPrdNarrowUserDecisionHost} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
 import {PRD_AI_DRAFT_POLICY,PRD_AI_DRAFT_REFUSALS,PRD_AI_DRAFT_CORRECT_INSTRUCTIONS,prdAiDraftAskedIds} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.mjs';
@@ -33,7 +33,7 @@ import {abandonPrdReviewAttempt} from './cm-prd-review-gate.mjs';
 const KNOWN_REQUEST_FIELDS=new Set(['requestId','operation','text','stage','feature','packageDigest','round','designSha256',
   'reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decisions','artifacts',
   'summaryDigest','draftDigest','risks','reason','proposalDigest','approved','allowUserCaseChanges','mode','binding',
-  'successorSpecs','successorSessionId','resolution']);
+  'successorSpecs','successorSessionId','resolution','decision','userWords','acceptedFindingIds']);
 const fieldList=keys=>{const known=keys.filter(key=>KNOWN_REQUEST_FIELDS.has(key)),unknown=keys.length-known.length;
   return [...known,...(unknown?[`另有 ${unknown} 个非本宿主字段`]:[])].join(', ');};
 function requestShape(request,names){
@@ -176,8 +176,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         ({callId,requestDigest,kind,status:result===undefined?'unknown':'recorded'}))}:null});
     const handle=async raw=>{
       const request=json(raw);
-      need(['start','advance','plan_design','promote_design','select_design_reviews','status','cancel','final_review_package','final_review','review_findings','review_disposition','save_draft','save_design','correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','prepare_revision','decision','narrow_review','narrow_status'].includes(request.operation),'host_operation_invalid');
+      need(['start','advance','plan_design','promote_design','select_design_reviews','status','cancel','final_review_package','final_review','review_findings','review_disposition','save_draft','save_design','correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','prepare_revision','decision','narrow_review','narrow_status','narrow_user_decision'].includes(request.operation),'host_operation_invalid');
       requestShape(request,['requestId','operation',...(['start','advance','plan_design'].includes(request.operation)?['text']:
+        request.operation==='narrow_user_decision'?['stage','feature','packageDigest','round','designSha256','decision','userWords','acceptedFindingIds','at']:
         request.operation==='narrow_review'?['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings',...(Object.hasOwn(request,'degradedReason')?['degradedReason']:[])]:
         ['final_review_package','review_findings','correct_findings','inspect_correction','resume_correction','narrow_status'].includes(request.operation)?['stage','feature',...(request.operation==='review_findings'&&Object.hasOwn(request,'packageDigest')?['packageDigest','decisions','artifacts']:[])]:
           request.operation==='review_disposition'?['stage','feature','packageDigest','decisions','artifacts']:
@@ -253,6 +254,12 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         selfCheckRules:session.selfCheckRules()});
       if(request.operation==='save_design')return savePrdDesign({specs:admission.specs,
         writeEnabled:specWriteEnabled,getDraft:()=>analysis.currentDesignForSave()});
+      if(request.operation==='narrow_user_decision'){
+        need(request.stage==='design','prd_narrow_stage_invalid');need(reviewEnabled,'prd_review_not_enabled');
+        const {operation:_operation,requestId:_requestId,stage:_stage,feature:_feature,packageDigest:_packageDigest,...fields}=request;
+        return recordPrdNarrowUserDecisionHost({specs:admission.specs,feature:request.feature,packageDigest:request.packageDigest,input:fields,
+          authorContextId,writeEnabled:reviewEnabled});
+      }
       if(['narrow_review','narrow_status'].includes(request.operation)){
         need(request.stage==='design','prd_narrow_stage_invalid');
         if(request.operation==='narrow_status')return inspectPrdNarrowReview({specs:admission.specs,feature:request.feature});
@@ -306,7 +313,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const phaseFor=request=>{
       const stage=change?.status().stage??analysis?.status().stage;
       if(request.operation==='final_review')return request.stage==='design'?['prd-design-review','design_review']:['prd-spec-review','spec_review'];
-      if(['review_disposition','correct_findings','narrow_review'].includes(request.operation))return request.stage==='design'?['prd-design-review','design_review']:['prd-spec-review','spec_review'];
+      if(['review_disposition','correct_findings','narrow_review','narrow_user_decision'].includes(request.operation))return request.stage==='design'?['prd-design-review','design_review']:['prd-spec-review','spec_review'];
       if(['save_draft','decision'].includes(request.operation)&&change)return ['prd-spec-validation','spec_validation'];
       if(!['start','advance','plan_design'].includes(request.operation))return null;
       if(['ready','awaiting_user'].includes(stage))return ['prd-requirements','requirements_analysis'];
