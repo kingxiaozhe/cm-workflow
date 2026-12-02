@@ -3,6 +3,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readStableLogRows} from './cm-ai/log-rows.mjs';
+import {readFixStepTiming} from './cm-fix/step-timing.mjs';
+import fs from 'node:fs';
 
 const MAX_BYTES=32*1024*1024,MAX_ROWS=100000;
 const label=value=>typeof value==='string'&&value.length>0&&value.length<=128
@@ -115,42 +117,47 @@ function repetitionReport(rows){
   return {status:groups.size?'observed':'unavailable',groups:repeated,unrecognizedEvents:unrecognized,
     commandReexecution:'unavailable',interpretation:'Repeated recorded starts/claims only; necessity, command equality and waste are not inferred.'};
 }
-// cm-fix step timing (diagnostic step_timing rows, recorded since 2026-12-01).
-// Host time is each operation's own duration; the gap before a call is time the
-// session spent on that stage outside the host (its own diagnosis or coding) or
-// waiting for a person. The two together cover the run from its first timed call.
-const FIX_TOKEN=/^[a-z0-9_]{1,80}$/;
-function fixStepReport(rows){
-  const runs=new Map();let invalid=0;
-  for(const row of rows){
-    if(row.workflow!=='cm-fix'||row.event!=='step_timing')continue;
-    const start=timestamp(row.started_at),end=timestamp(row.ended_at);
-    if(!label(row.run_id)||typeof row.operation!=='string'||!FIX_TOKEN.test(row.operation)||typeof row.stage_before!=='string'
-      ||!FIX_TOKEN.test(row.stage_before)||!['returned','failed'].includes(row.outcome)||start===null||end===null||end<start){invalid++;continue;}
-    if(!runs.has(row.run_id))runs.set(row.run_id,[]);
-    runs.get(row.run_id).push({stage:row.stage_before,operation:row.operation,outcome:row.outcome,start,end});
-  }
-  const stages=new Map();let hostMs=0,gapMs=0,overlaps=0;
-  const stage=(runId,name)=>{
-    const id=key([runId,name]);
-    if(!stages.has(id))stages.set(id,{runId,stage:name,hostMs:0,gapMs:0,calls:0,failed:0});
-    return stages.get(id);
-  };
-  for(const [runId,steps] of runs){
+// cm-fix step timing: the host's own per-run file (.reviews/fix-step-timing),
+// recorded since 2026-12-01. Per operation: host time (the call minus waits for
+// the session), session time inside the call (diagnosis/edits it answered), and
+// the gap before the call (session work between calls, or waiting for a person).
+const FIX_TOKEN=/^[a-z0-9_]{1,80}$/,FIX_RUN=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const ms=value=>Number.isSafeInteger(value)&&value>=0;
+function validFixStep(row,runId){
+  const start=timestamp(row.started_at),end=timestamp(row.ended_at);
+  const waits=row.session_waits;
+  if(row.schema!==1||row.run_id!==runId||typeof row.operation!=='string'||!FIX_TOKEN.test(row.operation)
+    ||!['returned','failed'].includes(row.outcome)||row.stage_after!==null&&!(typeof row.stage_after==='string'&&FIX_TOKEN.test(row.stage_after))
+    ||start===null||end===null||end<start||row.duration_ms!==end-start||!ms(row.session_wait_ms)||row.session_wait_ms>row.duration_ms
+    ||!waits||typeof waits!=='object'||Array.isArray(waits)
+    ||Object.entries(waits).some(([kind,value])=>!FIX_TOKEN.test(kind)||!ms(value))
+    ||Object.values(waits).reduce((n,v)=>n+v,0)!==row.session_wait_ms)return null;
+  return {operation:row.operation,outcome:row.outcome,start,end,wait:row.session_wait_ms};
+}
+function fixStepReport(rows,fixTiming){
+  const runIds=[...new Set(rows.filter(row=>row.workflow==='cm-fix'&&FIX_RUN.test(row.run_id)).map(row=>row.run_id))];
+  const operations=new Map();let invalid=0,overlaps=0,runs=0,hostMs=0,sessionMs=0,gapMs=0;
+  for(const runId of runIds){
+    const timing=fixTiming?.[runId];if(!timing)continue;
+    invalid+=timing.invalidLines;
+    const steps=[];
+    for(const row of timing.rows){const step=validFixStep(row,runId);if(step)steps.push(step);else invalid++;}
+    if(!steps.length)continue;runs++;
     steps.sort((a,b)=>a.start-b.start);let previousEnd=null;
     for(const step of steps){
-      const entry=stage(runId,step.stage),host=step.end-step.start;
-      entry.hostMs+=host;entry.calls++;entry.failed+=Number(step.outcome==='failed');hostMs+=host;
-      if(previousEnd!==null){
-        // Overlapping calls (two processes at once) leave the gap unknown, never negative.
-        if(step.start>=previousEnd){entry.gapMs+=step.start-previousEnd;gapMs+=step.start-previousEnd;}else overlaps++;
-      }
+      const id=key([runId,step.operation]);
+      if(!operations.has(id))operations.set(id,{runId,operation:step.operation,hostMs:0,sessionMs:0,gapMs:0,calls:0,failed:0});
+      const entry=operations.get(id),host=step.end-step.start-step.wait;
+      entry.hostMs+=host;entry.sessionMs+=step.wait;entry.calls++;entry.failed+=Number(step.outcome==='failed');
+      hostMs+=host;sessionMs+=step.wait;
+      // Overlapping calls leave the gap unknown, never negative.
+      if(previousEnd!==null){if(step.start>=previousEnd){entry.gapMs+=step.start-previousEnd;gapMs+=step.start-previousEnd;}else overlaps++;}
       previousEnd=Math.max(previousEnd??step.end,step.end);
     }
   }
-  return {status:runs.size?(invalid||overlaps?'partial':'observed'):'unavailable',runs:runs.size,invalidRows:invalid,overlappingCalls:overlaps,
-    hostMs:runs.size?hostMs:null,gapMs:runs.size?gapMs:null,stages:[...stages.values()],
-    scope:'Time before the first timed call and after the last one is not covered; a gap may include waiting for a person.'};
+  return {status:runs?(invalid||overlaps?'partial':'observed'):invalid?'invalid':'unavailable',runs,invalidRows:invalid,overlappingCalls:overlaps,
+    hostMs:runs?hostMs:null,sessionInCallMs:runs?sessionMs:null,gapMs:runs?gapMs:null,operations:[...operations.values()],
+    scope:'Before the first timed call and after the last one is not covered; a gap may include waiting for a person; overlapping calls are summed per call.'};
 }
 // Process facts recorded since 2026-11-28; older logs simply have none of them.
 function processReport(rows){
@@ -183,7 +190,7 @@ function processReport(rows){
     reopens:{status:reopenRows?'observed':'unavailable',count:reopenRows,recordedCauses:causeRecords.size,causes:reopens},
   };
 }
-export function analyzeRunRows(input,{runId=null}={}){
+export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
   if(!Array.isArray(input)||input.length>MAX_ROWS||runId!==null&&!label(runId))fail();
   const seen=new Map(),rows=[];let historicalRows=0,duplicates=0;
   for(const row of input){
@@ -197,7 +204,7 @@ export function analyzeRunRows(input,{runId=null}={}){
     if(runId===null||row.run_id===runId)rows.push(row);
   }
   if(runId!==null&&!rows.length)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
-  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(rows);
+  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(rows,fixTiming);
   return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...new Set(rows.map(x=>x.run_id))],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
     usage,timing,repetitions,process,fixSteps,
@@ -206,7 +213,10 @@ export function analyzeRunRows(input,{runId=null}={}){
 export function inspectRunAnalysis({specs,runId=null}){
   let count=0;
   const rows=readStableLogRows(path.join(specs,'运行日志.jsonl'),()=>{if(++count>MAX_ROWS)fail();return true;},'run_analysis_log_unavailable',{maxBytes:MAX_BYTES});
-  return analyzeRunRows(rows,{runId});
+  const fixTiming=Object.create(null);
+  for(const row of rows)if(row?.workflow==='cm-fix'&&FIX_RUN.test(row.run_id)&&(runId===null||row.run_id===runId)&&!fixTiming[row.run_id])
+    fixTiming[row.run_id]=readFixStepTiming(fs.realpathSync(specs),row.run_id);
+  return analyzeRunRows(rows,{runId,fixTiming});
 }
 export function runAnalysisLines(report){
   const lines=[`CM 运行分析：${report.runs.length} 个运行，${report.rows} 条记录（只读）`];
@@ -220,10 +230,12 @@ export function runAnalysisLines(report){
   if(t.specActiveMs!==null)lines.push(`规格阶段已观测活动时长：${t.specActiveMs} ms（${t.specRuns} 个规格运行）`);
   const f=report.fixSteps;
   if(f.status!=='unavailable'){
-    const min=ms=>`${(ms/60000).toFixed(1)} 分钟`;
-    lines.push(`cm-fix 步骤耗时：${f.status}；宿主执行合计 ${min(f.hostMs)}，调用之间（会话自己干活或等人）合计 ${min(f.gapMs)}${f.invalidRows?`；无效记录 ${f.invalidRows} 条`:''}${f.overlappingCalls?`；重叠调用 ${f.overlappingCalls} 次未计间隔`:''}`);
-    for(const step of f.stages)lines.push(`${step.runId} / ${step.stage}：宿主 ${min(step.hostMs)}，调用前 ${min(step.gapMs)}；调用 ${step.calls} 次${step.failed?`，失败 ${step.failed} 次`:''}`);
-    lines.push('第一次计时调用之前、最后一次之后的时间不在统计内。');
+    const min=value=>`${(value/60000).toFixed(1)} 分钟`;
+    lines.push(f.runs?`cm-fix 步骤耗时：${f.status}；宿主执行 ${min(f.hostMs)}，调用中等会话 ${min(f.sessionInCallMs)}，调用之间（会话自己干活或等人）${min(f.gapMs)}`
+      :`cm-fix 步骤耗时：${f.status}`);
+    if(f.invalidRows||f.overlappingCalls)lines.push(`cm-fix 计时：无效记录 ${f.invalidRows} 条，重叠调用 ${f.overlappingCalls} 次（重叠处不计间隔）`);
+    for(const step of f.operations)lines.push(`${step.runId} / ${step.operation}：宿主 ${min(step.hostMs)}，等会话 ${min(step.sessionMs)}，调用前 ${min(step.gapMs)}；调用 ${step.calls} 次${step.failed?`，失败 ${step.failed} 次`:''}`);
+    if(f.runs)lines.push('第一次计时调用之前、最后一次之后的时间不在统计内。');
   }
   const p=report.process;
   lines.push(p.approvals.count?`规格审批：${p.approvals.count} 次；已记录等待 ${p.approvals.observedWaits} 次，合计 ${p.approvals.totalWaitMs??'未知'} ms，中位 ${p.approvals.medianWaitMs??'未知'} ms，最长 ${p.approvals.maxWaitMs??'未知'} ms`

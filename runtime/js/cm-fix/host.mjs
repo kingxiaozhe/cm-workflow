@@ -5,12 +5,12 @@ import {startFixRun} from './start.mjs';
 import {digest,need,shape} from '../cm-ai/effect-contract.mjs';
 import {fixArchiveRoot} from './layout.mjs';
 import {fixProgress} from './progress.mjs';
-import {withFixStepTiming} from './step-timing.mjs';
 
-export function createFixHost({owner,config,runtime='codex',reviewRuntime,permissions=[],authority=null,finalAuthority=null,recoveryInvocationId=null,verificationRecoveryAuthorization=null}){
+export function createFixHost({owner,config,runtime='codex',reviewRuntime,permissions=[],authority=null,finalAuthority=null,recoveryInvocationId=null,verificationRecoveryAuthorization=null,stepTimer=null}){
   const extra=new Set(permissions);
+    // Optional observation (cm-fix-step-timing); it never changes what dispatch returns or throws.
     const host={handle(request){
-      return withFixStepTiming({owner,config,runtime,reviewRuntime,operation:request?.operation},()=>dispatch(request));
+      return stepTimer?stepTimer.time(request?.operation,()=>dispatch(request)):dispatch(request);
     }};
     async function dispatch(request){
       shape(request,['requestId','operation',...(request.operation==='resume'?['evidenceFiles']:[]),

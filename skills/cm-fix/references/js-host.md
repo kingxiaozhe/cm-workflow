@@ -378,12 +378,13 @@ owner 配置不能表达时，报告接线缺口，保持原运行身份与权�
 
 ### 步骤计时（只读诊断）
 
-宿主每处理一个操作（`status`、`completion_evidence` 除外）就在运行日志追加一条诊断行
-`step_timing`：操作名、调用前后阶段、成败和起止时间。诊断行不开、不结束、不改指向任何运行，
+有 specs 的运行，`cm-fix-host.mjs` 每处理一个操作（`status`、`completion_evidence` 除外）就往
+`{SPECS_DIR}/.reviews/fix-step-timing/{RUN_ID}.jsonl` 追加一行：操作名、结果里的阶段、成败、起止时间，
+以及调用中等会话回复（诊断、写测试或代码、经验）的时长。它不写运行日志、不读额外状态、不加锁，
 写失败只在 stderr 打一行诊断，不影响操作结果。用
-`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} --run-id {RUN_ID}` 查看每个阶段的
-「宿主执行」与「调用前」时长：后者是会话自己诊断、写代码或等人的时间，两者不区分。
-第一次计时调用之前、最后一次之后的时间不在统计内；无 specs 的裸项目暂不汇总。
+`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} --run-id {RUN_ID}` 按操作查看三种时间：
+宿主执行、调用中等会话、调用之间（会话自己干活或等人，两者不区分）。第一次计时调用之前、
+最后一次之后不在统计内；无 specs 的裸项目和 N6 内的 QA 修复子流程暂不计时。
 
 ## One module-only diagnosis correction
 

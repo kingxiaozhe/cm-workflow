@@ -158,46 +158,66 @@ test('actual check reuse producer writes the row the analysis counts',async t=>{
   assert.deepEqual(inspectRunAnalysis({specs:dir}).process.checks,{status:'observed',returnedCheckCalls:1,reusedBatches:1});
 });
 
-const fixStep=(operation,stage,start,end,extra={})=>({run_id:'run-fix',workflow:'cm-fix',event:'step_timing',phase:'complete',diagnostic:true,
-  operation,stage_before:stage,outcome:'returned',started_at:`2026-01-01T00:${start}Z`,ended_at:`2026-01-01T00:${end}Z`,...extra});
-test('cm-fix step timing splits host time from the gap before each call, per stage',()=>{
-  const f=analyzeRunRows([fixStep('advance','reproduce','00:00','01:00'),fixStep('repair','repair_required','06:00','06:30'),
-    fixStep('final_review','final_review_required','07:00','15:00',{outcome:'failed'}),fixStep('final_review','final_review_required','16:00','22:00')]).fixSteps;
-  assert.equal(f.status,'observed');assert.equal(f.hostMs,(60+30+480+360)*1000);assert.equal(f.gapMs,(300+30+60)*1000);
-  const repair=f.stages.find(x=>x.stage==='repair_required');assert.deepEqual([repair.hostMs,repair.gapMs,repair.calls],[30000,300000,1]);
-  const review=f.stages.find(x=>x.stage==='final_review_required');assert.deepEqual([review.calls,review.failed,review.gapMs],[2,1,90000]);
-  const lines=runAnalysisLines(analyzeRunRows([fixStep('repair','repair_required','06:00','06:30')]));
-  assert.ok(lines.some(line=>line.startsWith('cm-fix 步骤耗时：observed；宿主执行合计 0.5 分钟')));
+const fixRun={run_id:'run-fix',workflow:'cm-fix',event:'run_start'};
+const fixStep=(operation,start,end,extra={})=>{
+  const started=`2026-01-01T00:${start}Z`,ended=`2026-01-01T00:${end}Z`;
+  return {schema:1,run_id:'run-fix',operation,stage_after:null,outcome:'returned',started_at:started,ended_at:ended,
+    duration_ms:Date.parse(ended)-Date.parse(started),session_wait_ms:0,session_waits:{},...extra};
+};
+const fixReport=(steps,invalidLines=0)=>analyzeRunRows([fixRun],{fixTiming:{'run-fix':{rows:steps,invalidLines}}}).fixSteps;
+test('cm-fix step timing separates host work, session waits inside calls and gaps between calls',()=>{
+  const f=fixReport([fixStep('advance','00:00','04:00',{session_wait_ms:180000,session_waits:{fix_diagnose:150000,fix_learning:30000}}),
+    fixStep('repair','09:00','12:00',{session_wait_ms:120000,session_waits:{fix_repair:120000}}),
+    fixStep('final_review','13:00','20:00',{outcome:'failed'}),fixStep('final_review','21:00','27:00')]);
+  assert.equal(f.status,'observed');assert.equal(f.runs,1);
+  assert.equal(f.hostMs,(60+60+420+360)*1000);assert.equal(f.sessionInCallMs,300000);assert.equal(f.gapMs,(300+60+60)*1000);
+  const repair=f.operations.find(x=>x.operation==='repair');assert.deepEqual([repair.hostMs,repair.sessionMs,repair.gapMs],[60000,120000,300000]);
+  const review=f.operations.find(x=>x.operation==='final_review');assert.deepEqual([review.calls,review.failed,review.gapMs],[2,1,120000]);
+  const lines=runAnalysisLines(analyzeRunRows([fixRun],{fixTiming:{'run-fix':{rows:[fixStep('repair','09:00','12:00',
+    {session_wait_ms:120000,session_waits:{fix_repair:120000}})],invalidLines:0}}}));
+  assert.ok(lines.includes('cm-fix 步骤耗时：observed；宿主执行 1.0 分钟，调用中等会话 2.0 分钟，调用之间（会话自己干活或等人）0.0 分钟'));
 });
-test('cm-fix step timing rejects malformed rows and never counts an overlap as a negative gap',()=>{
-  const f=analyzeRunRows([fixStep('repair','repair_required','00:00','05:00'),fixStep('regression','regression_required','03:00','04:00'),
-    fixStep('bad op','x','00:00','01:00'),fixStep('repair','repair_required','02:00','01:00'),fixStep('repair','Stage','00:00','01:00')]).fixSteps;
-  assert.equal(f.status,'partial');assert.equal(f.invalidRows,3);assert.equal(f.overlappingCalls,1);assert.equal(f.gapMs,0);
+test('cm-fix step timing rejects malformed rows, reports them and never counts an overlap as a negative gap',()=>{
+  const f=fixReport([fixStep('repair','00:00','05:00'),fixStep('regression','03:00','04:00'),
+    fixStep('bad op','00:00','01:00'),fixStep('repair','02:00','01:00'),fixStep('repair','00:00','01:00',{duration_ms:5}),
+    fixStep('repair','00:00','01:00',{session_wait_ms:70000,session_waits:{fix_repair:70000}}),
+    fixStep('repair','00:00','01:00',{session_wait_ms:10,session_waits:{fix_repair:9}}),
+    fixStep('repair','00:00','01:00',{run_id:'other'}),fixStep('repair','00:00','01:00',{schema:2}),
+    fixStep('repair','00:00','01:00',{stage_after:'Bad Stage'})],2);
+  assert.equal(f.status,'partial');assert.equal(f.invalidRows,10);assert.equal(f.overlappingCalls,1);assert.equal(f.gapMs,0);
+  const onlyBad=fixReport([],1);assert.equal(onlyBad.status,'invalid');
+  assert.ok(runAnalysisLines(analyzeRunRows([fixRun],{fixTiming:{'run-fix':{rows:[],invalidLines:1}}})).some(line=>line.includes('无效记录 1 条')));
   assert.equal(analyzeRunRows([]).fixSteps.status,'unavailable');
   assert.ok(!runAnalysisLines(analyzeRunRows([])).some(line=>line.startsWith('cm-fix')));
 });
-test('actual cm-fix host writes one diagnostic timing row per timed operation, never changing results',async t=>{
-  const dir=fixture(t,[]),code=path.join(dir,'code');fs.mkdirSync(code);
-  const identity={repositoryId:'analysis-fixture',runId:'run-fix-host',taskId:'T-FIX-sample',attempt:1};
-  const config={specsRoot:dir,identity,reproduction:{cwd:code}};
-  let stage='repair_required';
-  const owner={status:()=>({stage}),repair:()=>{stage='regression_required';return {stage};},
-    runRegression:()=>{throw Object.assign(Error('regression failed'),{code:'fix_regression_failed'});},
-    advance:()=>{throw Object.assign(Error('no run yet'),{code:'fix_reproduction_failed'});}};
+test('actual cm-fix host timing writes its own file, never the run log, and never changes results',async t=>{
+  const dir=fixture(t,[{...fixRun,run_id:'run-fix-host',at:'2026-01-01T00:00:00Z'}]);
   const {createFixHost}=await import('../runtime/js/cm-fix/host.mjs');
-  const host=createFixHost({owner,config,permissions:['--allow-reproduction','--allow-repair','--allow-regression']});
+  const {createFixStepTimer}=await import('../runtime/js/cm-fix/step-timing.mjs');
+  let clock=Date.parse('2026-01-01T00:01:00Z');const now=()=>clock;
+  const timer=createFixStepTimer({specsRoot:dir,runId:'run-fix-host',now});
+  const bridge=timer.wrapBridge({call:async kind=>{clock+=120000;return {kind};}});
+  const failure=Object.assign(Error('regression failed'),{code:'fix_regression_failed'});
+  let stage='repair_required';
+  const owner={status:()=>{throw Error('timing must not read status');},
+    repair:async()=>{clock+=30000;await bridge.call('fix_repair');clock+=30000;stage='regression_required';return {stage};},
+    runRegression:()=>{clock+=5000;throw failure;}};
+  const host=createFixHost({owner,config:{},permissions:['--allow-reproduction','--allow-repair','--allow-regression'],stepTimer:timer});
   assert.deepEqual(await host.handle({requestId:'r1',operation:'repair'}),{stage:'regression_required'});
-  await assert.rejects(host.handle({requestId:'r2',operation:'regression'}),{code:'fix_regression_failed'});
-  await host.handle({requestId:'r3',operation:'status'});
-  stage='reproduce';await assert.rejects(host.handle({requestId:'r4',operation:'advance'}),{code:'fix_reproduction_failed'});
-  const rows=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.event==='step_timing');
-  assert.deepEqual(rows.map(x=>[x.operation,x.stage_before,x.stage_after,x.outcome,x.diagnostic,x.run_id]),
-    [['repair','repair_required','regression_required','returned',true,'run-fix-host'],
-     ['regression','regression_required','regression_required','failed',true,'run-fix-host']]);
-  assert.ok(Number.isSafeInteger(rows[0].duration_ms)&&rows[0].duration_ms>=0);
-  assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.stages.length,2);
-  // A log that cannot be written leaves the operation's own result untouched.
-  stage='repair_required';
-  const broken=createFixHost({owner,config:{...config,specsRoot:path.join(dir,'missing')},permissions:['--allow-reproduction','--allow-repair']});
-  assert.deepEqual(await broken.handle({requestId:'r5',operation:'repair'}),{stage:'regression_required'});
+  clock+=60000;
+  await assert.rejects(host.handle({requestId:'r2',operation:'regression'}),error=>error===failure);
+  const log=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8');
+  assert.ok(!log.includes('fix_repair')&&log.trim().split('\n').length===1);
+  const rows=fs.readFileSync(timer.file,'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map(x=>[x.operation,x.stage_after,x.outcome,x.duration_ms,x.session_wait_ms,x.session_waits]),
+    [['repair','regression_required','returned',180000,120000,{fix_repair:120000}],['regression',null,'failed',5000,0,{}]]);
+  const f=inspectRunAnalysis({specs:dir}).fixSteps;
+  assert.deepEqual([f.status,f.hostMs,f.sessionInCallMs,f.gapMs],['observed',65000,120000,60000]);
+  // A partial last line only loses that line; a broken timing dir never changes a result.
+  fs.appendFileSync(timer.file,'{"schema":1,"run_');
+  assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.invalidRows,1);
+  const blocked=path.join(dir,'blocked');fs.writeFileSync(blocked,'');
+  const broken=createFixStepTimer({specsRoot:blocked,runId:'run-fix-host'});
+  const hostBroken=createFixHost({owner:{repair:()=>({stage:'x'})},config:{},permissions:['--allow-reproduction','--allow-repair'],stepTimer:broken});
+  assert.deepEqual(await hostBroken.handle({requestId:'r3',operation:'repair'}),{stage:'x'});
 });
