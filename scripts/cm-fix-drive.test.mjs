@@ -116,9 +116,17 @@ test('an empty or unsafe reference list is refused when the run is created, nami
     ['repair',{repair:{scope:['value.mjs'],requirements:[]}},'repair_requirements_invalid'],
     ['repair',{repair:{scope:['value.mjs'],requirements:['../outside.mjs']}},'repair_requirements_invalid'],
     ['testAuthor',{testAuthor:{requirements:[]}},'test_author_requirements_invalid'],
-    ['testAuthor',{testAuthor:{requirements:['.env']}},'test_author_requirements_invalid']]){
-    const f=fixture(t),configFile=path.join(f.root,'fix-config.json');
-    fs.writeFileSync(configFile,JSON.stringify({...JSON.parse(fs.readFileSync(configFile)),...patch}));
+    ['testAuthor',{testAuthor:{requirements:['.env']}},'test_author_requirements_invalid'],
+    // Rules the later review baseline applies are checked now too (dependency trees, specs files, case duplicates).
+    ['repair',{repair:{scope:['value.mjs'],requirements:['node_modules/pkg/index.js']}},'repair_requirements_invalid'],
+    ['repair',{repair:{scope:['value.mjs'],requirements:['docs/fixes/notes.md']}},'repair_requirements_invalid'],
+    ['repair',{repair:{scope:['value.mjs','VALUE.mjs'],requirements:['existing.mjs']}},'repair_scope_invalid'],
+    ['redTest',{redTest:{testFiles:[]}},'red_test_files_invalid'],
+    ['baseline',{baseline:{testFiles:[]}},'baseline_test_files_invalid']]){
+    const f=fixture(t),configFile=path.join(f.root,'fix-config.json'),base=JSON.parse(fs.readFileSync(configFile));
+    // A partial patch keeps the fixture's other fields of that section.
+    const merged=Object.fromEntries(Object.entries(patch).map(([key,value])=>[key,{...(base[key]??{}),...value}]));
+    fs.writeFileSync(configFile,JSON.stringify({...base,...merged}));
     fs.writeFileSync(path.join(f.answers,'learning.json'),JSON.stringify(learning));
     fs.writeFileSync(path.join(f.answers,'diagnosis.json'),JSON.stringify(diagnosis));
     const run=drive(f.plan(),'advance');
@@ -126,6 +134,12 @@ test('an empty or unsafe reference list is refused when the run is created, nami
     assert.match(run.stderr+run.stdout,new RegExp(code),field);
     assert.equal(fs.existsSync(path.join(f.archive,'.reviews','.execution','drive-demo')),false,`${field}: no run is created`);
   }
+  // Valid lists are not refused: the run is created and advances as before.
+  const f=fixture(t),configFile=path.join(f.root,'fix-config.json');
+  fs.writeFileSync(configFile,JSON.stringify({...JSON.parse(fs.readFileSync(configFile)),repair:{scope:['value.mjs'],requirements:['existing.mjs']}}));
+  fs.writeFileSync(path.join(f.answers,'learning.json'),JSON.stringify(learning));
+  fs.writeFileSync(path.join(f.answers,'diagnosis.json'),JSON.stringify(diagnosis));
+  const ok=drive(f.plan(),'advance');assert.equal(ok.status,0,ok.stderr);assert.equal(JSON.parse(ok.stdout).result.stage,'red_test_required');
 });
 
 test('the driver abandons a local unknown step using only plan reason and flag',{skip},t=>{
