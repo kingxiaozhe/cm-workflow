@@ -372,5 +372,7 @@ export function assertNarrowReceiptAllowed({specs,slug,findingCount,unresolvedCo
     const decisions=found.value.plan.decisions;
     need(findingCount===decisions.length&&unresolvedCount===decisions.filter(item=>item.status==='escalated').length,
       'prd_narrow_disposition_decisions_changed');
+    // Every receipt writer binds the user's accept-risks decision it released on (review r2: the record CLI omitted it).
+    return found.state.phase.status==='user_accepted'?sha(readCmInitSource(specs,`.reviews/${names.decision}`)):null;
   }catch(error){throw typeof error?.code==='string'&&error.code.startsWith('prd_narrow_')?error:invalid();}
 }

@@ -267,6 +267,17 @@ test('the legacy record entry cannot close a pending narrow round or rewrite the
   assert.equal(fs.existsSync(args(1,1).receipt),false);
   assert.equal(recordPrdReview(args(1,1)).outcome,'recorded');
 });
+test('the legacy record entry binds the user decision too (review r2: receipt without the binding blocked the summary)',async t=>{
+  const ctx=fixture(t);await originalCorrection(ctx,{escalate:true});
+  const args={stage:'design',feature:'guide',evidence:path.join(ctx.specs,'.reviews/prd-guide-design-r1.md'),
+    receipt:path.join(ctx.specs,'.reviews/prd-guide-design-disposition.json'),disposition:'escalated',
+    finding_count:1,unresolved_count:1,artifact:[path.join(ctx.specs,FEATURE,'design.md')]};
+  changes(ctx,1);await narrowCorrection(ctx);changes(ctx,2,['N2']);userDecision(ctx);
+  assert.throws(()=>recordPrdReview({...args,narrow_user_decision_sha256:'0'.repeat(64)}),/prd_narrow_user_decision_binding_mismatch|binding does not match/);
+  assert.equal(recordPrdReview(args).outcome,'recorded');
+  const decision=fs.readFileSync(path.join(ctx.specs,'.reviews/prd-guide-design-narrow-decision.json'));
+  assert.equal(JSON.parse(fs.readFileSync(args.receipt,'utf8')).narrow_user_decision_sha256,sha(decision));
+});
 test('review_findings keeps its exact result shape for older sessions',async t=>{
   const ctx=fixture(t);assert.equal(Object.hasOwn(inspectPrdFindings({specs:ctx.specs,stage:'design',feature:FEATURE}),'authorContextId'),false);
 });

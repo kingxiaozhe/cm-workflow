@@ -312,8 +312,10 @@ export function recordPrdReview(args){
   }
   const {evidence,receipt}=paths(args),base={stage:args.stage,feature:args.feature};evidenceHeader(evidence);
   if(stat(receipt)){loadReceipt(receipt,args,evidence);return {...base,outcome:'already_recorded'};}
-  if(args.stage==='design')assertNarrowReceiptAllowed({specs:resolve(path.dirname(path.dirname(receipt))),slug:args.feature,
-    findingCount:args.finding_count,unresolvedCount:args.unresolved_count});
+  const narrowDecisionSha=args.stage==='design'?assertNarrowReceiptAllowed({specs:resolve(path.dirname(path.dirname(receipt))),slug:args.feature,
+    findingCount:args.finding_count,unresolvedCount:args.unresolved_count})??null:null;
+  need((args.narrow_user_decision_sha256??null)===null||args.narrow_user_decision_sha256===narrowDecisionSha,
+    'narrow decision binding does not match the recorded user decision','prd_narrow_user_decision_binding_mismatch');
   const root=resolve(path.dirname(path.dirname(receipt))),seen=new Set();
   need(Array.isArray(args.artifact)&&args.artifact.length>0,'artifact required','prd_review_artifact_required');
   const artifacts=args.artifact.map(raw=>{
@@ -326,7 +328,7 @@ export function recordPrdReview(args){
     unresolved_count:args.unresolved_count,evidence:path.basename(evidence),evidence_sha256:hash(evidence,'prd_review_evidence_invalid',{evidence:reviewFile(evidence)}),artifacts,
     at:new Date().toISOString().replace(/\.\d{3}Z$/,'+00:00'),
     ...(args.disposition==='self_check_failed'?{correction_check:args.correction_check}:{}),
-    ...(args.narrow_user_decision_sha256?{narrow_user_decision_sha256:args.narrow_user_decision_sha256}:{})};
+    ...(narrowDecisionSha?{narrow_user_decision_sha256:narrowDecisionSha}:{})};
   if(value.disposition==='self_check_failed')inspectPrdFailedCorrection({specs:root,receipt:value});
   const temp=path.join(path.dirname(receipt),`.${path.basename(receipt)}.${randomUUID()}`);let fd;
   try{

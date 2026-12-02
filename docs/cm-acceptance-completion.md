@@ -174,7 +174,7 @@ node scripts/cm-run-analysis.mjs --specs "{规格目录}" --run-id "{运行ID}" 
 ```
 
 省略 run-id 汇总该日志内可识别运行；省略 json 输出人类摘要。输入仅为规格本地 `运行日志.jsonl` 的一次稳定快照，上限 32 MiB / 100000 行。
-Token 复用既有 usage 身份及计数合同，标明 observed/partial/unavailable；Python 3 不可用时只降级 usage。日志里完全没有用量记录时，摘要加一句说明（通常是当前会话模式不上报用量），不估算。
+Token 复用既有 usage 身份及计数合同，标明 observed/partial/unavailable；Python 3 不可用时只降级 usage。日志里完全没有用量记录时，摘要加一句说明（原因未知（可能是当前会话模式不上报用量）），不估算。
 阶段时间按实际 CM AI/PRD 日志配对，保留返回、失败、中断等事实；returned 不等于业务通过。
 审查耗时逐次列出：从 `review_starting` 开始到同一操作的结束事件（含失败或中断），按运行和任务编号第几次审查；缺开始或结束事件的那次显示 unavailable，不估算。
 活动区间并集避免重复相加，未记录的等待时长保持未知。不同运行的时间分别计算，再汇总可观测工作量。
