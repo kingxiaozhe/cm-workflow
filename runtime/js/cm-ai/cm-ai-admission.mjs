@@ -92,12 +92,15 @@ function directory(value){
   try{return fs.statSync(resolved).isDirectory()?resolved:null;}catch{return null;}
 }
 
+// Whole-sentence start phrases only; generic consent stays not_approval (dogfood: 「批准开工」 was refused).
+export const APPROVAL_PHRASES=new Set(['开始','开始吧','可以开始','确认开始','开始执行','现在开始','可以，请开始开发',
+  '开工','开工吧','批准开工','同意开工','批准开始','同意开始']);
 function approvalIntent(response,assumeYes){
   if(assumeYes===true)return 'explicit';
   if(response===undefined||response===null||response==='')return 'none';
   if(typeof response!=='string')return 'not_approval';
   const normalized=response.trim().replace(/[。！!.～~\s]+$/gu,'');
-  return new Set(['开始','开始吧','可以开始','确认开始','开始执行','现在开始','可以，请开始开发']).has(normalized)?'explicit':'not_approval';
+  return APPROVAL_PHRASES.has(normalized)?'explicit':'not_approval';
 }
 
 
