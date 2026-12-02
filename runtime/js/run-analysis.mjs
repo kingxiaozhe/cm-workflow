@@ -3,6 +3,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readStableLogRows} from './cm-ai/log-rows.mjs';
+import {readFixStepTimingFiles} from './cm-fix/step-timing.mjs';
 
 const MAX_BYTES=32*1024*1024,MAX_ROWS=100000;
 const label=value=>typeof value==='string'&&value.length>0&&value.length<=128
@@ -115,10 +116,11 @@ function repetitionReport(rows){
   return {status:groups.size?'observed':'unavailable',groups:repeated,unrecognizedEvents:unrecognized,
     commandReexecution:'unavailable',interpretation:'Repeated recorded starts/claims only; necessity, command equality and waste are not inferred.'};
 }
-// cm-fix step timing: diagnostic step_timing rows the cm-fix driver writes after
-// each host call has closed (recorded since 2026-12-01). Per operation: the step's
-// own time (host work: tests, reviews, applying answers) and the gap before it
-// (the session preparing answers between driver calls, or waiting for a person).
+// cm-fix step timing: rows the cm-fix driver writes after each host call has
+// closed, into {specs}/.reviews/cm-fix-step-timing/{runId}.jsonl (since 2026-12-01),
+// never into the run log. Per operation: the step's own time (host work: tests,
+// reviews, applying answers) and the gap before it (the session preparing
+// answers between driver calls, or waiting for a person).
 const FIX_TOKEN=/^[a-z0-9_]{1,80}$/,FIX_RUN=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // Exactly what the writer emits (toISOString), so impossible dates never pass.
 const fixInstant=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
@@ -126,17 +128,18 @@ const fixInstant=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}
 const fixToken=value=>value===null||typeof value==='string'&&FIX_TOKEN.test(value);
 function validFixStep(row){
   const start=fixInstant(row.started_at),end=fixInstant(row.ended_at);
-  if(row.diagnostic!==true||row.schema!==1||row.phase!=='complete'||typeof row.run_id!=='string'||!FIX_RUN.test(row.run_id)
-    ||typeof row.operation!=='string'||!FIX_TOKEN.test(row.operation)||!['returned','error'].includes(row.outcome)
-    ||!fixToken(row.stage_after)||!fixToken(row.state_after)||start===null||end===null||end<start||row.duration_ms!==end-start
+  if(row.diagnostic!==true||row.schema!==2||row.phase!=='complete'||typeof row.run_id!=='string'||!FIX_RUN.test(row.run_id)
+    ||typeof row.operation!=='string'||!FIX_TOKEN.test(row.operation)||!['returned','error','failed'].includes(row.outcome)
+    ||!fixToken(row.failure)||!fixToken(row.stage_after)||!fixToken(row.state_after)||start===null||end===null||end<start||row.duration_ms!==end-start
     ||!Array.isArray(row.answered)||row.answered.length>20||row.answered.some(kind=>typeof kind!=='string'||!FIX_TOKEN.test(kind)))return null;
   return {runId:row.run_id,operation:row.operation,outcome:row.outcome,start,end};
 }
-function fixStepReport(rows){
+function fixStepReport(rows,runIds,unreadable){
   const runs=new Map();let invalid=0;
   for(const row of rows){
-    if(row.workflow!=='cm-fix'||row.event!=='step_timing')continue;
+    if(!row||typeof row!=='object'||row.workflow!=='cm-fix'||row.event!=='step_timing'){invalid++;continue;}
     const step=validFixStep(row);if(!step){invalid++;continue;}
+    if(!runIds.has(step.runId))continue; // timing of a run not in this analysis (or never started)
     if(!runs.has(step.runId))runs.set(step.runId,[]);runs.get(step.runId).push(step);
   }
   const operations=new Map();let stepMs=0,gapMs=0,overlaps=0;
@@ -145,14 +148,15 @@ function fixStepReport(rows){
     for(const step of steps){
       const id=key([runId,step.operation]);
       if(!operations.has(id))operations.set(id,{runId,operation:step.operation,stepMs:0,gapMs:0,calls:0,errors:0});
-      const entry=operations.get(id);entry.stepMs+=step.end-step.start;entry.calls++;entry.errors+=Number(step.outcome==='error');
+      const entry=operations.get(id);entry.stepMs+=step.end-step.start;entry.calls++;entry.errors+=Number(step.outcome!=='returned');
       stepMs+=step.end-step.start;
       // Overlapping calls leave the gap unknown, never negative.
       if(previousEnd!==null){if(step.start>=previousEnd){entry.gapMs+=step.start-previousEnd;gapMs+=step.start-previousEnd;}else overlaps++;}
       previousEnd=Math.max(previousEnd??step.end,step.end);
     }
   }
-  return {status:runs.size?(invalid||overlaps?'partial':'observed'):invalid?'invalid':'unavailable',runs:runs.size,invalidRows:invalid,
+  const flawed=invalid||overlaps||unreadable;
+  return {status:runs.size?(flawed?'partial':'observed'):invalid||unreadable?'invalid':'unavailable',runs:runs.size,invalidRows:invalid,unreadableFiles:unreadable,
     overlappingCalls:overlaps,stepMs:runs.size?stepMs:null,gapMs:runs.size?gapMs:null,operations:[...operations.values()],
     scope:'Only steps run through the cm-fix driver; before the first timed step and after the last are not covered; a gap may include waiting for a person.'};
 }
@@ -187,7 +191,7 @@ function processReport(rows){
     reopens:{status:reopenRows?'observed':'unavailable',count:reopenRows,recordedCauses:causeRecords.size,causes:reopens},
   };
 }
-export function analyzeRunRows(input,{runId=null}={}){
+export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
   if(!Array.isArray(input)||input.length>MAX_ROWS||runId!==null&&!label(runId))fail();
   const seen=new Map(),rows=[];let historicalRows=0,duplicates=0;
   for(const row of input){
@@ -201,7 +205,7 @@ export function analyzeRunRows(input,{runId=null}={}){
     if(runId===null||row.run_id===runId)rows.push(row);
   }
   if(runId!==null&&!rows.length)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
-  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(rows);
+  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming?.rows??[],new Set(rows.map(x=>x.run_id)),fixTiming?.unreadable??0);
   return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...new Set(rows.map(x=>x.run_id))],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
     usage,timing,repetitions,process,fixSteps,
@@ -210,7 +214,10 @@ export function analyzeRunRows(input,{runId=null}={}){
 export function inspectRunAnalysis({specs,runId=null}){
   let count=0;
   const rows=readStableLogRows(path.join(specs,'运行日志.jsonl'),()=>{if(++count>MAX_ROWS)fail();return true;},'run_analysis_log_unavailable',{maxBytes:MAX_BYTES});
-  return analyzeRunRows(rows,{runId});
+  // Timing files are separate and optional: an unsafe or changing one is counted, never fatal.
+  const fixTiming=readFixStepTimingFiles(specs,runId===null?null:[runId],
+    {readRows:(file,{maxBytes})=>readStableLogRows(file,()=>true,'run_analysis_timing_unavailable',{maxBytes})});
+  return analyzeRunRows(rows,{runId,fixTiming});
 }
 export function runAnalysisLines(report){
   const lines=[`CM 运行分析：${report.runs.length} 个运行，${report.rows} 条记录（只读）`];
@@ -225,10 +232,10 @@ export function runAnalysisLines(report){
   const f=report.fixSteps;
   if(f.status!=='unavailable'){
     const min=value=>`${(value/60000).toFixed(1)} 分钟`;
-    lines.push(f.runs?`cm-fix 步骤耗时：${f.status}；步骤本身 ${min(f.stepMs)}，步骤之间（会话准备答案或等人）${min(f.gapMs)}`
+    lines.push(f.runs?`cm-fix 步骤耗时：${f.status}；各调用耗时合计 ${min(f.stepMs)}，步骤之间（会话准备答案或等人）${min(f.gapMs)}`
       :`cm-fix 步骤耗时：${f.status}`);
-    if(f.invalidRows||f.overlappingCalls)lines.push(`cm-fix 计时：无效记录 ${f.invalidRows} 条，重叠调用 ${f.overlappingCalls} 次（重叠处不计间隔）`);
-    for(const step of f.operations)lines.push(`${step.runId} / ${step.operation}：步骤本身 ${min(step.stepMs)}，之前 ${min(step.gapMs)}；${step.calls} 次${step.errors?`，被拒 ${step.errors} 次`:''}`);
+    if(f.invalidRows||f.overlappingCalls||f.unreadableFiles)lines.push(`cm-fix 计时：无效记录 ${f.invalidRows} 条，读不了的计时文件 ${f.unreadableFiles} 个，重叠调用 ${f.overlappingCalls} 次（重叠处不计间隔，耗时合计会重复计重叠部分）`);
+    for(const step of f.operations)lines.push(`${step.runId} / ${step.operation}：调用耗时 ${min(step.stepMs)}，之前 ${min(step.gapMs)}；${step.calls} 次${step.errors?`，出错或中断 ${step.errors} 次`:''}`);
     if(f.runs)lines.push('只统计经 cm-fix 驾驶员执行的步骤；第一步之前、最后一步之后不在统计内。');
   }
   const p=report.process;

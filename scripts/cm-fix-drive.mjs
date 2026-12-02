@@ -266,8 +266,7 @@ function main(){
     answers,paths:{...paths,round},answerFor,
     sessionBoundary:(result,op)=>cmFixSessionBoundary(result,op,{archive,runId:config.identity?.runId}),
     // After the host has closed: one diagnostic timing row for this step (never changes the result).
-    onStepTiming:timing=>recordFixStepTiming({config,cwd:path.resolve(plan.cwd),runtime:plan.runtime??'codex',
-      ...(Object.hasOwn(plan,'reviewRuntime')?{reviewRuntime:plan.reviewRuntime}:{}),timing,stderr})});
+    onStepTiming:timing=>recordFixStepTiming({config,planCwd:plan.cwd,timing,stderr})});
 }
 
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main();

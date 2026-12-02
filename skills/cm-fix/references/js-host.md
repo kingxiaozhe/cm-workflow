@@ -378,13 +378,15 @@ owner 配置不能表达时，报告接线缺口，保持原运行身份与权�
 
 ### 步骤计时（只读诊断）
 
-经 `cm-fix-drive.mjs` 执行的每一步（只读的 `status`、审查包和完成证据查询除外），驾驶员在宿主关闭后
-往运行日志追加一条诊断行 `step_timing`：操作名、成败、结果阶段、起止时间和本步应答过的反问种类。
-诊断行不开、不结束、不改指向任何运行；只在日志里已有本运行 `run_start` 时才写；写失败只打一行
-`[drive] 步骤计时没有记上`，不改驾驶员结果。用
-`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} --run-id {RUN_ID}` 按操作查看「步骤本身」与
+经 `cm-fix-drive.mjs` 执行的每一步（只读的 `status`、审查包和完成证据查询除外），驾驶员在宿主关闭、
+提醒发出后，往本运行自己的计时文件 `{SPECS_DIR}/.reviews/cm-fix-step-timing/{RUN_ID}.jsonl` 追加一行：
+操作名、成败（`returned` / `error` / 没拿到结果的 `failed`）、结果阶段、起止时间和本步被宿主收下的应答种类。
+没拿到结果的步骤记到宿主关闭为止，不会算进「之前」。计时不写运行日志和镜像日志；路径任一段是符号链接就不写；
+相对 `specsRoot` 按 `PLAN.cwd` 解析，与宿主一致；写失败只打一行 `[drive] 步骤计时没有记上`，不改驾驶员结果。用
+`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} --run-id {RUN_ID}` 按操作查看「调用耗时」与
 「之前」两种时长：后者是会话在两次驾驶员调用之间准备答案（诊断、写测试或代码）或等人的时间，两者不区分。
-直连宿主、不走驾驶员的步骤不计时；无 specs 的裸项目计时行写在镜像日志，`cm-run-analysis` 暂不汇总。
+只汇总运行日志里有的运行；读不了的计时文件计数后标 `partial`/`invalid`。直连宿主、不走驾驶员的步骤不计时；
+无 specs 的裸项目计时文件在 `docs/fixes/.reviews/cm-fix-step-timing/`。
 
 ## One module-only diagnosis correction
 
