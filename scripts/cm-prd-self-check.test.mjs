@@ -75,7 +75,7 @@ test('an ordinary draft gets the same report under both rules; records match onl
   assert.ok(matchesPrdDraftMechanics(odd,legacy));
   assert.ok(matchesPrdDraftMechanics(odd,checkPrdDraftMechanics(odd,R2)));
   assert.ok(!matchesPrdDraftMechanics(odd,{...legacy,status:'failed'}));
-  assert.throws(()=>checkPrdDraftMechanics(odd,{rules:7}),{code:'prd_self_check_rules_invalid'});
+  assert.throws(()=>checkPrdDraftMechanics(odd,{rules:8}),{code:'prd_self_check_rules_invalid'});
 });
 test('a self-check revision recorded under rule 1 still verifies after rule 2',()=>{
   const sha=value=>createHash('sha256').update(value).digest('hex');
