@@ -129,7 +129,11 @@ function loadReceipt(file,args,evidence){
   need(!link(file),'PRD review receipt must not be a symlink','prd_review_receipt_invalid',where);
   const value=parseJson(read(file,'prd_review_receipt_invalid',where()),'prd_review_receipt_invalid',where());
   need(keys(value,['schema_version','stage','feature','status','disposition','finding_count','unresolved_count',
-    'evidence','evidence_sha256','artifacts','at',...(value?.disposition==='self_check_failed'?['correction_check']:[])]),'PRD review receipt fields do not match the contract','prd_review_receipt_invalid',where);
+    'evidence','evidence_sha256','artifacts','at',...(value?.disposition==='self_check_failed'?['correction_check']:[]),
+    ...(Object.hasOwn(value??{},'narrow_user_decision_sha256')?['narrow_user_decision_sha256']:[])]),'PRD review receipt fields do not match the contract','prd_review_receipt_invalid',where);
+  // Design only: the user's accept-risks decision this receipt released on (narrow review stop).
+  if(Object.hasOwn(value,'narrow_user_decision_sha256'))need(value.stage==='design'&&typeof value.narrow_user_decision_sha256==='string'&&/^[0-9a-f]{64}$/.test(value.narrow_user_decision_sha256),
+    'PRD review receipt narrow decision binding is invalid','prd_review_receipt_invalid',where);
   need(value.schema_version===1&&value.stage===args.stage&&value.feature===args.feature&&value.status==='completed'
     &&value.evidence===path.basename(evidence)&&value.evidence_sha256===hash(evidence,'prd_review_evidence_invalid',{evidence:reviewFile(evidence)}),'PRD review receipt does not match current evidence',
     'prd_review_receipt_evidence_mismatch',()=>({receipt,evidence:reviewFile(evidence)}));
@@ -308,8 +312,10 @@ export function recordPrdReview(args){
   }
   const {evidence,receipt}=paths(args),base={stage:args.stage,feature:args.feature};evidenceHeader(evidence);
   if(stat(receipt)){loadReceipt(receipt,args,evidence);return {...base,outcome:'already_recorded'};}
-  if(args.stage==='design')assertNarrowReceiptAllowed({specs:resolve(path.dirname(path.dirname(receipt))),slug:args.feature,
-    findingCount:args.finding_count,unresolvedCount:args.unresolved_count});
+  const narrowDecisionSha=args.stage==='design'?assertNarrowReceiptAllowed({specs:resolve(path.dirname(path.dirname(receipt))),slug:args.feature,
+    findingCount:args.finding_count,unresolvedCount:args.unresolved_count})??null:null;
+  need((args.narrow_user_decision_sha256??null)===null||args.narrow_user_decision_sha256===narrowDecisionSha,
+    'narrow decision binding does not match the recorded user decision','prd_narrow_user_decision_binding_mismatch');
   const root=resolve(path.dirname(path.dirname(receipt))),seen=new Set();
   need(Array.isArray(args.artifact)&&args.artifact.length>0,'artifact required','prd_review_artifact_required');
   const artifacts=args.artifact.map(raw=>{
@@ -321,7 +327,8 @@ export function recordPrdReview(args){
   const value={schema_version:1,...base,status:'completed',disposition:args.disposition,finding_count:args.finding_count,
     unresolved_count:args.unresolved_count,evidence:path.basename(evidence),evidence_sha256:hash(evidence,'prd_review_evidence_invalid',{evidence:reviewFile(evidence)}),artifacts,
     at:new Date().toISOString().replace(/\.\d{3}Z$/,'+00:00'),
-    ...(args.disposition==='self_check_failed'?{correction_check:args.correction_check}:{})};
+    ...(args.disposition==='self_check_failed'?{correction_check:args.correction_check}:{}),
+    ...(narrowDecisionSha?{narrow_user_decision_sha256:narrowDecisionSha}:{})};
   if(value.disposition==='self_check_failed')inspectPrdFailedCorrection({specs:root,receipt:value});
   const temp=path.join(path.dirname(receipt),`.${path.basename(receipt)}.${randomUUID()}`);let fd;
   try{

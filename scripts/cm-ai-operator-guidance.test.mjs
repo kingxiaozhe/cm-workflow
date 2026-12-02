@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {operatorGuidance,guidanceText,reviewLimitCard} from '../runtime/js/cm-ai/operator-guidance.mjs';
+import {operatorGuidance,guidanceText,reviewLimitCard,reviewLimitCardLines} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {batchMemberResult} from './cm-ai-batch-run.mjs';
 
 const identity={repositoryId:'fixture',runId:'guidance-run',taskId:'T-001',attempt:1};
@@ -251,6 +251,46 @@ test('a batch member card never offers the third controlled review the batch ent
   const member=batchMemberResult(input,{protocol:'v2',taskKey:'1.work/T-001'});
   assert.equal(member.reviewLimitCard.exits.find(e=>e.id==='review_continuation').available,false);
   assert.doesNotMatch(guidanceText(member),/--review-continuation/);assert.match(guidanceText(member),/批次成员不提供第三次受控审查/);
+});
+
+// dogfood 2026-12-01：审查意见指向规格本身（规格写死代理做不到的手段），续审只认已批准规格、拒收对话里批准的例外；
+// 决策卡须直接给出「先改规格再重开」的出口，而不是让人误用第三次受控审查。
+test('review_limit card offers a spec change exit and says the third review only honours the approved spec',()=>{
+  for(const continuation of [null,{available:true,reason:null}]){
+    const card=reviewLimitCard(limitEvidence(),{continuation});
+    const exit=card.exits.find(e=>e.id==='spec_change');
+    assert.equal(exit?.available,true);assert.match(exit.description,/--change/);assert.match(exit.description,/supersede/);
+    const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
+    input.guidance=operatorGuidance(input,{protocol:'v2'});
+    assert.match(guidanceText(input),/spec_change（/);
+    if(continuation)assert.match(card.exits.find(e=>e.id==='review_continuation').description,/只认已批准规格/);
+  }
+  const rejected=result('blocked','review_continuation_rejected','none',{identity:{...identity,attempt:2},reviewLimitCard:reviewLimitCard(limitEvidence())});
+  rejected.guidance=operatorGuidance(rejected,{protocol:'v2'});assert.match(rejected.guidance.nextStep,/规格本身/);
+});
+// Review r1/r2 (minor): an old run already stopped at review_limit sees the same exit after an upgrade.
+// It stays read-only guidance there: no grant, no dispatch, no continuation.
+test('an old run card shows spec_change only as read-only guidance',()=>{
+  const card=reviewLimitCard(limitEvidence());
+  assert.equal(card.readOnly,true);assert.equal(card.authorizationGranted,false);assert.equal(card.dispatchedCalls,0);
+  assert.deepEqual(card.exits.map(e=>[e.id,e.available]),[['supersede',true],['spec_change',true],['review_continuation',false],['human_correction',false]]);
+  const old=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
+  old.guidance=operatorGuidance(old,{protocol:'legacy'});
+  assert.doesNotMatch(guidanceText(old),/--review-continuation/);
+  // Review (todo r1): assert the rendered exits line itself, not text nextStep also carries.
+  const exitsLine=reviewLimitCardLines(card).find(line=>line.startsWith('可用出口：'));
+  assert.match(exitsLine,/^可用出口：supersede（.*；spec_change（意见指向规格本身/);
+});
+// dogfood 2026-12-01（问题 20）：旧运行留在代码根的文件会让重开报 supersede_code_drift，卡片和前提要先说。
+test('v2 supersede exit and prerequisites warn about files the old run left in the code root',()=>{
+  const card=reviewLimitCard(limitEvidence(),{continuation:null});
+  const exit=card.exits.find(e=>e.id==='supersede').description;
+  assert.match(exit,/supersede_code_drift/);assert.match(exit,/恢复到原路径和原内容/);assert.match(exit,/开工后新增的文件才可移出/);
+  assert.doesNotMatch(exit,/--accept-superseded-code-drift|--supersede-reviewed-evidence|--supersede-target|--supersede-reason/,'the card hands out no launch flag');
+  const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
+  input.guidance=operatorGuidance(input,{protocol:'v2'});
+  assert(input.guidance.prerequisites.some(item=>/supersede_code_drift/.test(item)&&/恢复到原路径和原内容/.test(item)),
+    JSON.stringify(input.guidance.prerequisites));
 });
 
 // 2026-12-01 探针实跑：批次功能末尾停在 fixture_completed/qa_triggered（pendingAction qa_execution），

@@ -96,6 +96,70 @@ test('real host: start, draft, read-only status, and a command-backed self-check
   assert.equal(checked.json.result.stage,'self_check_reported_passed');
   assert.match(checked.json.result.contextCheck.features[0].checks[0].evidence[0],/exited 0/);
 });
+// dogfood 2026-12-01 问题 7: the driver runs the host's own correction inspection before launch,
+// so a proposal the host would record and then refuse never reaches the session.
+async function correctionFixture(t){
+  const {preparePrdReview}=await import('../runtime/js/cm-prd/review-preparation.mjs');
+  const {publishPrdReview}=await import('../runtime/js/cm-prd/review-publication.mjs');
+  const {claimPrdReview}=await import('./cm-prd-review-gate.mjs');
+  const {recordPrdTaskScopes}=await import('../runtime/js/cm-prd/task-scope-record.mjs');
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);f.plan.session=start.json.result.runId;
+  const feature='1.guide',documents=draft.features[0].documents;
+  fs.mkdirSync(path.join(f.project,feature));
+  for(const doc of documents)fs.writeFileSync(path.join(f.project,feature,doc.path),doc.content,{mode:0o600});
+  recordPrdTaskScopes(f.project,[{directory:feature,name:'guide',documents}],{},{});
+  const prepared=preparePrdReview({specs:f.project,stage:'split',feature,draft:{draftDigest:'a'.repeat(64),features:[{name:'guide',directory:feature,documents}]}});
+  claimPrdReview({...prepared.paths,package_sha256:prepared.packageDigest});
+  publishPrdReview({specs:f.project,reviewPackage:prepared.reviewPackage,packageDigest:prepared.packageDigest,authorContextId:'author',
+    response:{reviewer:'codex-subagent',contextId:'reviewer',independent:true,at:'2026-09-08T00:00:00.000Z',
+      result:{verdict:'changes_requested',packageDigest:prepared.packageDigest,examinedPaths:documents.map(doc=>`${feature}/${doc.path}`).sort(),
+        findings:[{id:'R1',severity:'P2',path:`${feature}/design.md`,message:'Clarify design',evidence:'Synthetic'}],summary:'Synthetic review'}}});
+  const correction=bad=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:[`${feature}/design.md`,...(bad?[`${feature}/tasks.md`]:[])]}],
+    documents:documents.map(doc=>({path:`${feature}/${doc.path}`,content:doc.path==='design.md'?doc.content+'\nSecret clarified text'
+      :bad&&doc.path==='tasks.md'?'- [ ] T-001: Update guide':doc.content}))});
+  return {f,feature,correction};
+}
+test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前就拦下并只报文件名与规则码',async t=>{
+  const {f,feature,correction}=await correctionFixture(t);
+  f.write('correct.json',correction(true));
+  const before=fs.readFileSync(f.store(f.plan.session)).toString();
+  const run=f.drive('correct_findings',{permissions:['--allow-spec-write','--allow-review-write'],hostContext:'author',
+    request:{stage:'split',feature}});
+  assert.equal(run.status,2,run.stderr);
+  assert.match(run.stderr,/prd_correction_mechanics_failed.*1\.guide\/tasks\.md task_scope_missing/);
+  assert.doesNotMatch(run.stderr,/Secret clarified text/);
+  assert.equal(fs.readFileSync(f.store(f.plan.session)).toString(),before,'nothing recorded in the session');
+});
+// Review r1 A1: the documented exit must work through the driver itself. A refused prd_correct
+// recorded by the host (the driver would have stopped this answer) is discarded with a resume that
+// carries only the resolution; the driver checks the re-asked answer against the pending correct_findings.
+test('问题7 r1-A1: 驾驶员只带 resolution 的 resume discard 能重问被拒的 prd_correct',async t=>{
+  const {f,feature,correction}=await correctionFixture(t);
+  const permissions=['--allow-spec-write','--allow-review-write'];
+  const host=spawn(process.execPath,[path.join(root,'scripts/cm-prd-host.mjs'),'serve','--skill-dir',path.join(root,'skills/cm-prd'),
+    '--project',f.project,'--specs',f.project,'--runtime','codex','--allow-log-write','--session',f.plan.session,
+    '--host-context','author',...permissions],{env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(f.dir,'mirror')},stdio:['pipe','pipe','pipe']});
+  t.after(()=>{if(host.exitCode===null)host.kill();});
+  const send=value=>host.stdin.write(JSON.stringify(value)+'\n');let sessionId,refused;
+  for await(const line of createInterface({input:host.stdout})){
+    const message=JSON.parse(line);
+    if(message.type==='host_ready'){sessionId=message.sessionId;send({requestId:'correct',operation:'correct_findings',stage:'split',feature});}
+    else if(message.type==='host_request'){assert.equal(message.kind,'prd_correct');
+      send({type:'host_result',sessionId,callId:message.callId,requestDigest:message.requestDigest,result:correction(true)});}
+    else if(message.requestId==='correct'){refused=message.result;send({type:'host_close',sessionId});}
+  }
+  assert.equal(refused?.reason,'prd_correction_mechanics_failed',JSON.stringify(refused));
+  const call=JSON.parse(fs.readFileSync(f.store(f.plan.session),'utf8')).active.calls.at(-1);
+  f.write('correct.json',correction(false));
+  const run=f.drive('resume',{permissions,hostContext:'author',request:{resolution:{callId:call.callId,requestDigest:call.requestDigest,
+    discard:true,evidence:'修正稿删掉了任务范围'}}});
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(run.json.result.status,'correction_saved',run.stdout);
+  const state=JSON.parse(fs.readFileSync(f.store(f.plan.session),'utf8'));
+  assert.equal(state.active,null);assert.deepEqual(state.discardedAnswers.map(item=>item.kind),['prd_correct']);
+  assert.match(fs.readFileSync(path.join(f.project,feature,'design.md'),'utf8'),/Secret clarified text/);
+});
 test('preflight refuses missing and malformed answers before creating a session',t=>{
   const f=fixture(t);const missing=f.drive('start');assert.equal(missing.status,2);assert.match(missing.stderr,/analyze\.json/);
   assert.equal(fs.existsSync(path.join(f.project,'.reviews/prd-sessions')),false);
@@ -236,4 +300,44 @@ for(const recorded of [null,2])test(`change_tasks re-answer preflight follows th
   if(recorded===null){assert.equal(run.status,0,run.stderr);assert.equal(run.json.result.stage,'change_check');}
   else{assert.equal(run.status,2,run.stderr);assert.match(run.stderr,/不符合变更草稿.*prd_change_mechanics_failed/s);
     assert.deepEqual(fs.readFileSync(store),before);}
+});
+// dogfood 2026-12-01：改过的需求文档漏写版本行，驾驶员发送前就拦下，会话状态不变，可直接改答案重发。
+test('change requirements answer without a new version row is refused before launch',t=>{
+  const f=fixture(t);fs.mkdirSync(path.join(f.project,'1.guide'));
+  const docs=Object.fromEntries(draft.features[0].documents.map(doc=>[doc.path,doc.content]));
+  for(const [name,content] of Object.entries(docs))fs.writeFileSync(path.join(f.project,'1.guide',name),content);
+  f.plan.change='1.guide';f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
+  assert.equal(f.drive('start').status,0);
+  f.plan.session=fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'))[0];f.plan.request={text:'Requirements'};
+  const changed=content=>({status:'documents',summary:'Changed requirement',removed:[],
+    features:[{directory:'1.guide',documents:[{path:'requirements.md',content}]}]});
+  f.write('generate.json',changed(`${docs['requirements.md']}\nChanged line\n`));
+  const before=fs.readFileSync(f.store(f.plan.session)).toString();const refused=f.drive('advance');
+  assert.equal(refused.status,2);assert.match(refused.stderr,/缺少新版本行.*prd_change_version_history_missing/s);
+  assert.equal(fs.readFileSync(f.store(f.plan.session)).toString(),before);
+  f.write('generate.json',changed(`${docs['requirements.md']}\nChanged line\n\n| 2026-12-01 | v2 | Changed |\n`));
+  const accepted=f.drive('advance');assert.equal(accepted.status,0,accepted.stderr);assert.equal(accepted.json.result.stage,'change_design');
+});
+// 审查 r1 阻断：升级前已收下缺版本行需求稿、停在 change_design 的旧会话，设计阶段只查设计稿，不因已接受的需求稿卡死。
+test('an old change_design session with an accepted requirement lacking a version row still takes its design',t=>{
+  const f=fixture(t);fs.mkdirSync(path.join(f.project,'1.guide'));
+  const docs=Object.fromEntries(draft.features[0].documents.map(doc=>[doc.path,doc.content]));
+  for(const [name,content] of Object.entries(docs))fs.writeFileSync(path.join(f.project,'1.guide',name),content);
+  f.plan.change='1.guide';f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
+  assert.equal(f.drive('start').status,0);
+  f.plan.session=fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'))[0];
+  const row='\n| 2026-12-01 | v2 | Changed |\n',requirement=`${docs['requirements.md']}\nChanged line\n`;
+  const parts=documents=>({status:'documents',summary:'Parts',removed:[],features:[{directory:'1.guide',documents}]});
+  f.plan.request={text:'Requirements'};f.write('generate.json',parts([{path:'requirements.md',content:requirement+row}]));
+  assert.equal(f.drive('advance').status,0);
+  // 模拟旧版本收下的需求稿：已接受部分里没有新版本行。
+  const store=f.store(f.plan.session),state=JSON.parse(fs.readFileSync(store,'utf8'));
+  state.checkpoint.change.parts.features[0].documents[0].content=requirement;fs.writeFileSync(store,JSON.stringify(state),{mode:0o600});
+  f.plan.request={text:'Design'};f.write('generate.json',parts([{path:'requirements.md',content:requirement},
+    {path:'design.md',content:`${docs['design.md']}\nChanged design\n${row}`}]));
+  const designed=f.drive('advance');assert.equal(designed.status,0,designed.stderr);assert.equal(designed.json.result.stage,'change_tasks');
+  // 审查 r2：任务阶段补回的已接受需求稿也不重判；只交 tasks.md 即可进入自检。
+  f.plan.request={text:'Tasks'};f.write('generate.json',{status:'draft',summary:'Tasks',removed:[],features:[{directory:'1.guide',
+    testCasesReason:'no_observable_behavior',documents:[{path:'tasks.md',content:`${docs['tasks.md']}${row}`}]}]});
+  const tasked=f.drive('advance');assert.equal(tasked.status,0,tasked.stderr);assert.equal(tasked.json.result.stage,'change_check');
 });

@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {publishPrdReview} from '../runtime/js/cm-prd/review-publication.mjs';
 import {recordPrdHostDisposition,createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
-import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection} from '../runtime/js/cm-prd/review-correction.mjs';
+import {createPrdCorrectionOwner,inspectPrdCorrectionRecovery,resumePrdCorrection,previewPrdCorrectionProposal,assertPrdCorrectionRefused} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
 import {claimPrdReview} from './cm-prd-review-gate.mjs';
 import {recordPrdTaskScopes} from '../runtime/js/cm-prd/task-scope-record.mjs';
@@ -220,6 +220,41 @@ for(const recorded of [true,false])test(`correction cannot drop a recorded task 
   else assert.equal((await run).status,'correction_saved');
 });
 
+// dogfood 2026-12-01 问题 7: the driver pre-check runs the same inspection read-only, and a refused
+// answer is provably refused only while no archive exists; a passing answer is never re-asked.
+test('问题7: 修正预检与 prd_correct 同一检查；被拒证明只在存档未写且答复仍不过时成立',t=>{
+  const {args,save}=fixture(t,{stage:'split',finding:true,scoped:true});save();
+  const proposal=dropScope=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],
+    changedPaths:['1.guide/design.md',...(dropScope?['1.guide/tasks.md']:[])]}],
+  documents:args.artifacts.map(item=>{const content=fs.readFileSync(path.join(args.specs,item.path),'utf8');
+    return {path:item.path,content:item.path.endsWith('/design.md')?content+'\nSecret clarified text':dropScope&&item.path.endsWith('/tasks.md')?'- [ ] T-001: Guide':content};})});
+  const input={specs:args.specs,stage:'split',feature:'1.guide'};
+  const refused=previewPrdCorrectionProposal({...input,proposal:proposal(true)});
+  assert.deepEqual(refused,{status:'refused',reason:'prd_correction_mechanics_failed',
+    failedChecks:[{feature:'1.guide',code:'task_scope_missing',field:'1.guide/tasks.md'}]});
+  assert.doesNotMatch(JSON.stringify(refused),/Secret clarified text/);
+  assert.deepEqual(previewPrdCorrectionProposal({...input,proposal:proposal(false)}),{status:'passed'});
+  assert.equal(assertPrdCorrectionRefused({...input,proposal:proposal(true)}),'prd_correction_mechanics_failed');
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:proposal(false)}),{code:'prd_correction_recovery_required'});
+  fs.writeFileSync(path.join(args.specs,'.reviews/prd-guide-split-correction.md'),'archive',{mode:0o600});
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:proposal(true)}),{code:'prd_correction_recovery_required'});
+});
+
+// Review r1 A2: only an actual mechanical refusal of the proposal qualifies; a check that could not
+// run (damaged task-scope record) or another refusal path never lets an answer be discarded.
+test('问题7 r1-A2: 检查自身出错（任务范围记录损坏）或非机械拒收不算被拒，不准作废',t=>{
+  const {args,save}=fixture(t,{stage:'split',finding:true,scoped:true});save();
+  const documents=args.artifacts.map(item=>({path:item.path,content:item.path.endsWith('/tasks.md')?'- [ ] T-001: Guide'
+    :fs.readFileSync(path.join(args.specs,item.path),'utf8')+(item.path.endsWith('/design.md')?'\nClarified':'')}));
+  const proposal={decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:['1.guide/design.md','1.guide/tasks.md']}],documents};
+  const input={specs:args.specs,stage:'split',feature:'1.guide'};
+  // Not the mechanics: an incomplete decision list is refused on another path.
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:{...proposal,decisions:[]}}),{code:'prd_correction_recovery_required'});
+  const record=path.join(args.specs,'.reviews/prd-guide-task-scope.json');
+  fs.chmodSync(record,0o600);fs.writeFileSync(record,'{"damaged":true}',{mode:0o600});
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal}),{code:'prd_correction_recovery_required'});
+});
+
 // F2: a saved correction whose single check fails must still reach the human.
 async function failedCorrectionFixture(t,{mechanical=false,scopeDropped=false}={}){
   const f=fixture(t,{stage:'split',finding:true,scoped:scopeDropped});f.save();let calls=0;
@@ -317,6 +352,64 @@ for(const rules of [4,3])test(`summary holds a rule-4 save to its session-task c
   assert.deepEqual(summary.mechanicalSelfCheck.findings.map(item=>item.code),rules===4?['session_task_multiple']:[]);
 });
 
+// 防回归（审查 r1 B1）：规则 8 保存的规格经手工修正删掉会话任务的必跑检查时，处置回执绑定所选的复查选项，
+// 失败检查才能按同一选项复验、写成回执交人裁决（之前报 prd_failed_check_binding）。
+test('rule-8 failed correction binds its re-check options so the failed receipt verifies and reaches the human',async t=>{
+  const tasks=`${SESSION_TASKS}\n  - 必跑检查: \`sh scripts/check-walk.sh\``;
+  const f=fixture(t,{stage:'split',finding:true,tasks,rules:8});f.save();
+  const correction=await createPrdCorrectionOwner({correct:async({documents})=>({
+    documents:documents.map(doc=>({path:doc.path,content:doc.content+(doc.path.endsWith('/design.md')?'\nCorrection':'')})),
+    decisions:[{id:'R1',status:'applied',evidence:['Saved original correction'],changedPaths:['1.guide/design.md']}]
+  })})({...f.args},new AbortController().signal);
+  Object.assign(f.args,structuredClone({decisions:correction.decisions,artifacts:correction.artifacts}));
+  const file='1.guide/tasks.md';fs.writeFileSync(path.join(f.args.specs,file),SESSION_TASKS);
+  f.args.artifacts.find(a=>a.path===file).sha256=sha(fs.readFileSync(path.join(f.args.specs,file)));
+  f.args.decisions[0].changedPaths.push(file);
+  const owner=createPrdDispositionOwner({checkContext:async()=>{throw Error('must_not_dispatch');}});
+  const result=await owner(f.args,new AbortController().signal);
+  assert.equal(result.gate.disposition,'self_check_failed');
+  assert.deepEqual(result.mechanicalSelfCheck.findings.map(item=>item.code),['session_task_evidence_missing']);
+  const input=JSON.parse(fs.readFileSync(f.receipt)).correction_check.input.draft;
+  assert.deepEqual([input.sessionEvidence,input.inapplicableAcceptance,input.sessionEvidenceExempt],[['1.guide'],['1.guide'],undefined]);
+  const summary=await humanSummary()(f.args.specs);
+  assert.equal(summary.riskCard[0].status,'awaiting_human_ruling');
+  assert.match(summary.details.risks,/session_task_evidence_missing/);
+  // A receipt whose bound options were dropped no longer verifies as the check that ran.
+  const receipt=JSON.parse(fs.readFileSync(f.receipt));delete receipt.correction_check.input.draft.sessionEvidence;
+  const {inspectPrdFailedCorrection}=await import('../runtime/js/cm-prd/failed-correction.mjs');
+  assert.throws(()=>inspectPrdFailedCorrection({specs:f.args.specs,receipt}),/prd_failed_check_binding/);
+});
+// 防回归（审查 r2 阻断 1、r3 阻断 1）：规则 5、6、7 保存的规格，修正检查输入与旧版逐字节相同（不加新字段），
+// 失败回执在「NOT_APPLICABLE 未覆盖 AC + 格式错误任务行 + 无范围任务」时也能复验，交人裁决而不是报 prd_failed_check_binding。
+for(const rules of [5,6,7])test(`a rule-${rules} failed disposition keeps the old check input and its receipt still verifies`,async t=>{
+  // Without a 必跑检查 (rules 5, 6), so a later rule-8 record would judge these files differently.
+  const tasks=rules===7?`${SESSION_TASKS}\n  - 必跑检查: \`sh scripts/check-walk.sh\``:rules===6?`${SCOPED_TASKS}\n  - 开发: 会话`:SESSION_TASKS;
+  const f=fixture(t,{stage:'split',finding:true,tasks,rules,testCases:true});f.save();
+  const correction=await createPrdCorrectionOwner({correct:async({documents})=>({
+    documents:documents.map(doc=>({path:doc.path,content:doc.content+(doc.path.endsWith('/design.md')?'\nCorrection':'')})),
+    decisions:[{id:'R1',status:'applied',evidence:['Saved original correction'],changedPaths:['1.guide/design.md']}]
+  })})({...f.args},new AbortController().signal);
+  Object.assign(f.args,structuredClone({decisions:correction.decisions,artifacts:correction.artifacts}));
+  for(const [file,content] of [['1.guide/tasks.md',`${tasks}\n- [q] T-008: Invalid marker\n- [ ] T-009: Unscoped`],
+    ['1.guide/requirements.md','## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.\n- [ ] [AC-002] NOT_APPLICABLE: 本期不做']]){
+    fs.writeFileSync(path.join(f.args.specs,file),content);
+    f.args.artifacts.find(a=>a.path===file).sha256=sha(fs.readFileSync(path.join(f.args.specs,file)));
+    f.args.decisions[0].changedPaths.push(file);
+  }
+  const owner=createPrdDispositionOwner({checkContext:async()=>{throw Error('must_not_dispatch');}});
+  const result=await owner(f.args,new AbortController().signal);
+  assert.equal(result.gate.disposition,'self_check_failed');
+  assert.ok(!result.mechanicalSelfCheck.findings.some(item=>item.code==='acceptance_test_coverage_missing'),'the exemption applied');
+  const input=JSON.parse(fs.readFileSync(f.receipt)).correction_check.input.draft;
+  for(const key of ['inapplicableAcceptance','sessionEvidence','sessionEvidenceExempt'])assert.equal(input[key],undefined,key);
+  const summary=await humanSummary()(f.args.specs);
+  assert.equal(summary.riskCard[0].status,'awaiting_human_ruling');
+  // 审查 r2 第 2 项：之后的保存把范围记录改写成规则 8，旧回执仍按自己的输入复验。
+  const {inspectPrdFailedCorrection}=await import('../runtime/js/cm-prd/failed-correction.mjs');
+  const record=path.join(f.args.specs,'.reviews/prd-guide-task-scope.json');
+  fs.writeFileSync(record,JSON.stringify({...JSON.parse(fs.readFileSync(record,'utf8')),selfCheckRules:8})+'\n',{mode:0o600});
+  assert.equal(inspectPrdFailedCorrection({specs:f.args.specs,receipt:JSON.parse(fs.readFileSync(f.receipt))}).status,'failed');
+});
 // Evidence recorded before the scope policy joined the check input (no taskScopes)
 // still verifies, without options or under the record on disk.
 test('F2 legacy failed-check evidence without taskScopes still verifies',async t=>{

@@ -75,7 +75,7 @@ result必须填真实结果，不留空对象。不同kind的合同见当前请�
 | prd_self_check | 读取spec-self-check.md与相关真实代码/地图/用例，逐项返回有依据的结果；机械通过不等于语义通过，不能用自检冒充独立审查。 |
 | prd_review | 按原9.5或10.6，使用实际授权的新上下文独立审查，核对作者与审查者上下文标识、材料摘要并原样回传。无法独立时只允许预先选定的显式self-degraded；开始后不换模式或补审。 |
 | prd_correct | 对原findings提出完整原路径清单与逐项采纳/升级决定；不自行写规格，不新增范围/勾任务/再次review。 |
-| prd_summary | 按原Step11核对交付形态、开放问题（先写requirement-grilling G4的倒推结果）、风险、平台/UI基准及原9.5风险信号；未知明确写待核对，不能推断人工批准。新会话另回`productDecisions`与`aiDraftSummary`，展示返回的`decisionCard`，见ai-draft.md。 |
+| prd_summary | 按原Step11核对交付形态、开放问题（先写requirement-grilling G4的倒推结果）、风险、平台/UI基准及原9.5风险信号；未知明确写待核对，不能推断人工批准。`designRisk[].evidence`同为数组至少一项、每项去掉首尾空白后仍非空的字符串（否则prd_summary_risk_invalid）。新会话另回`productDecisions`与`aiDraftSummary`，展示返回的`decisionCard`，见ai-draft.md。 |
 
 读取角色Skill不代表配置模型已调用；非当前runtime角色路由被JS阻断时如实报告。
 JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处置和审批位写入；宿主不再运行
@@ -89,7 +89,7 @@ JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处
    design_ready后先按实际设计复核原9.5，发送`{requestId,operation:"select_design_reviews",draftDigest,risks}`。
    draftDigest取当前designDraft；risks逐一覆盖全部feature：`{feature,signals,evidence}`，不漏低风险项。
    signals包含greenfieldAdr、architectureOrDataFlow、newRuntimeDependencyOrToolchain、publicContractDataOrSecurity、
-   fiveOrMoreFunctions五个布尔值，evidence写实际代码/需求/设计核对依据；未知先问，不填写猜测的false。
+   fiveOrMoreFunctions五个布尔值；evidence是数组至少一项、每项去掉首尾空白后仍非空的字符串，每项一条实际代码/需求/设计核对依据（写成单个字符串时宿主回包为host_request_failed，stderr诊断原码prd_design_risk_invalid，实跑教训2026-11-30）；未知先问，不填写猜测的false。
    每会话只登记一次；登记不授权review或审批，已有design尝试不能改列低风险，不能重启会话重置。
    再save_design保存整批需求和设计；仅signals任一为true的feature用final_review（stage:design）进入原9.5，
    final_review_package只准备包，不授权调用。模式须预先选定，不在开始后改换。
@@ -100,6 +100,7 @@ JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处
    处置未完成、blocked或漂移不能生成任务；升级项保留到摘要供人裁决，不补审。
 3. split为原10.6必需审查；每feature每stage只一轮。用review_findings读取原结果，
    correct_findings让JS归档并保存提案，再将返回的packageDigest/decisions/artifacts交review_disposition。
+   驾驶员发送前先跑与宿主同一修正检查，失败只报文件名与规则码。新会话里提案被机械检查拒收（`prd_correction_mechanics_failed`，带 `failedChecks`）且未写存档时，修好后用 resume `discard:true` 重问一次（只带 resolution；需 `--allow-spec-write` 与 `--allow-review-write`；同类最多 2 次，用完改 cancel 重开）。检查本身出错不算拒收，不能作废；旧会话不变。
    split可按原发现修改requirements.md、design.md及任务文件；先保存，再由JS重跑原自检，失败或unknown不能重调。
    review_disposition须包含原packageDigest、逐项decisions和完整artifacts（含新requirements.md、design.md的SHA），无发现也须原回执。
    回执完成后，其需求与设计的新SHA成为已接受版本；save_draft复用已保存的新稿，不把内存旧稿写回。
@@ -132,10 +133,12 @@ JS 在 checkpoint 的 `selfCheckRevision` 记录原失败及其摘要、轮次�
 - 轮次链：原修正档案 → 窄审1 → 修正1 → 窄审2；每轮记录是 `.reviews/prd-<feature>-design-narrow-review-rN.json`（私有、不可覆盖），修正档案是 `...-narrow-correction-rN.md`。
 - 每条 finding 带 `severity`(blocker|major|minor) 和 security/dataLoss/silentFailure/violatesWrittenRule 四个是否题，阻断项必须写 `scenario`；任一四项为 true 或等级非 minor 即阻断。verdict 与阻断项必须一致（approved 不得含阻断，changes_requested 至少一条）。
 - `designSha256` 必须等于磁盘上 design.md 当前字节；独立模式下 reviewer 不得是 self-degraded，sessionId 不得等于 `--host-context` 作者，也不得等于已登记过降级轮的会话；这些是来源声明，不证明真实独立。
-- 审查模型不可用时的降级留痕：`narrow_review` 可带 `reviewer:"self-degraded"`、`independent:false`、`degradedReason`（非空）、`sessionId` 须等于 `--host-context`（作者自己复查）。降级轮占用轮次、记录里标 degraded；有阻断的降级轮照常驱动修正；**降级的 approved 不放行**，状态进入 `awaiting_user_decision`（`reason:degraded_review_only`），处置与旧入口 record 均拒绝，由用户决定。只有独立审查的 approved 才放行。审查模型恢复后，若还剩一轮（降级轮不是第 2 轮），可对同一份 design.md 字节再记一轮独立 `narrow_review`（`round`=降级轮+1，不得是降级、不得复用降级会话，记录链到降级记录）：approved 放行，有阻断则停在待拍板；降级轮已是第 2 轮则无补审名额。状态里 `independentFollowUpAllowed` 指示是否可补审。
+- 审查模型不可用时的降级留痕：`narrow_review` 可带 `reviewer:"self-degraded"`、`independent:false`、`degradedReason`（非空）、`sessionId` 须等于 `--host-context`（作者自己复查）。降级轮占用轮次、记录里标 degraded；有阻断的降级轮照常驱动修正；**降级的 approved 不放行**，状态进入 `awaiting_user_decision`（`reason:degraded_review_only`），处置与旧入口 record 均拒绝，由用户决定。审查放行只认独立审查的 approved；另一条合法路径是下文的用户决定（`narrow_user_decision`），有补审名额时可先补独立审查。审查模型恢复后，若还剩一轮（降级轮不是第 2 轮），可对同一份 design.md 字节再记一轮独立 `narrow_review`（`round`=降级轮+1，不得是降级、不得复用降级会话，记录链到降级记录）：approved 放行，有阻断则停在待拍板；降级轮已是第 2 轮则无补审名额。状态里 `independentFollowUpAllowed` 指示是否可补审。
 - 窄审有阻断 → 再调 `correct_findings`，宿主以该轮 findings 向 `prd_correct` 要提案（`review.narrowRound`），逐项 applied/escalated + 证据，只准改 design.md，存档后写入；没有对应审查记录的修正一律拒绝（`prd_narrow_review_required`），修正后须再记下一轮审查才能继续。
 - 轮次上限 2：第 3 轮报 `prd_narrow_round_limit`。第 2 轮仍有阻断 → 状态 `awaiting_user_decision`（`narrow_review` 返回 `userDecisionRequired:true`），修正、再审、`review_disposition` 全部拒绝，宿主不提供自动放行入口，由用户决定后续。
-- 窄审通过（approved，非阻断项进 `backlog` 随结果返回）后才能 `review_disposition`；一旦存在窄审记录，未通过时处置报 `prd_narrow_review_pending`。原一次独立审查、处置回执、自检与审批位不变；从未记录窄审时行为与旧版一致。
+- 用户决定（两种待拍板都适用）：把剩余阻断逐条给用户看。用户明确说带风险继续时，用 `narrow_user_decision {stage:"design",feature,packageDigest,round,designSha256,decision:"accept_risks",userWords,acceptedFindingIds,at}`（需 `--allow-review-write` 与 `--host-context`）记一次：`userWords` 原样抄用户原话，`acceptedFindingIds` 必须正好是该轮全部阻断项。记录后状态为 `user_accepted`，可继续 `review_disposition`；不再修正或再审，也不能重记。它不是审查通过：这些阻断项会写进摘要风险点，用户在 `awaiting_review` 时仍可整批拒绝。用户要放弃时照旧 `cancel`。不能替用户写决定（实跑 2026-11-30：两轮窄审不收敛，只能取消重开）。
+- 窄审查出的需求缺口（要改 requirements.md）不在窄审轮次里改：修正逐项标 `escalated` 并写明「需改需求，留到拆分」。审查方仍判阻断、两轮不收敛时，把这些项给用户看，用户决定后走上面的 `narrow_user_decision` 进入拆分；拆分审查可按原发现改 requirements.md，否则留在摘要风险点由人裁决（实跑 2026-11-30：需求缺口反复被判阻断）。
+- 窄审通过（approved，非阻断项进 `backlog` 随结果返回）或用户已决定带风险继续（`user_accepted`）后才能 `review_disposition`；一旦存在窄审记录，未通过时处置报 `prd_narrow_review_pending`。原一次独立审查、处置回执、自检与审批位不变；从未记录窄审时行为与旧版一致。
 - 修正中断（档案已写、design.md 未替换）再调 `correct_findings` 即从档案续写，不重新生成。
 
 ## 恢复与退出

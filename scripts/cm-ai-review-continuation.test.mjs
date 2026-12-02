@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {openControlRun,controlLaunchTarget} from './cm-ai-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
-import {readRunnerHistory,reviewContinuationBinding} from '../runtime/js/cm-ai/durable-runner-state.mjs';
+import {readRunnerHistory,reviewContinuationBinding,developBudgetExhausted} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {createHash} from 'node:crypto';
@@ -175,14 +175,19 @@ test('one per task: existing continuation or correction evidence refuses before 
 test('continuation correction must change the reviewed code; an unchanged delivery is never reviewed',{skip},async t=>{
   const f=await limited(t);await grant(f);
   await session(f,'resume',execution(f,{developer:['two\n','three\n'],verdicts:['approved']}),async host=>{
-    // The pilot keeps the original 6-call bound: an unchanged correction spends
-    // the continuation's only delivery and the next one would leave no review.
+    // The continuation holds exactly one develop and one review slot from its
+    // authorization: an unchanged correction spends its only delivery.
     const unchanged=await send(host,'start',2);
     assert.equal(unchanged.code,'develop_retry_limit',JSON.stringify(unchanged));
     assert.equal(history(f).state.cache.findLast(entry=>entry.effect.kind==='develop').result.code,'develop_unchanged_after_review');
     assert.equal(fs.existsSync(evidence(f,'controlled-correction.json')),false,'no record before a real revision');
     assert.equal(f.calls.developer,3);
   });
+  // Review r1 of finding 12: the terminal reason names the continuation caps, and replay
+  // without the retry-limit row still sees no delivery that could be reviewed.
+  const h=history(f);assert.match(h.state.reason,/上限 6）/);
+  const rows=records(f).slice(0,-1),before=readRunnerHistory(rows,rows[0].payload.config,3);
+  assert.equal(developBudgetExhausted(before.state,before.developRecheckEffects,before.developmentRework,before.reviewContinuation),true);
 });
 
 test('replay refuses a forged or misplaced authorization record',{skip},async t=>{
@@ -230,7 +235,9 @@ test('the gate refuses a runner-owned correction without the run marker',{skip},
   assert.equal(fs.existsSync(evidence(g,'controlled-correction.json')),false);
 });
 
-test('a continuation needs one more develop and review inside the original 6-call bound',{skip},async t=>{
+// dogfood 2026-12-01（问题 12）：检查失败或未改动的补正交付占掉名额后，续审仍要可用；
+// 续审在原 6 次上限之外自带开发、审查各一次的名额（用户 2026-12-01 决定）。
+test('a continuation carries its own develop and review slots beyond the original 6-call bound',{skip},async t=>{
   const f=gapFixture(t,'review-continuation-budget');
   await session(f,'create',execution(f,{developer:['one\n'],verdicts:['changes_requested']}),async host=>{
     const delivered=await send(host,'start');
@@ -242,10 +249,15 @@ test('a continuation needs one more develop and review inside the original 6-cal
     const delivered=await send(host,'start',2);
     assert.equal((await send(host,'decision',2,{packageDigest:delivered.packageDigest})).code,'review_limit');
   });
-  const before=records(f),card=(await status(f)).reviewLimitCard;
-  assert.deepEqual(card.exits.find(e=>e.id==='review_continuation'),{id:'review_continuation',available:false,
-    description:'本运行剩余的调用名额不够再开发和审查各一次'});
-  await assert.rejects(grant(f),{code:'review_continuation_budget_exhausted'});assert.deepEqual(records(f),before);
+  const card=(await status(f)).reviewLimitCard;
+  assert.equal(card.exits.find(e=>e.id==='review_continuation').available,true);
+  await grant(f);
+  await session(f,'resume',execution(f,{developer:['three\n'],verdicts:['approved']}),async host=>{
+    const delivered=await send(host,'start',2);assert.equal(delivered.state,'awaiting_review',JSON.stringify(delivered));
+    assert.equal((await send(host,'decision',2,{packageDigest:delivered.packageDigest})).state,'approved');
+    assert.equal((await send(host,'complete',2,{packageDigest:delivered.packageDigest})).state,'fixture_completed');
+  });
+  assert(tasksDone(f));
 });
 
 test('a correction that turns a reviewed file into an in-project symlink still reaches the third review',{skip},async t=>{

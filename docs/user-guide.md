@@ -175,7 +175,7 @@ $cm-prd ~/projects/my-app-specs
 
 检查工作流给出的需求摘要、方案、任务边界和验收条件。确认没有问题后，再进入实现。
 
-`$cm-ai` 遇到 `.cm-specs-status` 为 `awaiting_review` 时会暂停。你必须明确回复“开始”；普通的“继续”不算审批。
+`$cm-ai` 遇到 `.cm-specs-status` 为 `awaiting_review` 时会暂停。你必须明确回复开工，例如“开始”“开工”“批准开工”（完整说法见 `docs/js-workflow-control.md`）；普通的“继续”“同意”不算审批。
 
 ### 5. 执行实现
 

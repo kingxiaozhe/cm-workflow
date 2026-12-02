@@ -112,6 +112,8 @@ C7 完成后先按 `runtime/test-contract.md` 更新 `test-cases.json`：保留�
 删除或弱化 `origin: "user"` 用例时，必须在 C4 暂停取得明确确认；未确认则保留
 需求与用例并将冲突列入摘要。最后重新校验 AC→TC→Task 引用和 JSON。
 
+C5–C7 起草时，本次新增或改写的 AC、验证要求和用例步骤同样遵守 `ai-draft.md`「写进规格」中的「验证手段写成执行方真能用的」；未改动的旧条目不因此重写。这是写稿要求，`change_check` 自检不以此判失败。
+
 ### Step C8: 输出变更摘要
 
 ```

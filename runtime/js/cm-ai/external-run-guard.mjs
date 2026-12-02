@@ -54,7 +54,15 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
   const binding={version:1,kind:'cm-external-code-binding',specsDir},file=codeBinding(codeProject);
   if(!fs.existsSync(file))try{writeModelJson(file,binding,{expectedSha256:null,replace:false});}
     catch(error){if(!['model_configuration_exists','model_configuration_changed'].includes(error.code))throw error;}
-  need(digest(readModelJsonRecord(file).value)===digest(binding),'external_code_specs_conflict');
+  const bound=readModelJsonRecord(file).value;
+  if(digest(bound)!==digest(binding)){
+    // Rebinding is deliberately not automatic: old evidence, path aliases and live writers
+    // cannot all be proven settled here. Say where the code root belongs and the safe way out.
+    // Name only the bound folder (not the full local path), and only for a well-formed record.
+    const valid=bound?.version===1&&bound?.kind==='cm-external-code-binding'&&typeof bound?.specsDir==='string'&&path.isAbsolute(bound.specsDir);
+    process.stderr.write(`[cm-ai] ${valid?`代码根已绑定规格目录 ${JSON.stringify(path.basename(bound.specsDir))}`:'代码根的绑定记录无法识别'}（外部模型/效率策略运行的归属保护，防止换规格掩盖旧运行的未结调用）。换用新规格时，请用 git worktree add 另开一个代码工作树来跑新规格；旧运行仍在原工作树恢复；不要删除或改写 .cm-external-models-v1.json。\n`);
+    need(false,'external_code_specs_conflict');
+  }
   const root=path.join(specsDir,'.cm-external-models-v1');
   try{fs.mkdirSync(root,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
   const stat=fs.lstatSync(root);

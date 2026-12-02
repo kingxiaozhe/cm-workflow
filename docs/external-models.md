@@ -71,6 +71,7 @@ node scripts/cm-model-setup.mjs inspect-run --input {RUN.json}
 ## 中断与兼容边界
 
 新模式按代码根持有现有 SQLite lease，并首次把代码根绑定到唯一规格根。
+换用新规格根时报 `external_code_specs_conflict`，错误输出写明代码根当前绑定的规格目录名；用 `git worktree add` 另开代码工作树跑新规格，不自动改绑。
 并行 batch 成员各自绑定隔离工作树，未完成的阻断成员保持原工作树及 run，不走第二代 fallback。
 同一候选执行器不能用换 runId、关闭新旗标、supersede 或换规格根绕过未知调用；
 尚无可信终态的外部开发取消也不能作为重派依据。只读核对原调用，不改旧记录。

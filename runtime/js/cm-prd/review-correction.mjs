@@ -13,7 +13,7 @@ import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {writeReviewEvidence} from '../cm-ai/review-evidence-file.mjs';
 import {need,json,shape,digest} from '../cm-ai/effect-contract.mjs';
 import {inspectPrdNarrowState,narrowPublicState,narrowNames,narrowCorrectionBytes,recordPrdNarrowReview,
-  PRD_NARROW_MAX_ROUNDS} from './narrow-review.mjs';
+  recordPrdNarrowUserDecision,narrowAcceptedRisks,PRD_NARROW_MAX_ROUNDS} from './narrow-review.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const archiveBytes=value=>Buffer.from('# Original review correction proposal\n\nNot review approval or completion. Private host-attested material.\n```json\n'
   +JSON.stringify(value)+'\n```\n');
@@ -38,9 +38,42 @@ function inspectProposal(specs,review,proposal){
   }else{
     const mechanics=checkPrdDraftMechanics({draftDigest:digest(after),features:[{directory:feature,name,documents}]},
       prdTaskScopeOptions(specs,feature));
-    need(mechanics.status==='mechanical_subset_passed','prd_correction_mechanics_failed');
+    try{need(mechanics.status==='mechanical_subset_passed','prd_correction_mechanics_failed');}
+    catch(error){
+      // Rule code, feature and file only: never the proposed content (dogfood 2026-12-01 问题 7).
+      error.failedChecks=mechanics.findings.map(item=>({feature:item.feature,code:item.code,
+        ...(typeof item.reason?.field==='string'?{field:item.reason.field}:{})}));
+      throw error;
+    }
   }
   return {after,plan};
+}
+const originalArchive=(stage,feature)=>`.reviews/prd-${feature.replace(/^\d+\./,'')}-${stage}-correction.md`;
+// Read-only pre-check for drivers: the same proposal inspection prd_correct runs before any write
+// (same review, prdTaskScopeOptions and mechanics). Reports refusal codes and file names, never content.
+export function previewPrdCorrectionProposal({specs,stage,feature,proposal}){
+  const review=narrowCorrectionReview({specs,stage,feature})??inspectPrdFindings({specs,stage,feature});
+  try{inspectProposal(specs,review,proposal);}
+  catch(error){
+    if(typeof error?.code!=='string')throw error;
+    return json({status:'refused',reason:error.code,...(error.failedChecks?{failedChecks:error.failedChecks}:{})});
+  }
+  return json({status:'passed'});
+}
+// A recorded original prd_correct answer the host refused may be discarded and asked again only while
+// no correction archive exists (it is written before any spec write, so nothing on disk changed) and
+// the recorded answer still fails the same inspection. A passing answer is replayed, never re-asked.
+export function assertPrdCorrectionRefused({specs,stage,feature,proposal}){
+  need(readCmInitSource(specs,originalArchive(stage,feature))===null,'prd_correction_recovery_required');
+  const review=inspectPrdFindings({specs,stage,feature});
+  need(review.gate.outcome==='resume_disposition'&&review.verdict!=='blocked','prd_correction_recovery_required');
+  // Only the mechanics' own verdict on the proposal (failedChecks is attached there and nowhere else);
+  // a check that could not run or another refusal path never qualifies (review r1 A2).
+  let refused=false;
+  try{inspectProposal(specs,review,json(proposal,256*1024));}
+  catch(error){refused=error?.code==='prd_correction_mechanics_failed'&&Array.isArray(error.failedChecks)&&error.failedChecks.length>0;}
+  need(refused,'prd_correction_recovery_required');
+  return 'prd_correction_mechanics_failed';
 }
 
 export function createPrdCorrectionOwner({correct}){
@@ -233,8 +266,32 @@ export function assertPrdNarrowDispositionReady({specs,feature,pendingSplit=null
   const found=narrowFound({specs,feature,pendingSplit,designSha256});need(found,'prd_narrow_requires_original_correction');
   const status=found.state.phase.status;
   need(status!=='awaiting_user_decision','prd_narrow_awaiting_user_decision');
-  need(status==='approved','prd_narrow_review_pending');
-  return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions};
+  // The user's recorded accept-risks decision releases like an approval; its blockers go to the summary.
+  need(status==='approved'||status==='user_accepted','prd_narrow_review_pending');
+  const acceptedRisks=narrowAcceptedRisks(found.state);
+  return {used:true,designPath:designPath(feature),originalDecisions:found.value.plan.decisions,acceptedRisks,
+    ...(acceptedRisks?{decisionSha256:found.state.userDecisionSha256}:{})};
+}
+export function recordPrdNarrowUserDecisionHost({specs,feature,packageDigest,input,authorContextId,writeEnabled}){
+  assertPrdBatchActive(specs,[feature]);
+  const found=narrowFound({specs,feature});need(found,'prd_narrow_requires_original_correction');
+  need(found.value.review.gate.outcome==='resume_disposition','prd_narrow_closed');
+  need(packageDigest===found.value.review.packageDigest,'prd_narrow_package_changed');
+  recordPrdNarrowUserDecision({specs,feature,packageDigest,state:found.state,input,authorContextId,writeEnabled});
+  const after=narrowFound({specs,feature});
+  return json({...narrowPublicState(after.state),status:'narrow_user_decision_recorded',acceptedRisks:narrowAcceptedRisks(after.state)});
+}
+// Summary input: the accepted narrow risks of a design feature plus the decision file that binds them, or null.
+export function prdNarrowUserDecisionEvidence({specs,feature}){
+  const name=narrowNames(feature).decision;
+  const bytes=readCmInitSource(specs,`.reviews/${name}`);if(bytes===null)return null;
+  let designSha256;try{designSha256=JSON.parse(bytes.toString('utf8')).designSha256;}catch{need(false,'prd_narrow_record_invalid');}
+  // After the design receipt a saved split correction may change design.md; the chain is checked at the decided bytes.
+  const found=narrowFound({specs,feature,designSha256});need(found,'prd_narrow_requires_original_correction');
+  const risks=narrowAcceptedRisks(found.state);need(risks,'prd_narrow_record_invalid');
+  // Bind the validated record; bytes that changed between the two reads are refused, not shown.
+  need(found.state.userDecisionSha256===sha(bytes),'prd_narrow_record_invalid');
+  return {path:`.reviews/${name}`,sha256:found.state.userDecisionSha256,risks};
 }
 
 async function narrowCorrection({specs,feature,correct,attempts,signal}){
@@ -245,6 +302,7 @@ async function narrowCorrection({specs,feature,correct,attempts,signal}){
   need(phase.status!=='awaiting_review'||resumed,'prd_narrow_review_required');
   need(phase.status!=='approved','prd_narrow_already_approved');
   need(phase.status!=='awaiting_user_decision','prd_narrow_awaiting_user_decision');
+  need(phase.status!=='user_accepted','prd_narrow_user_decided');
   const round=resumed?lastRow.round:phase.round,archive=`.reviews/${names.correction(round)}`;
   const designRelative=designPath(feature),packageDigest=value.review.packageDigest;
   const current=()=>{
@@ -314,9 +372,11 @@ export function assertNarrowReceiptAllowed({specs,slug,findingCount,unresolvedCo
     const dirs=fs.readdirSync(specs).filter(name=>new RegExp(`^[1-9]\\d*\\.${slug}$`).test(name));
     need(dirs.length===1,'prd_narrow_record_invalid');
     const found=narrowFound({specs,feature:dirs[0]});need(found,'prd_narrow_requires_original_correction');
-    need(found.state.phase.status==='approved','prd_narrow_review_pending');
+    need(['approved','user_accepted'].includes(found.state.phase.status),'prd_narrow_review_pending');
     const decisions=found.value.plan.decisions;
     need(findingCount===decisions.length&&unresolvedCount===decisions.filter(item=>item.status==='escalated').length,
       'prd_narrow_disposition_decisions_changed');
+    // Every receipt writer binds the user's accept-risks decision it released on (review r2: the record CLI omitted it).
+    return found.state.phase.status==='user_accepted'?found.state.userDecisionSha256:null;
   }catch(error){throw typeof error?.code==='string'&&error.code.startsWith('prd_narrow_')?error:invalid();}
 }

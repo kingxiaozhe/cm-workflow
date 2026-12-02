@@ -27,7 +27,7 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
     '--runtime',mode==='claude'?'claude':'codex','--allow-log-write',
     ...(mode==='cases'?['--cases',path.join(dir,'cases.md')]:[]),
     ...(mode==='self-check'?['--allow-review-write','--allow-disposition-write','--allow-spec-write','--host-context','author-context']:[])],
-  {env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
+  {env:{...process.env,TZ:'America/Los_Angeles',CM_WORKFLOW_LOG_HOME:path.join(dir,'mirror')},stdio:['pipe','pipe','pipe']});
   const closed=once(child,'close'),lines=createInterface({input:child.stdout});
   let sessionId,calls=0,status,stderr='',checks=0,reviewedDraft,summaries=0,firstSummary,currentSummary;child.stderr.on('data',chunk=>{stderr+=chunk;});
   const send=value=>child.stdin.write(JSON.stringify(value)+'\n');
@@ -108,7 +108,7 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
       }else if(message.requestId==='save'){
         assert.equal(message.result.status,'draft_saved');assert.equal(message.result.artifacts.length,3);
         // The save keeps its operation's rule, so later re-checks of these files use it.
-        assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.reviews/prd-guide-task-scope.json'),'utf8')).selfCheckRules,5);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.reviews/prd-guide-task-scope.json'),'utf8')).selfCheckRules,8);
         assert.equal(fs.existsSync(path.join(dir,'.cm-specs-status')),false);
         send({requestId:'package',operation:'final_review_package',stage:'split',feature:'1.guide'});
       }else if(message.requestId==='package'){
@@ -194,6 +194,14 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
     if(mode==='draft'){assert(timing.combinedSegments>=3);assert(timing.stages.some(x=>x.stage==='design_generation'));}
     if(mode==='codex'||mode==='claude')assert(timing.closedForInput>=1);
     assert.equal(events.filter(event=>event.event==='run_start').length,1);
+    // dogfood 2026-12-01（问题 21）：发布行用规格状态的时间，审批写入按同一秒找到它。
+    // The host runs under a non-UTC TZ (below), so a row without --at would carry a local offset.
+    const statusFile=path.join(dir,'.cm-specs-status');
+    if(fs.existsSync(statusFile)&&JSON.parse(fs.readFileSync(statusFile)).status==='awaiting_review'){
+      const publishedRows=events.filter(event=>event.event==='spec_lifecycle'&&event.phase==='awaiting_review');
+      assert.equal(publishedRows.length,1);
+      assert.equal(publishedRows[0].at,`${JSON.parse(fs.readFileSync(statusFile)).at.slice(0,19)}+00:00`);
+    }
     const done=events.filter(event=>event.event==='run_done');assert.equal(done.length,1);
     assert.equal(done[0].outcome,mode==='cancel'?'cancelled':'incomplete');
     assert.equal(events.filter(event=>event.event==='decision').length,calls+(mode==='draft'?1:mode==='self-check'?2:0));
