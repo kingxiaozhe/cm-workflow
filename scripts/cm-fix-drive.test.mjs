@@ -109,6 +109,25 @@ test('the driver refuses unknown operations and malformed plans without touching
   assert.equal(fs.existsSync(path.join(f.archive,'.reviews')),false);
 });
 
+test('an empty or unsafe reference list is refused when the run is created, naming the field, not at its own step',{skip},t=>{
+  // Real run: repair.requirements [] passed creation and the frozen run then failed at
+  // repair with only repair_preparation_failed; it could never be fixed by editing config.
+  for(const [field,patch,code] of [
+    ['repair',{repair:{scope:['value.mjs'],requirements:[]}},'repair_requirements_invalid'],
+    ['repair',{repair:{scope:['value.mjs'],requirements:['../outside.mjs']}},'repair_requirements_invalid'],
+    ['testAuthor',{testAuthor:{requirements:[]}},'test_author_requirements_invalid'],
+    ['testAuthor',{testAuthor:{requirements:['.env']}},'test_author_requirements_invalid']]){
+    const f=fixture(t),configFile=path.join(f.root,'fix-config.json');
+    fs.writeFileSync(configFile,JSON.stringify({...JSON.parse(fs.readFileSync(configFile)),...patch}));
+    fs.writeFileSync(path.join(f.answers,'learning.json'),JSON.stringify(learning));
+    fs.writeFileSync(path.join(f.answers,'diagnosis.json'),JSON.stringify(diagnosis));
+    const run=drive(f.plan(),'advance');
+    assert.notEqual(run.status,0,`${field}: ${run.stderr}`);
+    assert.match(run.stderr+run.stdout,new RegExp(code),field);
+    assert.equal(fs.existsSync(path.join(f.archive,'.reviews','.execution','drive-demo')),false,`${field}: no run is created`);
+  }
+});
+
 test('the driver abandons a local unknown step using only plan reason and flag',{skip},t=>{
   const f=fixture(t),config=JSON.parse(fs.readFileSync(path.join(f.root,'fix-config.json')));
   const {identity,...definition}=config;

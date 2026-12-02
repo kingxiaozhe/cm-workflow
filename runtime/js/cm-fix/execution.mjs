@@ -33,7 +33,7 @@ import {publishCauseEvidence} from './cause-evidence.mjs';
 import {createFixRedTest,inspectFixRedTest,verifyFixRedEvidence,redTestFiles} from './red-test.mjs';
 import {createFixBaseline,inspectFixBaseline,fixBaselineFiles} from './baseline.mjs';
 import {prepareFixTestAuthor,inspectFixTestAuthor} from './test-author.mjs';
-import {captureReviewBaseline,readReviewBaseline,readReviewPackage,reviewSpecsPath,createReviewPackage,readReviewSourceFiles} from '../cm-ai/review-package.mjs';
+import {captureReviewBaseline,readReviewBaseline,readReviewPackage,reviewSpecsPath,createReviewPackage,readReviewSourceFiles,readReviewScope} from '../cm-ai/review-package.mjs';
 import {prepareFixRepair,inspectFixRepair,verifyFixRepair,isFixMapPath} from './repair.mjs';
 import {validateDeveloperScope} from '../cm-ai/developer-adapter.mjs';
 import {createFixRegression,inspectFixRegression} from './regression.mjs';
@@ -289,8 +289,15 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   const initial={workflow:'cm-fix-stages-v1',identity,configuration};
   const evidenceSpecsRoot=fs.realpathSync(specsRoot);
   const runRed=configuration.redTest?createFixRedTest(configuration.redTest,{specsRoot:evidenceSpecsRoot,identity,protectedSpecsRoot}):null;
+  // Read-only reference lists are checked at create exactly as the review package
+  // later reads them (non-empty, safe relative paths). Before this an empty list
+  // passed creation and the frozen run failed at its own step with no reason given
+  // (real run: repair.requirements [] -> repair_preparation_failed). Existing runs keep
+  // their original behavior on resume.
+  const references=(list,code)=>{if(!create)return;try{readReviewScope(list);}catch{need(false,code);}};
   if(configuration.testAuthor){
     shape(configuration.testAuthor,['requirements']);need(runRed,'red_test_configuration_required');
+    references(configuration.testAuthor.requirements,'test_author_requirements_invalid');
     need(Array.isArray(configuration.testAuthor.requirements)&&configuration.testAuthor.requirements.length>0,'invalid_input');
   }
   if(runRed)need(fs.realpathSync(configuration.redTest.cwd)===fs.realpathSync(configuration.reproduction.cwd),'red_test_project_mismatch');
@@ -299,6 +306,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   if(configuration.repair){
     shape(configuration.repair,['scope','requirements']);need(runBaseline,'baseline_configuration_required');
     validateDeveloperScope(configuration.repair.scope);
+    references(configuration.repair.requirements,'repair_requirements_invalid');
   }
   if(create)assertFixEvidenceNamesFree(evidenceSpecsRoot,identity,configuration);
   if(create&&Object.hasOwn(configuration,'qaSource'))inspectFixQaSource({specsRoot,identity,configuration});
