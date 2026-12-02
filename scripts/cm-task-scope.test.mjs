@@ -174,7 +174,7 @@ const draft=(tasks)=>({draftDigest:'d',features:[{directory:'1.sample',name:'sam
 const codes=report=>report.findings.map(item=>item.code);
 
 test('rule 3: every task of a new draft must declare its files; earlier rules do not ask',()=>{
-  assert.equal(PRD_SELF_CHECK_RULES,7,'rules 4, 5 and 7 keep the rule-3 scope check');
+  assert.equal(PRD_SELF_CHECK_RULES,5,'rules 4 and 5 keep the rule-3 scope check');
   const without=draft('- [ ] T-001: a\n- [ ] T-002: b\n  - 范围: `b.js`\n');
   const report=checkPrdDraftMechanics(without,{rules:3});
   assert.deepEqual(codes(report),['task_scope_missing']);
@@ -202,19 +202,19 @@ test('change exemptions come from the approved bytes and grammar, or the save re
   const approvedText='- [ ] T-001: 原任务\n- [ ] T-002：旧说明\n';
   const status=(text,extra={})=>JSON.stringify({status:'approved',features:['1.sample'],specFiles:[{path:'1.sample/tasks.md',sha256:sha(text)}],...extra});
   const before=(text,statusText,scopeRecords)=>({files:{'1.sample/tasks.md':text},status:statusText,...(scopeRecords?{scopeRecords}:{})});
-  assert.deepEqual(approvedScopeExemptions(before(approvedText,status(approvedText)),['1.sample'],1),{'1.sample':{exempt:['T-001'],evidence:{}}});
-  assert.deepEqual(approvedScopeExemptions(before(approvedText,status(approvedText)),['1.sample'],2),{'1.sample':{exempt:['T-001','T-002'],evidence:{}}});
+  assert.deepEqual(approvedScopeExemptions(before(approvedText,status(approvedText)),['1.sample'],1),{'1.sample':{exempt:['T-001']}});
+  assert.deepEqual(approvedScopeExemptions(before(approvedText,status(approvedText)),['1.sample'],2),{'1.sample':{exempt:['T-001','T-002']}});
   // A saved but unapproved draft (no status, or bytes that differ from the approval) exempts nothing ...
-  assert.deepEqual(approvedScopeExemptions(before('- [ ] T-001: new\n',null),['1.sample'],2),{'1.sample':{exempt:[],evidence:{}}});
-  assert.deepEqual(approvedScopeExemptions(before('- [ ] T-001: edited\n',status(approvedText)),['1.sample'],2),{'1.sample':{exempt:[],evidence:{}}});
+  assert.deepEqual(approvedScopeExemptions(before('- [ ] T-001: new\n',null),['1.sample'],2),{'1.sample':{exempt:[]}});
+  assert.deepEqual(approvedScopeExemptions(before('- [ ] T-001: edited\n',status(approvedText)),['1.sample'],2),{'1.sample':{exempt:[]}});
   // ... except what its own save recorded, which traces back to an approval.
   const record=JSON.stringify({version:1,enforced:true,exempt:['T-001']})+'\n';
-  assert.deepEqual(approvedScopeExemptions(before('- [ ] T-001: edited\n',null,{'1.sample':record}),['1.sample'],2),{'1.sample':{exempt:['T-001'],evidence:{}}});
-  assert.deepEqual(approvedScopeExemptions(before('x',null),['2.added'],2),{'2.added':{exempt:[],evidence:{}}});
+  assert.deepEqual(approvedScopeExemptions(before('- [ ] T-001: edited\n',null,{'1.sample':record}),['1.sample'],2),{'1.sample':{exempt:['T-001']}});
+  assert.deepEqual(approvedScopeExemptions(before('x',null),['2.added'],2),{'2.added':{exempt:[]}});
   // Approval rows are semantic digests: a task completed after approval still matches.
   const done='- [x] T-001: 原任务\n',semantic=sha(normalizeRuntimeMarkBytes(Buffer.from(done),'tasks.md'));
   const approval=JSON.stringify({status:'approved',specFiles:[{path:'1.sample/tasks.md',sha256:semantic}]});
-  assert.deepEqual(approvedScopeExemptions(before(done,approval),['1.sample'],2),{'1.sample':{exempt:['T-001'],evidence:{}}});
+  assert.deepEqual(approvedScopeExemptions(before(done,approval),['1.sample'],2),{'1.sample':{exempt:['T-001']}});
 });
 
 test('scope paths that differ only in case are refused, as the execution side would',()=>{
