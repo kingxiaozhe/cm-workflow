@@ -124,6 +124,7 @@ test('an empty or unsafe reference list is refused when the run is created, nami
     ['repair',{repair:{scope:['value.mjs','value.mjs'],requirements:['existing.mjs']}},'repair_scope_invalid'],
     // With a test author the red test files become that step's baseline scope.
     ['redTest',{redTest:{testFiles:['node_modules/pkg/red.mjs']},testAuthor:{requirements:['existing.mjs']}},'red_test_files_invalid'],
+    ['redTest',{redTest:{testFiles:['AGENTS.md']},testAuthor:{requirements:['existing.mjs']}},'red_test_files_invalid'],
     ['redTest',{redTest:{testFiles:[]}},'red_test_files_invalid'],
     ['baseline',{baseline:{testFiles:[]}},'baseline_test_files_invalid']]){
     const f=fixture(t),configFile=path.join(f.root,'fix-config.json'),base=JSON.parse(fs.readFileSync(configFile));

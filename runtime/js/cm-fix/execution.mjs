@@ -303,6 +303,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   // With a test author the red test files are that step's baseline scope; otherwise
   // the red step only reads them.
   if(runRed&&!isVisual(configuration.redTest))references(configuration.redTest.testFiles,'red_test_files_invalid',Boolean(configuration.testAuthor));
+  // The test author also checks them as its writable scope (protected files such as AGENTS.md).
+  if(create&&runRed&&configuration.testAuthor){try{validateDeveloperScope(configuration.redTest.testFiles);}catch{need(false,'red_test_files_invalid');}}
   if(configuration.testAuthor){
     shape(configuration.testAuthor,['requirements']);need(runRed,'red_test_configuration_required');
     references(configuration.testAuthor.requirements,'test_author_requirements_invalid');
