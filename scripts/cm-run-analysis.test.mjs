@@ -212,10 +212,12 @@ test('cm-fix driver timing row: pure reads skipped, failed steps timed to the cl
   assert.equal(fixStepTimingRow({...base,row:{error:{code:'x'}}}).outcome,'error');
   const failed=fixStepTimingRow({operation:'regression',sentAt:base.sentAt,finalAt:null,closedAt:base.sentAt+1800000,row:null,failureCode:'host_exited'});
   assert.deepEqual([failed.outcome,failed.failure,failed.duration_ms],['failed','host_exited',1800000]);
+  // A refused answer is a failure even when the host still returned a final result.
+  assert.equal(fixStepTimingRow({...base,row:{result:{}},failureCode:'host_response_rejected'}).outcome,'failed');
 });
 test('actual cm-fix driver timing writes its own per-run file, never the run log, and refuses symlinks',async t=>{
   const dir=fixture(t,[{run_id:'run-fix-drive',workflow:'cm-fix',event:'run_start'}]),code=path.join(dir,'code');fs.mkdirSync(code);
-  const {recordFixStepTiming}=await import('../runtime/js/cm-fix/step-timing.mjs');
+  const {recordFixStepTiming,fixTimingSpecsRoot,readFixStepTimingFiles}=await import('../runtime/js/cm-fix/step-timing.mjs');
   const identity={runId:'run-fix-drive',taskId:'T-FIX-sample',attempt:1};
   const timing={operation:'repair',sentAt:Date.parse('2026-01-01T00:00:00Z'),finalAt:Date.parse('2026-01-01T00:02:00Z'),
     row:{requestId:'drive',result:{stage:'regression_required'}},answered:['fix_repair']};
@@ -223,7 +225,12 @@ test('actual cm-fix driver timing writes its own per-run file, never the run log
   const log=path.join(dir,'运行日志.jsonl'),before=fs.readFileSync(log,'utf8');
   // A relative specsRoot is resolved where the host runs (PLAN.cwd), not in the driver's directory.
   const config={specsRoot:path.relative(code,dir),identity,reproduction:{cwd:code}};
-  assert.equal(recordFixStepTiming({config,planCwd:code,timing,stderr}),true);
+  const specsRoot=fixTimingSpecsRoot(config,code);assert.equal(specsRoot,dir);
+  // Bare projects are not timed (their run log is not readable by the analysis).
+  assert.equal(fixTimingSpecsRoot({identity,reproduction:{cwd:code}},code),null);
+  assert.equal(recordFixStepTiming({config,specsRoot:null,timing,stderr}),false);
+  assert.equal(fs.existsSync(path.join(dir,'.reviews')),false);
+  assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),true);
   assert.equal(fs.readFileSync(log,'utf8'),before);
   const file=path.join(dir,'.reviews','cm-fix-step-timing','run-fix-drive.jsonl');
   const row=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -236,18 +243,33 @@ test('actual cm-fix driver timing writes its own per-run file, never the run log
   // A symlinked timing directory is refused: nothing is written outside the specs.
   const outside=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-timing-outside-')));t.after(()=>fs.rmSync(outside,{recursive:true,force:true}));
   fs.rmSync(path.join(dir,'.reviews','cm-fix-step-timing'),{recursive:true});fs.symlinkSync(outside,path.join(dir,'.reviews','cm-fix-step-timing'));
-  assert.equal(recordFixStepTiming({config,planCwd:code,timing,stderr}),false);
+  assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),false);
   assert.deepEqual(fs.readdirSync(outside),[]);
   assert.deepEqual(errors,['[drive] 步骤计时没有记上；修复结果不受影响']);
   assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.status,'invalid');
   // A symlinked timing file is refused too, and counted unreadable by the analysis.
   fs.rmSync(path.join(dir,'.reviews','cm-fix-step-timing'));fs.mkdirSync(path.join(dir,'.reviews','cm-fix-step-timing'));
   fs.symlinkSync(path.join(outside,'target.jsonl'),file);
-  assert.equal(recordFixStepTiming({config,planCwd:code,timing,stderr}),false);
+  assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),false);
   assert.deepEqual(fs.readdirSync(outside),[]);
   assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.unreadableFiles,1);
+  // A FIFO with no reader is refused at once, never blocking the driver.
+  fs.rmSync(file);spawnSync('mkfifo',[file]);
+  const began=Date.now();assert.equal(recordFixStepTiming({config,specsRoot,timing,stderr}),false);assert.ok(Date.now()-began<2000);
+  fs.rmSync(file);
   // An invalid run id is never turned into a file name.
-  assert.equal(recordFixStepTiming({config:{...config,identity:{...identity,runId:'../escape'}},planCwd:code,timing,stderr}),false);
+  assert.equal(recordFixStepTiming({config:{...config,identity:{...identity,runId:'../escape'}},specsRoot,timing,stderr}),false);
+  // Listing problems and files beyond the cap are counted, never fatal or silently dropped.
+  const readRows=()=>[];
+  for(const id of ['a1','a2','a3'])fs.writeFileSync(path.join(dir,'.reviews','cm-fix-step-timing',`${id}.jsonl`),'');
+  assert.equal(readFixStepTimingFiles(dir,null,{maxFiles:2,readRows}).unreadable,1);
+  fs.chmodSync(path.join(dir,'.reviews','cm-fix-step-timing'),0o300);
+  t.after(()=>{try{fs.chmodSync(path.join(dir,'.reviews','cm-fix-step-timing'),0o700);}catch{}});
+  if(process.getuid?.()!==0){
+    assert.equal(readFixStepTimingFiles(dir,null,{readRows}).unreadable,1);
+    assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.status,'invalid');
+  }
+  fs.chmodSync(path.join(dir,'.reviews','cm-fix-step-timing'),0o700);
 });
 test('shared driver core reports step timing once, after the host has closed, also when the host exits without a result',t=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-step-timing-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

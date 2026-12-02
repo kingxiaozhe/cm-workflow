@@ -29,17 +29,21 @@ export function fixStepTimingRow({operation,sentAt,finalAt=null,closedAt=null,ro
   const end=final?finalAt:closedAt;
   if(!Number.isSafeInteger(sentAt)||!Number.isSafeInteger(end)||end<sentAt)return null;
   const result=final&&row.result&&typeof row.result==='object'?row.result:null;
-  return {operation,outcome:final?(row.error?'error':'returned'):'failed',failure:token(failureCode),
+  // Any known failure (refused answer, unanswered request) wins over a final result.
+  return {operation,outcome:!final||failureCode?'failed':row.error?'error':'returned',failure:token(failureCode),
     stage_after:token(result?.stage),state_after:token(result?.state),
     started_at:new Date(sentAt).toISOString(),ended_at:new Date(end).toISOString(),duration_ms:end-sentAt,
     answered:(Array.isArray(answered)?answered:[]).filter(kind=>typeof kind==='string'&&TOKEN.test(kind)).slice(0,20)};
 }
 
-// The specs root the host itself uses: the host runs in PLAN.cwd, so a relative
-// specsRoot is resolved there, not in the driver's working directory.
+// The specs root the host itself uses, resolved by the driver BEFORE it starts the
+// host: the host runs in PLAN.cwd, so a relative specsRoot is resolved there, and a
+// symlinked specsRoot retargeted during the step cannot move the timing elsewhere.
+// Bare projects (no specsRoot) are not timed: cm-run-analysis cannot read their
+// mirror run log, so their timing could never be shown.
 export function fixTimingSpecsRoot(config,planCwd){
-  const cwd=path.resolve(planCwd);
-  return config.specsRoot==null?fixArchiveRoot(null,fs.realpathSync(cwd)):fixArchiveRoot(path.resolve(cwd,config.specsRoot),cwd);
+  if(config?.specsRoot==null)return null;
+  return fixArchiveRoot(path.resolve(path.resolve(planCwd),config.specsRoot),path.resolve(planCwd));
 }
 
 const realDirectory=dir=>{const stat=fs.lstatSync(dir);return stat.isDirectory()&&!stat.isSymbolicLink();};
@@ -61,7 +65,11 @@ export function appendFixStepTiming(specsRoot,runId,data){
   const root=fs.realpathSync(specsRoot);if(root!==specsRoot)throw Error('step_timing_path_unsafe');
   const dir=timingDirectory(root,true),file=path.join(dir,`${runId}.jsonl`);
   const line=JSON.stringify({run_id:runId,workflow:'cm-fix',event:'step_timing',diagnostic:true,schema:2,...data})+'\n';
-  const fd=fs.openSync(file,fs.constants.O_WRONLY|fs.constants.O_APPEND|fs.constants.O_CREAT|fs.constants.O_NOFOLLOW,0o600);
+  // A FIFO/device must never block or be written: refuse it before opening, and
+  // open non-blocking so one swapped in meanwhile fails instead of waiting.
+  let existing=null;try{existing=fs.lstatSync(file);}catch(error){if(error?.code!=='ENOENT')throw error;}
+  if(existing&&!existing.isFile())throw Error('step_timing_path_unsafe');
+  const fd=fs.openSync(file,fs.constants.O_WRONLY|fs.constants.O_APPEND|fs.constants.O_CREAT|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK,0o600);
   try{
     const opened=fs.fstatSync(fd),there=fs.lstatSync(file);
     if(!opened.isFile()||opened.nlink!==1||opened.ino!==there.ino||opened.dev!==there.dev||fs.realpathSync(path.dirname(file))!==dir)
@@ -78,20 +86,27 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
   let dir;
   try{dir=timingDirectory(fs.realpathSync(specsRoot),false);}
   catch(error){return {rows,unreadable:error?.code==='ENOENT'?0:1,present:false};}
-  const names=runIds===null?fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl')).slice(0,maxFiles)
-    :[...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`).filter(name=>fs.existsSync(path.join(dir,name))||isLink(path.join(dir,name)));
+  let names;
+  try{
+    if(runIds===null){
+      const all=fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl'));
+      unreadable+=Math.max(0,all.length-maxFiles);names=all.slice(0,maxFiles); // beyond the cap: counted, never silently dropped
+    }else names=[...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`).filter(name=>fs.existsSync(path.join(dir,name))||isLink(path.join(dir,name)));
+  }catch{return {rows,unreadable:unreadable+1,present:true};}
   for(const name of names){
     try{rows.push(...readRows(path.join(dir,name),{maxBytes}));}catch{unreadable++;}
   }
   return {rows,unreadable,present:true};
 }
 
-export function recordFixStepTiming({config,planCwd,timing,stderr=line=>process.stderr.write(line+'\n')}){
+// specsRoot: from fixTimingSpecsRoot before the host started; null = not timed.
+export function recordFixStepTiming({config,specsRoot,timing,stderr=line=>process.stderr.write(line+'\n')}){
   try{
+    if(specsRoot===null)return false;
     const data=fixStepTimingRow(timing??{});
     const runId=config?.identity?.runId;
     if(!data||typeof runId!=='string')return false;
-    appendFixStepTiming(fixTimingSpecsRoot(config,planCwd),runId,{phase:'complete',...data});
+    appendFixStepTiming(specsRoot,runId,{phase:'complete',...data});
     return true;
   }catch{
     try{stderr('[drive] 步骤计时没有记上；修复结果不受影响');}catch{}
