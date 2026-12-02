@@ -287,3 +287,35 @@ test('问题7: 旧会话（无 correctionDiscard）照旧不作废 prd_correct�
   assert.equal(fs.readFileSync(file,'utf8'),before);
   await legacy.close();
 });
+
+// Review r1 A3: a host reopened without the correction permissions must refuse before the discard is
+// written, and keep the pending operation (no discard spent, nothing cleared).
+test('问题7 r1-A3: 缺修正权限时先拒绝，作废不落盘、待恢复操作保留',{timeout:60000},async t=>{
+  const {dir,c,runId,resolution}=await refusedCorrection(t);await c.close();
+  const file=path.join(dir,'.reviews/prd-sessions',runId,'state.json'),before=fs.readFileSync(file,'utf8');
+  const limited=await client(t,dir,refusedCorrectionResponder().respond,{session:runId,change:false});
+  const refused=await limited.request('resume',{resolution});
+  assert.equal(refused.result?.reason,'prd_correction_not_enabled',JSON.stringify(refused));
+  assert.equal(fs.readFileSync(file,'utf8'),before);
+  assert.equal(JSON.parse(before).active.request.operation,'correct_findings');
+  await limited.close();
+});
+
+// Review r1 A4: once the discards for prd_correct are spent the guidance stops offering one.
+test('问题7 r1-A4: 作废次数用完后，指引改为说明已达上限并给出 cancel 出路',{timeout:90000},async t=>{
+  const {c,runId,refused,resolution,dir}=await refusedCorrection(t);
+  assert.match(refused.result.guidance.nextStep,/discard:true/);
+  let last=resolution;
+  for(let index=0;index<2;index++){
+    const again=await c.request('resume',{resolution:last});
+    assert.equal(again.result?.reason,'prd_correction_mechanics_failed',JSON.stringify(again));
+    const call=stateOf(dir,runId).active.calls.at(-1);last={...resolution,callId:call.callId,requestDigest:call.requestDigest};
+    if(index===0)assert.match(again.result.guidance.nextStep,/discard:true/);
+    else{
+      assert.doesNotMatch(again.result.guidance.nextStep,/discard:true/);
+      assert.match(again.result.guidance.summary,/上限/);assert.match(again.result.guidance.nextStep,/cancel/);
+    }
+  }
+  assert.equal((await c.request('resume',{resolution:last})).result?.reason,'prd_answer_discard_limit');
+  await c.close();
+});

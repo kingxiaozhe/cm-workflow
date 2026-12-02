@@ -240,6 +240,21 @@ test('问题7: 修正预检与 prd_correct 同一检查；被拒证明只在存�
   assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:proposal(true)}),{code:'prd_correction_recovery_required'});
 });
 
+// Review r1 A2: only an actual mechanical refusal of the proposal qualifies; a check that could not
+// run (damaged task-scope record) or another refusal path never lets an answer be discarded.
+test('问题7 r1-A2: 检查自身出错（任务范围记录损坏）或非机械拒收不算被拒，不准作废',t=>{
+  const {args,save}=fixture(t,{stage:'split',finding:true,scoped:true});save();
+  const documents=args.artifacts.map(item=>({path:item.path,content:item.path.endsWith('/tasks.md')?'- [ ] T-001: Guide'
+    :fs.readFileSync(path.join(args.specs,item.path),'utf8')+(item.path.endsWith('/design.md')?'\nClarified':'')}));
+  const proposal={decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:['1.guide/design.md','1.guide/tasks.md']}],documents};
+  const input={specs:args.specs,stage:'split',feature:'1.guide'};
+  // Not the mechanics: an incomplete decision list is refused on another path.
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal:{...proposal,decisions:[]}}),{code:'prd_correction_recovery_required'});
+  const record=path.join(args.specs,'.reviews/prd-guide-task-scope.json');
+  fs.chmodSync(record,0o600);fs.writeFileSync(record,'{"damaged":true}',{mode:0o600});
+  assert.throws(()=>assertPrdCorrectionRefused({...input,proposal}),{code:'prd_correction_recovery_required'});
+});
+
 // F2: a saved correction whose single check fails must still reach the human.
 async function failedCorrectionFixture(t,{mechanical=false,scopeDropped=false}={}){
   const f=fixture(t,{stage:'split',finding:true,scoped:scopeDropped});f.save();let calls=0;

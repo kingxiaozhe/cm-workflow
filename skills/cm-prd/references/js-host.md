@@ -100,7 +100,7 @@ JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处
    处置未完成、blocked或漂移不能生成任务；升级项保留到摘要供人裁决，不补审。
 3. split为原10.6必需审查；每feature每stage只一轮。用review_findings读取原结果，
    correct_findings让JS归档并保存提案，再将返回的packageDigest/decisions/artifacts交review_disposition。
-   驾驶员发送前先跑与宿主同一修正检查，失败只报文件名与规则码。新会话里提案被机械检查拒收（`prd_correction_mechanics_failed`，带 `failedChecks`）且未写存档时，修好后用 resume `discard:true` 重问一次（同类最多 2 次）；旧会话不变。
+   驾驶员发送前先跑与宿主同一修正检查，失败只报文件名与规则码。新会话里提案被机械检查拒收（`prd_correction_mechanics_failed`，带 `failedChecks`）且未写存档时，修好后用 resume `discard:true` 重问一次（只带 resolution；需 `--allow-spec-write` 与 `--allow-review-write`；同类最多 2 次，用完改 cancel 重开）。检查本身出错不算拒收，不能作废；旧会话不变。
    split可按原发现修改requirements.md、design.md及任务文件；先保存，再由JS重跑原自检，失败或unknown不能重调。
    review_disposition须包含原packageDigest、逐项decisions和完整artifacts（含新requirements.md、design.md的SHA），无发现也须原回执。
    回执完成后，其需求与设计的新SHA成为已接受版本；save_draft复用已保存的新稿，不把内存旧稿写回。

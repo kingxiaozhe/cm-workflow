@@ -158,6 +158,9 @@ function load(){
         if(!pending||pending.requestDigest!==v.requestDigest||!nonempty(v.evidence)||Object.hasOwn(v,'result')
           ||!Object.hasOwn(pending,'result')||state.active.calls.at(-1)!==pending||pending.kind==='prd_review')
           stop(2,'discard 只能作废最后一个已记录且被拒的应答（不含 prd_review；prd_correct 由宿主核对未写存档且原答复确被拒收），需要 callId/requestDigest/evidence');
+        // Re-asking prd_correct runs the pending correct_findings, which needs both correction permissions.
+        if(pending.kind==='prd_correct'&&!['--allow-spec-write','--allow-review-write'].every(p=>plan.permissions?.includes(p)))
+          stop(2,'作废重问 prd_correct 需要 --allow-spec-write 与 --allow-review-write');
       }else if(v.abandonReview===true){
         if(!pending||pending.kind!=='prd_review'||pending.requestDigest!==v.requestDigest||!nonempty(v.evidence)||Object.hasOwn(v,'result')
           ||!plan.permissions?.includes('--allow-review-write')||!plan.permissions?.includes('--allow-review-abandon'))
@@ -216,7 +219,10 @@ function load(){
     if(value===undefined)stop(2,`步骤 ${operation} 会反问 ${kind}，但答案文件不存在: ${file}`);
     // Same rule as the host: a stored session keeps its own contract; a new one in new mode drafts.
     const aiDraft=state?prdAiDraftPolicy(state)!==null:admission.mode==='new';
-    validate(kind,value,{stage,change,sources,config,specs,state,request,operation,admission,hostContext:plan.hostContext,aiDraft});return value;
+    // A discard re-asks under the pending operation: its stage/feature live in state.active.request,
+    // never in the resume request (review r1 A1: a resolution-only resume stopped before launch).
+    const asked=operation==='resume'&&request.resolution?.discard===true&&kind==='prd_correct'?state.active.request:request;
+    validate(kind,value,{stage,change,sources,config,specs,state,request:asked,operation,admission,hostContext:plan.hostContext,aiDraft});return value;
   });
   if(asks.includes('prd_self_check')){
     if(!Array.isArray(plan.contextChecks)||plan.contextChecks.length===0)

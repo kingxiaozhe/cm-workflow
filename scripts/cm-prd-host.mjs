@@ -22,7 +22,7 @@ import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {need,shape,json,id,digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {openPrdSession,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
+import {openPrdSession,assertPrdSessionExecutor,MAX_ANSWER_DISCARDS} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {createPrdChange,assertPrdReviewsSettled} from '../runtime/js/cm-prd/change.mjs';
 import {publishPrdReview,inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
@@ -59,7 +59,7 @@ const sessionFailureCodes=new Set(['prd_operation_recovery_required','prd_host_r
   'prd_predecessor_binding','prd_successor_inputs_changed',
   'prd_answer_discard_limit','prd_correction_recovery_required','prd_review_abandon_not_enabled','prd_review_result_publishable',
   'prd_review_abandon_unavailable','prd_review_abandon_limit','prd_review_abandon_reason_required','prd_review_abandon_binding',
-  'prd_correction_recovery_conflict']);
+  'prd_correction_recovery_conflict','prd_correction_not_enabled']);
 
 export async function main(argv=process.argv.slice(2),{input=process.stdin,output=process.stdout,error=process.stderr}={}){
   let bridge,analysis,session,change=null,started=false,closed=false,record;
@@ -351,8 +351,11 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
           // dogfood 2026-12-01 问题 7: a refused original correction is re-asked only when nothing was written.
           const active=session.state.active,target=active?.calls.find(item=>item.callId===request.resolution.callId);
           let refusal=null;
-          if(target?.kind==='prd_correct'&&Object.hasOwn(target,'result')&&active.request.operation==='correct_findings')
+          if(target?.kind==='prd_correct'&&Object.hasOwn(target,'result')&&active.request.operation==='correct_findings'){
+            // Before anything is written: the re-asked correct_findings needs both permissions (review r1 A3).
+            need(specWriteEnabled&&reviewEnabled,'prd_correction_not_enabled');
             refusal=assertPrdCorrectionRefused({specs:admission.specs,stage:active.request.stage,feature:active.request.feature,proposal:target.result});
+          }
           const {operation:discardedOperation,kind,callId,evidence}=session.discardAnswer(request.resolution,{correctionRefused:refusal!==null});
           record({event:'decision',phase:'recovery',data:{operation:discardedOperation,kind,callId,evidence,outcome:'answer_discarded',
             ...(refusal?{refusal}:{})}});
@@ -443,9 +446,13 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
           recovery:status().recovery,completionAuthorized:false};
         // dogfood 2026-12-01 问题 7: say which checks refused the correction (codes and file names only) and the exit.
         if(cause?.code==='prd_correction_mechanics_failed'&&Array.isArray(cause.failedChecks)){
-          const recovery=status().recovery,last=recovery?.calls.at(-1);
+          const recovery=status().recovery,last=recovery?.calls.at(-1),stored=session.state;
+          const spent=(stored.discardedAnswers??[]).filter(item=>item.kind==='prd_correct').length>=MAX_ANSWER_DISCARDS;
           return {status:'blocked',reason:cause.code,failedChecks:cause.failedChecks,recovery,
-            ...(last?.kind==='prd_correct'&&session.state.correctionDiscard!==undefined?{guidance:{
+            ...(last?.kind==='prd_correct'&&stored.correctionDiscard!==undefined?{guidance:spent?{
+              summary:`修正稿没过机械检查，宿主没有写任何规格文件；本会话作废重问 prd_correct 已达上限（${MAX_ANSWER_DISCARDS} 次）。`,
+              nextStep:'不能再重问。用 cancel 结束本会话，再以新会话重走修正；或由人核对 failedChecks 后决定。',
+              authorizationGranted:false}:{
               summary:'修正稿没过机械检查，宿主没有写任何规格文件。',
               nextStep:`按 failedChecks 修好修正稿，再发 resume，resolution 填 {callId:${last.callId},requestDigest:${last.requestDigest},discard:true,evidence:原因}，宿主会重问一次 prd_correct。`,
               authorizationGranted:false}}:{}),completionAuthorized:false};

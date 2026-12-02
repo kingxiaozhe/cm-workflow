@@ -67,11 +67,13 @@ export function assertPrdCorrectionRefused({specs,stage,feature,proposal}){
   need(readCmInitSource(specs,originalArchive(stage,feature))===null,'prd_correction_recovery_required');
   const review=inspectPrdFindings({specs,stage,feature});
   need(review.gate.outcome==='resume_disposition'&&review.verdict!=='blocked','prd_correction_recovery_required');
-  let refused=null;
+  // Only the mechanics' own verdict on the proposal (failedChecks is attached there and nowhere else);
+  // a check that could not run or another refusal path never qualifies (review r1 A2).
+  let refused=false;
   try{inspectProposal(specs,review,json(proposal,256*1024));}
-  catch(error){refused=typeof error?.code==='string'?error.code:null;}
-  need(refused!==null,'prd_correction_recovery_required');
-  return refused;
+  catch(error){refused=error?.code==='prd_correction_mechanics_failed'&&Array.isArray(error.failedChecks)&&error.failedChecks.length>0;}
+  need(refused,'prd_correction_recovery_required');
+  return 'prd_correction_mechanics_failed';
 }
 
 export function createPrdCorrectionOwner({correct}){

@@ -98,7 +98,7 @@ test('real host: start, draft, read-only status, and a command-backed self-check
 });
 // dogfood 2026-12-01 问题 7: the driver runs the host's own correction inspection before launch,
 // so a proposal the host would record and then refuse never reaches the session.
-test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前就拦下并只报文件名与规则码',async t=>{
+async function correctionFixture(t){
   const {preparePrdReview}=await import('../runtime/js/cm-prd/review-preparation.mjs');
   const {publishPrdReview}=await import('../runtime/js/cm-prd/review-publication.mjs');
   const {claimPrdReview}=await import('./cm-prd-review-gate.mjs');
@@ -115,9 +115,14 @@ test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前�
     response:{reviewer:'codex-subagent',contextId:'reviewer',independent:true,at:'2026-09-08T00:00:00.000Z',
       result:{verdict:'changes_requested',packageDigest:prepared.packageDigest,examinedPaths:documents.map(doc=>`${feature}/${doc.path}`).sort(),
         findings:[{id:'R1',severity:'P2',path:`${feature}/design.md`,message:'Clarify design',evidence:'Synthetic'}],summary:'Synthetic review'}}});
-  f.write('correct.json',{decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:[`${feature}/design.md`,`${feature}/tasks.md`]}],
+  const correction=bad=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:[`${feature}/design.md`,...(bad?[`${feature}/tasks.md`]:[])]}],
     documents:documents.map(doc=>({path:`${feature}/${doc.path}`,content:doc.path==='design.md'?doc.content+'\nSecret clarified text'
-      :doc.path==='tasks.md'?'- [ ] T-001: Update guide':doc.content}))});
+      :bad&&doc.path==='tasks.md'?'- [ ] T-001: Update guide':doc.content}))});
+  return {f,feature,correction};
+}
+test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前就拦下并只报文件名与规则码',async t=>{
+  const {f,feature,correction}=await correctionFixture(t);
+  f.write('correct.json',correction(true));
   const before=fs.readFileSync(f.store(f.plan.session)).toString();
   const run=f.drive('correct_findings',{permissions:['--allow-spec-write','--allow-review-write'],hostContext:'author',
     request:{stage:'split',feature}});
@@ -125,6 +130,35 @@ test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前�
   assert.match(run.stderr,/prd_correction_mechanics_failed.*1\.guide\/tasks\.md task_scope_missing/);
   assert.doesNotMatch(run.stderr,/Secret clarified text/);
   assert.equal(fs.readFileSync(f.store(f.plan.session)).toString(),before,'nothing recorded in the session');
+});
+// Review r1 A1: the documented exit must work through the driver itself. A refused prd_correct
+// recorded by the host (the driver would have stopped this answer) is discarded with a resume that
+// carries only the resolution; the driver checks the re-asked answer against the pending correct_findings.
+test('问题7 r1-A1: 驾驶员只带 resolution 的 resume discard 能重问被拒的 prd_correct',async t=>{
+  const {f,feature,correction}=await correctionFixture(t);
+  const permissions=['--allow-spec-write','--allow-review-write'];
+  const host=spawn(process.execPath,[path.join(root,'scripts/cm-prd-host.mjs'),'serve','--skill-dir',path.join(root,'skills/cm-prd'),
+    '--project',f.project,'--specs',f.project,'--runtime','codex','--allow-log-write','--session',f.plan.session,
+    '--host-context','author',...permissions],{env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(f.dir,'mirror')},stdio:['pipe','pipe','pipe']});
+  t.after(()=>{if(host.exitCode===null)host.kill();});
+  const send=value=>host.stdin.write(JSON.stringify(value)+'\n');let sessionId,refused;
+  for await(const line of createInterface({input:host.stdout})){
+    const message=JSON.parse(line);
+    if(message.type==='host_ready'){sessionId=message.sessionId;send({requestId:'correct',operation:'correct_findings',stage:'split',feature});}
+    else if(message.type==='host_request'){assert.equal(message.kind,'prd_correct');
+      send({type:'host_result',sessionId,callId:message.callId,requestDigest:message.requestDigest,result:correction(true)});}
+    else if(message.requestId==='correct'){refused=message.result;send({type:'host_close',sessionId});}
+  }
+  assert.equal(refused?.reason,'prd_correction_mechanics_failed',JSON.stringify(refused));
+  const call=JSON.parse(fs.readFileSync(f.store(f.plan.session),'utf8')).active.calls.at(-1);
+  f.write('correct.json',correction(false));
+  const run=f.drive('resume',{permissions,hostContext:'author',request:{resolution:{callId:call.callId,requestDigest:call.requestDigest,
+    discard:true,evidence:'修正稿删掉了任务范围'}}});
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(run.json.result.status,'correction_saved',run.stdout);
+  const state=JSON.parse(fs.readFileSync(f.store(f.plan.session),'utf8'));
+  assert.equal(state.active,null);assert.deepEqual(state.discardedAnswers.map(item=>item.kind),['prd_correct']);
+  assert.match(fs.readFileSync(path.join(f.project,feature,'design.md'),'utf8'),/Secret clarified text/);
 });
 test('preflight refuses missing and malformed answers before creating a session',t=>{
   const f=fixture(t);const missing=f.drive('start');assert.equal(missing.status,2);assert.match(missing.stderr,/analyze\.json/);
