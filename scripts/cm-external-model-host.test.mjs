@@ -100,7 +100,7 @@ test('new mode owns a serial lease and a different run ID cannot bypass unfinish
   try{assert.throws(()=>acquireExternalRunGuard({...f.definition,specsDir:otherSpecs}),{code:'external_code_specs_conflict'});}
   finally{process.stderr.write=write;}
   const notice=writes.join('');
-  assert(notice.includes(JSON.stringify(f.definition.specsDir))&&notice.includes('git worktree add')&&notice.includes('不要删除'),notice);
+  assert(notice.includes(JSON.stringify(path.basename(f.definition.specsDir)))&&!notice.includes(f.tmp)&&notice.includes('git worktree add')&&notice.includes('不要删除'),notice);
   let status=await run.host.handle(f.operation('start'));assert.equal(status.state,'awaiting_review');
   const fake=path.join(f.tmp,'fake.mjs');fs.writeFileSync(fake,fs.readFileSync(fake,'utf8').replace("verdict:'approved'","verdict:'invalid'"));
   status=await run.host.handle(f.operation('decision',{packageDigest:status.packageDigest}));assert.equal(status.state,'unknown');f.close();
