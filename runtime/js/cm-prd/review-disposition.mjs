@@ -94,6 +94,15 @@ export function createPrdDispositionOwner({checkContext,canRecoverRecorded=()=>f
     const scopeOptions=prdTaskScopeOptions(input.specs,input.feature);
     if(scopeOptions.scopes)draft.taskScopes=scopeOptions.scopes;
     if(scopeOptions.sessionTasks)draft.sessionTasks=scopeOptions.sessionTasks;
+    // A rule-8 save binds its remaining re-check options too (exemption, evidence check), so the
+    // failed receipt re-verifies under exactly these options (review r1 B1). Rules 1-7 keep the
+    // input byte-for-byte as before, so a check an older version recorded still resumes (review
+    // r2 blocker 1); their receipts re-verify against the record (failed-correction.mjs).
+    if(scopeOptions.sessionEvidence){
+      if(scopeOptions.inapplicableAcceptance)draft.inapplicableAcceptance=scopeOptions.inapplicableAcceptance;
+      draft.sessionEvidence=scopeOptions.sessionEvidence;
+      if(scopeOptions.sessionEvidenceExempt)draft.sessionEvidenceExempt=scopeOptions.sessionEvidenceExempt;
+    }
     draft.mechanicalSelfCheck=checkPrdDraftMechanics(draft,scopeOptions);
     draft=json(draft,256*1024);
     const review=inspectPrdFindings({specs:input.specs,stage:input.stage,feature:input.feature});

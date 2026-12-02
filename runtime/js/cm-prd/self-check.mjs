@@ -3,6 +3,8 @@ import {parseFeatureTaskText,validDependencies,declaredAcceptanceIds,acceptanceD
 import {specLines,taskLines,TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {parseTaskScopes,BOOTSTRAP_FEATURE,sessionTaskProblem,sessionTaskReason} from '../task-scope.mjs';
 import {validateTestCases} from '../../../scripts/validate-test-cases.mjs';
+import {buildAcceptanceContract} from '../cm-ai/acceptance-contract.mjs';
+import {taskAcceptanceText,buildTaskAcceptanceContract} from '../cm-ai/specification-material.mjs';
 import {json,shape,need,digest} from '../cm-ai/effect-contract.mjs';
 
 export function inspectPrdContextCheck(raw,draft){
@@ -72,15 +74,24 @@ function inapplicableAcceptanceIds(source){
 // Rule 5 = rule 4 plus the NOT_APPLICABLE coverage exemption (inapplicableAcceptanceIds below).
 // Rule 6 = rule 3 plus that exemption, for sessions on specs still published under task grammar 2:
 // they cannot take rule 4's grammar-3 reading, yet need the exemption too (Wue specs8, 2026-11-14).
+// Rule 7 = rule 5 plus the first, unreleased session-task evidence check (40806f2, reverted in
+// b839c22; firstSessionEvidenceFindings below). Kept only so what that version recorded recomputes
+// with its own verdicts and wording; no new session binds it.
+// Rule 8 = rule 5 plus the session-task evidence check (sessionEvidenceFindings below): a new
+// `开发: 会话` task must declare, under its own task line, a 必跑检查 that runs a script file checking
+// the walkthrough content, since a lone `test -f 走查文件` left the reviewer only the file's prose
+// (aihot specs12 T-002, 2026-12-01).
 // Rules are therefore feature sets, not a ladder: test them with the predicates below.
-// Reports recorded under rules 1–4 recompute exactly as before.
-export const PRD_SELF_CHECK_RULES=5;
+// Reports recorded under rules 1–7 recompute exactly as before.
+export const PRD_SELF_CHECK_RULES=8;
 export const PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES=6;
-export const ruleReadsGrammar3=rules=>rules===4||rules===5;
-export const ruleExemptsInapplicable=rules=>rules===5||rules===6;
+export const ruleReadsGrammar3=rules=>rules===4||rules===5||rules===7||rules===8;
+export const ruleExemptsInapplicable=rules=>rules===5||rules===6||rules===7||rules===8;
+export const ruleChecksFirstSessionEvidence=rules=>rules===7;
+export const ruleChecksSessionEvidence=rules=>rules===8;
 // Every rule a session, an operation or a recorded report may carry. Earlier rules
 // stay listed explicitly so raising the current one never drops them.
-export const PRD_SELF_CHECK_RULE_VERSIONS=Object.freeze([...new Set([PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,4,3,2,1])]);
+export const PRD_SELF_CHECK_RULE_VERSIONS=Object.freeze([...new Set([PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,7,5,4,3,2,1])]);
 // Task- or dependency-looking lines the parser skips: a task written this way
 // would silently drop out of execution.
 const TASK_LIKE=/^\s*-\s*\[[^\]]*\]\s+(?:~~)?T-/,DEPENDENCY_LIKE=/^\s*-\s*T-\S*\s+依赖(?:\s|$)/;
@@ -136,11 +147,16 @@ export function matchesPrdDraftMechanics(draft,recorded,options={}){
 // `sessionTasks` ([directory...]) likewise applies only what rule 4 adds (tasks.md
 // read as grammar 3, with the session-task checks) to the features whose save
 // recorded rule 4, so a correction cannot move or add a `开发: 会话` mark unnoticed.
-export function checkPrdDraftMechanics(draft,{change=false,previous=null,rules=1,scopes=null,sessionTasks=null,inapplicableAcceptance=null}={}){
+// `sessionEvidence` / `firstSessionEvidence` ([directory...]) do the same for rule 8's and
+// rule 7's session-task evidence checks. `sessionEvidenceExempt` ({directory: {taskId: sha256}})
+// names the session tasks an approval held unchanged (task-scope-record.mjs); a change passes the
+// same map as `scopes[directory].evidence`.
+export function checkPrdDraftMechanics(draft,{change=false,previous=null,rules=1,scopes=null,sessionTasks=null,inapplicableAcceptance=null,
+  sessionEvidence=null,firstSessionEvidence=null,sessionEvidenceExempt=null}={}){
   need(PRD_SELF_CHECK_RULE_VERSIONS.includes(rules),'prd_self_check_rules_invalid');
-  need(sessionTasks===null||Array.isArray(sessionTasks)&&sessionTasks.every(item=>typeof item==='string'),
-    'prd_self_check_rules_invalid');
-  need(inapplicableAcceptance===null||Array.isArray(inapplicableAcceptance)&&inapplicableAcceptance.every(item=>typeof item==='string'),
+  for(const list of [sessionTasks,inapplicableAcceptance,sessionEvidence,firstSessionEvidence])
+    need(list===null||Array.isArray(list)&&list.every(item=>typeof item==='string'),'prd_self_check_rules_invalid');
+  need(sessionEvidenceExempt===null||plainObject(sessionEvidenceExempt)&&Object.values(sessionEvidenceExempt).every(validTaskDigests),
     'prd_self_check_rules_invalid');
   const findings=[],features=[];
   for(const feature of draft.features){
@@ -191,6 +207,14 @@ export function checkPrdDraftMechanics(draft,{change=false,previous=null,rules=1
       if(problems.length)add('task_scope_invalid',{field:`${feature.directory}/tasks.md`,problems:problems.slice(0,10)});
     }
     if(grammar3&&!parsed.error)for(const item of sessionTaskFindings(feature.directory,files.get('tasks.md')))add(item.code,item.reason);
+    const inFeature=list=>list?.includes(feature.directory)===true;
+    if(grammar3&&!parsed.error&&(ruleChecksSessionEvidence(rules)||inFeature(sessionEvidence))){
+      need(scope?.evidence===undefined||validTaskDigests(scope.evidence),'prd_self_check_rules_invalid');
+      for(const item of sessionEvidenceFindings(feature.directory,files.get('tasks.md'),
+        {approved:scope?.evidence??sessionEvidenceExempt?.[feature.directory]??{},
+          requirements:files.get('requirements.md')??'',testCases:files.get('test-cases.json')}))add(item.code,item.reason);
+    }else if(grammar3&&!parsed.error&&(ruleChecksFirstSessionEvidence(rules)||inFeature(firstSessionEvidence)))
+      for(const item of firstSessionEvidenceFindings(feature.directory,files.get('tasks.md'),{exempt:scope?.exempt??[]}))add(item.code,item.reason);
     if(files.has('test-cases.json')){
       let cases;try{cases=JSON.parse(files.get('test-cases.json'));}catch{add('test_cases_invalid');}
       if(cases){
@@ -224,4 +248,92 @@ export function sessionTaskFindings(directory,source,{grammar=TASK_GRAMMAR}={}){
   const problem=sessionTaskProblem(parsed.tasks,parseTaskScopes(source,{grammar}).sessions,parsed.dependencies);
   return problem?[{feature:directory,code:problem.code,reason:{field:`${directory}/tasks.md`,tasks:problem.tasks,
     ...(problem.dependents?{dependents:problem.dependents}:{}),expected:sessionTaskReason(problem)}}]:[];
+}
+
+// Rule 8: each `开发: 会话` task must declare, on a line of its own block (taskAcceptanceText), a
+// `必跑检查:` command that runs a script file (runsScriptFile) and that cm-ai's strict contract
+// (buildTaskAcceptanceContract over the same tasks, requirements and cases) enables and keeps as a
+// required command. 运行/执行/必跑命令 lines and scripts declared only under a linked AC do not count:
+// cm-ai may run those, but the task itself has to name its walkthrough check (review r1 B2, r3 B2).
+// Existence probes, listings, inline code (`-e`/`-c`), syntax checks and test runners are not
+// walkthrough checks (review r1 B3); what the script checks is left to review.
+// `approved` ({taskId: sha256}) exempts only a task an approval already held as a session task and
+// whose block is byte-for-byte unchanged (sessionTaskDigest; review r1 B4).
+const SCRIPT_ENGINES=new Map([['sh',/\.sh$/],['bash',/\.sh$/],['node',/\.(?:mjs|cjs|js)$/],['python',/\.py$/],['python3',/\.py$/]]);
+const relativeFile=value=>typeof value==='string'&&!value.startsWith('-')&&!value.startsWith('/')
+  &&value.replace(/^\.\//,'').split('/').every(part=>part&&part!=='.'&&part!=='..');
+// A `./` command must itself be a script file (review r1 #3: `./tools/node --check x.js` is a syntax check).
+const SCRIPT_FILE=/\.(?:sh|mjs|cjs|js|py)$/;
+export const runsScriptFile=argv=>/^\.\/[^\s]+$/.test(argv[0])&&relativeFile(argv[0])&&SCRIPT_FILE.test(argv[0])
+  ||SCRIPT_ENGINES.has(argv[0])&&relativeFile(argv[1])&&SCRIPT_ENGINES.get(argv[0]).test(argv[1]);
+export const SESSION_EVIDENCE_HINT='在会话任务自己下面写一行 - 必跑检查: `sh scripts/check-{功能}-walkthrough.sh`（也可 node/python3 执行脚本文件；脚本列入本任务或更早任务的范围）。'
+  +'脚本核对走查文件里本任务的每个 AC 编号都有观察记录，且记录引用的截图或日志路径真实存在，缺一项就非零退出；'
+  +'只写「运行:」或只在关联 AC 下写脚本都不算；`test -f`、`ls`、`grep`、`node -e`、`sh -c` 包装和 `--check` 语法检查也不算';
+// The task's own block only: lines under its task line, not a separate 验证要求 section (review r1 #2).
+function ownTaskBlock(source,taskId){
+  const kept=[];let owner=null,ownerIndent=0;
+  for(const {body,declaration} of taskLines(source,{grammar:TASK_GRAMMAR})){
+    const indent=/^[ \t]*/.exec(body)[0].length;
+    if(declaration){owner=declaration.id;ownerIndent=indent;}
+    // A heading ends the block at any indent, as task-scope.mjs reads it (review r2 #1).
+    else if(body.trim()&&owner!==null&&(indent<=ownerIndent||/^\s*#/.test(body)))owner=null;
+    if(owner===taskId&&body.trim())kept.push(body);
+  }
+  return kept.join('\n');
+}
+// Both the block and what cm-ai reads for the task: moving a line between them is a change (review r1 #4).
+export const sessionTaskDigest=(source,taskId)=>digest({block:ownTaskBlock(source,taskId),acceptance:taskAcceptanceText(source,taskId)});
+const plainObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+// {taskId: sha256}, the per-feature shape of sessionEvidenceExempt.
+export const validTaskDigests=value=>plainObject(value)
+  &&Object.entries(value).every(([id,sha])=>/^T-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)&&typeof sha==='string'&&/^[0-9a-f]{64}$/.test(sha));
+// The commands cm-ai itself takes from each unfenced `必跑检查:` line of the task's own block, read
+// alone: a line cm-ai rejects (prose around the command, shell syntax) yields none, even when the same
+// argv reaches the contract from a linked AC (review r1 #1).
+function ownEvidenceCommands(source,taskId){
+  const commands=[];
+  for(const {body,fenced} of taskLines(ownTaskBlock(source,taskId),{grammar:TASK_GRAMMAR})){
+    if(fenced||!/^必跑检查\s*[:：]/.test(body.trim().replace(/^(?:[-*+]|\d+[.)])\s+/,'')))continue;
+    const line=buildAcceptanceContract({taskId,taskText:body.trim(),requirementsText:'',explicitOnly:true});
+    if(line)commands.push(...line.requiredCommands);
+  }
+  return commands;
+}
+export function sessionEvidenceFindings(directory,source,{approved={},requirements='',testCases}={}){
+  const parsed=parseFeatureTaskText(source,{grammar:TASK_GRAMMAR});
+  if(parsed.error)return [];
+  const missing=[];
+  for(const taskId of parseTaskScopes(source,{grammar:TASK_GRAMMAR}).sessions){
+    if(parsed.tasks.some(task=>task.id===taskId&&task.dropped))continue;
+    if(Object.hasOwn(approved,taskId)&&approved[taskId]===sessionTaskDigest(source,taskId))continue;
+    // A contract cm-ai could not build (e.g. unreadable test cases) enables no check here either.
+    let contract=null;
+    try{contract=buildTaskAcceptanceContract({texts:{'tasks.md':source,'requirements.md':requirements,
+      ...(testCases===undefined?{}:{'test-cases.json':testCases})},taskId});}catch{contract=null;}
+    const required=new Set((contract?.requiredCommands??[]).map(argv=>JSON.stringify(argv)));
+    if(!ownEvidenceCommands(source,taskId).some(argv=>runsScriptFile(argv)&&required.has(JSON.stringify(argv))))missing.push(taskId);
+  }
+  return missing.length?[{feature:directory,code:'session_task_evidence_missing',
+    reason:{field:`${directory}/tasks.md`,tasks:missing,expected:SESSION_EVIDENCE_HINT}}]:[];
+}
+
+// Rule 7 (40806f2, never released): verbatim, so its recorded sessions, scope records and reports
+// recompute as that version computed them (review r2 blocker 2, r3 blocker 2).
+const EXISTENCE_PROBES=new Set(['test','[','ls','stat']);
+const existenceOnly=argv=>EXISTENCE_PROBES.has(argv[0])
+  ||['sh','bash'].includes(argv[0])&&argv[1]==='-c'&&EXISTENCE_PROBES.has(argv[2]);
+const FIRST_SESSION_EVIDENCE_HINT='在会话任务下写一行 - 必跑检查: `sh scripts/check-{功能}-walkthrough.sh`（脚本列入本任务或更早任务的范围）。'
+  +'脚本核对走查文件里本任务的每个 AC 编号都有观察记录，且记录引用的截图或日志路径真实存在，缺一项就非零退出；'
+  +'`test -f`、`ls` 这类只看走查文件在不在的命令不算';
+function firstSessionEvidenceFindings(directory,source,{exempt=[]}={}){
+  const parsed=parseFeatureTaskText(source,{grammar:TASK_GRAMMAR});
+  if(parsed.error)return [];
+  const known=new Set(exempt),missing=[];
+  for(const taskId of parseTaskScopes(source,{grammar:TASK_GRAMMAR}).sessions){
+    if(known.has(taskId)||parsed.tasks.some(task=>task.id===taskId&&task.dropped))continue;
+    const commands=buildAcceptanceContract({taskId,taskText:taskAcceptanceText(source,taskId),requirementsText:''}).requiredCommands;
+    if(!commands.some(argv=>!existenceOnly(argv)))missing.push(taskId);
+  }
+  return missing.length?[{feature:directory,code:'session_task_evidence_missing',
+    reason:{field:`${directory}/tasks.md`,tasks:missing,expected:FIRST_SESSION_EVIDENCE_HINT}}]:[];
 }
