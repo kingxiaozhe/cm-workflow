@@ -121,7 +121,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const rawMode=input.isTTY&&typeof input.setRawMode==='function';
     if(rawMode)input.setRawMode(true);
     try{await serveCmAiHost({host,input,output,toolBridge:bridge,inputLimit});}
-    finally{if(rawMode)input.setRawMode(false);}
+    finally{if(rawMode)input.setRawMode(false);await stepTimer?.flush(2000);}
     return 0;
   }catch(cause){
     const code=typeof cause?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(cause.code)?cause.code:'fix_host_failed';

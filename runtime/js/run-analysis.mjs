@@ -122,9 +122,13 @@ function repetitionReport(rows){
 // the session), session time inside the call (diagnosis/edits it answered), and
 // the gap before the call (session work between calls, or waiting for a person).
 const FIX_TOKEN=/^[a-z0-9_]{1,80}$/,FIX_RUN=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const fixRunId=value=>typeof value==='string'&&FIX_RUN.test(value);
+// Exactly what the writer emits (toISOString), so impossible dates never pass.
+const fixInstant=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+  &&Number.isFinite(Date.parse(value))&&new Date(Date.parse(value)).toISOString()===value?Date.parse(value):null;
 const ms=value=>Number.isSafeInteger(value)&&value>=0;
 function validFixStep(row,runId){
-  const start=timestamp(row.started_at),end=timestamp(row.ended_at);
+  const start=fixInstant(row.started_at),end=fixInstant(row.ended_at);
   const waits=row.session_waits;
   if(row.schema!==1||row.run_id!==runId||typeof row.operation!=='string'||!FIX_TOKEN.test(row.operation)
     ||!['returned','failed'].includes(row.outcome)||row.stage_after!==null&&!(typeof row.stage_after==='string'&&FIX_TOKEN.test(row.stage_after))
@@ -135,7 +139,7 @@ function validFixStep(row,runId){
   return {operation:row.operation,outcome:row.outcome,start,end,wait:row.session_wait_ms};
 }
 function fixStepReport(rows,fixTiming){
-  const runIds=[...new Set(rows.filter(row=>row.workflow==='cm-fix'&&FIX_RUN.test(row.run_id)).map(row=>row.run_id))];
+  const runIds=[...new Set(rows.filter(row=>row.workflow==='cm-fix'&&fixRunId(row.run_id)).map(row=>row.run_id))];
   const operations=new Map();let invalid=0,overlaps=0,runs=0,hostMs=0,sessionMs=0,gapMs=0;
   for(const runId of runIds){
     const timing=fixTiming?.[runId];if(!timing)continue;
@@ -214,7 +218,7 @@ export function inspectRunAnalysis({specs,runId=null}){
   let count=0;
   const rows=readStableLogRows(path.join(specs,'运行日志.jsonl'),()=>{if(++count>MAX_ROWS)fail();return true;},'run_analysis_log_unavailable',{maxBytes:MAX_BYTES});
   const fixTiming=Object.create(null);
-  for(const row of rows)if(row?.workflow==='cm-fix'&&FIX_RUN.test(row.run_id)&&(runId===null||row.run_id===runId)&&!fixTiming[row.run_id])
+  for(const row of rows)if(row?.workflow==='cm-fix'&&fixRunId(row.run_id)&&(runId===null||row.run_id===runId)&&!fixTiming[row.run_id])
     fixTiming[row.run_id]=readFixStepTiming(fs.realpathSync(specs),row.run_id);
   return analyzeRunRows(rows,{runId,fixTiming});
 }

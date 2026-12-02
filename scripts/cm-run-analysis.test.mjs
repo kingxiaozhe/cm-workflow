@@ -160,7 +160,7 @@ test('actual check reuse producer writes the row the analysis counts',async t=>{
 
 const fixRun={run_id:'run-fix',workflow:'cm-fix',event:'run_start'};
 const fixStep=(operation,start,end,extra={})=>{
-  const started=`2026-01-01T00:${start}Z`,ended=`2026-01-01T00:${end}Z`;
+  const started=`2026-01-01T00:${start}.000Z`,ended=`2026-01-01T00:${end}.000Z`;
   return {schema:1,run_id:'run-fix',operation,stage_after:null,outcome:'returned',started_at:started,ended_at:ended,
     duration_ms:Date.parse(ended)-Date.parse(started),session_wait_ms:0,session_waits:{},...extra};
 };
@@ -183,8 +183,9 @@ test('cm-fix step timing rejects malformed rows, reports them and never counts a
     fixStep('repair','00:00','01:00',{session_wait_ms:70000,session_waits:{fix_repair:70000}}),
     fixStep('repair','00:00','01:00',{session_wait_ms:10,session_waits:{fix_repair:9}}),
     fixStep('repair','00:00','01:00',{run_id:'other'}),fixStep('repair','00:00','01:00',{schema:2}),
-    fixStep('repair','00:00','01:00',{stage_after:'Bad Stage'})],2);
-  assert.equal(f.status,'partial');assert.equal(f.invalidRows,10);assert.equal(f.overlappingCalls,1);assert.equal(f.gapMs,0);
+    fixStep('repair','00:00','01:00',{stage_after:'Bad Stage'}),fixStep('repair','00:00','01:00',{started_at:'2026-02-30T00:00:00.000Z'}),
+    fixStep('repair','00:00','01:00',{started_at:'2026-01-01T00:00:00Z'})],2);
+  assert.equal(f.status,'partial');assert.equal(f.invalidRows,12);assert.equal(f.overlappingCalls,1);assert.equal(f.gapMs,0);
   const onlyBad=fixReport([],1);assert.equal(onlyBad.status,'invalid');
   assert.ok(runAnalysisLines(analyzeRunRows([fixRun],{fixTiming:{'run-fix':{rows:[],invalidLines:1}}})).some(line=>line.includes('无效记录 1 条')));
   assert.equal(analyzeRunRows([]).fixSteps.status,'unavailable');
@@ -204,8 +205,11 @@ test('actual cm-fix host timing writes its own file, never the run log, and neve
     runRegression:()=>{clock+=5000;throw failure;}};
   const host=createFixHost({owner,config:{},permissions:['--allow-reproduction','--allow-repair','--allow-regression'],stepTimer:timer});
   assert.deepEqual(await host.handle({requestId:'r1',operation:'repair'}),{stage:'regression_required'});
+  // The row is appended after the reply, off the host's reply path.
+  assert.equal(fs.existsSync(timer.file),false);await timer.flush();assert.equal(fs.existsSync(timer.file),true);
   clock+=60000;
   await assert.rejects(host.handle({requestId:'r2',operation:'regression'}),error=>error===failure);
+  await timer.flush();
   const log=fs.readFileSync(path.join(dir,'运行日志.jsonl'),'utf8');
   assert.ok(!log.includes('fix_repair')&&log.trim().split('\n').length===1);
   const rows=fs.readFileSync(timer.file,'utf8').trim().split('\n').map(JSON.parse);
@@ -216,8 +220,35 @@ test('actual cm-fix host timing writes its own file, never the run log, and neve
   // A partial last line only loses that line; a broken timing dir never changes a result.
   fs.appendFileSync(timer.file,'{"schema":1,"run_');
   assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.invalidRows,1);
+  // The next append starts on its own line, so the partial line never swallows it.
+  clock+=1000;await host.handle({requestId:'r2b',operation:'repair'}).catch(()=>{});await timer.flush();
+  const after=inspectRunAnalysis({specs:dir}).fixSteps;assert.equal(after.invalidRows,1);
+  assert.equal(after.operations.reduce((n,x)=>n+x.calls,0),3);
   const blocked=path.join(dir,'blocked');fs.writeFileSync(blocked,'');
-  const broken=createFixStepTimer({specsRoot:blocked,runId:'run-fix-host'});
+  const broken=createFixStepTimer({specsRoot:path.join(blocked,'missing'),runId:'run-fix-host'});
+  assert.equal(broken,null);
   const hostBroken=createFixHost({owner:{repair:()=>({stage:'x'})},config:{},permissions:['--allow-reproduction','--allow-repair'],stepTimer:broken});
   assert.deepEqual(await hostBroken.handle({requestId:'r3',operation:'repair'}),{stage:'x'});
+});
+test('cm-fix step timing never writes through links and keeps legacy logs readable',async t=>{
+  const dir=fixture(t,[{...fixRun,run_id:'run-a',at:'2026-01-01T00:00:00Z'},{workflow:'cm-fix',run_id:{toString:null},event:'legacy'}]);
+  const {createFixStepTimer}=await import('../runtime/js/cm-fix/step-timing.mjs');
+  const log=path.join(dir,'运行日志.jsonl'),original=fs.readFileSync(log,'utf8');
+  const step=async timer=>{await timer.time('repair',async()=>({stage:'x'}));await timer.flush();};
+  // A hard link to the authoritative log is refused; the log keeps its bytes.
+  const a=createFixStepTimer({specsRoot:dir,runId:'run-a'});fs.mkdirSync(path.dirname(a.file),{recursive:true});
+  fs.linkSync(log,a.file);await step(a);assert.equal(fs.readFileSync(log,'utf8'),original);fs.rmSync(a.file);
+  // A dangling symlink is never followed to create its target.
+  const target=path.join(dir,'outside.jsonl');fs.symlinkSync(target,a.file);await step(a);
+  assert.equal(fs.existsSync(target),false);fs.rmSync(a.file);
+  // A redirected timing directory creates nothing at its target.
+  const outside=fs.mkdtempSync(path.join(os.tmpdir(),'cm-timing-out-'));t.after(()=>fs.rmSync(outside,{recursive:true,force:true}));
+  fs.rmSync(path.dirname(a.file),{recursive:true});fs.symlinkSync(outside,path.dirname(a.file));await step(a);
+  assert.deepEqual(fs.readdirSync(outside),[]);
+  assert.equal(inspectRunAnalysis({specs:dir}).fixSteps.invalidRows,1);
+  // A malformed legacy run id is skipped, as before, not a crash.
+  assert.deepEqual(inspectRunAnalysis({specs:dir,runId:'run-a'}).runs,['run-a']);
+  // Relative specs roots resolve like the owner's.
+  const cwd=process.cwd();t.after(()=>process.chdir(cwd));process.chdir(path.dirname(dir));
+  assert.equal(createFixStepTimer({specsRoot:path.basename(dir),runId:'run-b'})?.file,path.join(dir,'.reviews','fix-step-timing','run-b.jsonl'));
 });
