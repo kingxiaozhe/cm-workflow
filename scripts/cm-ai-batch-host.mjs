@@ -21,11 +21,11 @@ import {identifyApprovedBootstrapFeature} from '../runtime/js/cm-ai/bootstrap-fe
 import {readControlPolicyFile} from '../runtime/js/cm-ai/control-policy.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 
-const usage='cm-ai-batch-host.mjs serve --config PATH --host-context ID --allow-development --review-config PATH (required for a new batch; later launches pass the same file) [--execution-optimizations] [--external-models [--external-models-config PATH]] [--runtime codex|claude] [--input-limit BYTES] [--allow-qa] [--rerun-unknown-qa | --rerun-blocked-qa [--qa-environment-failure REASON]] [--allow-develop-redo FEATURE/TASK]... [--allow-abandon-effect FEATURE/TASK]... [--allow-abandon-review FEATURE/TASK]... [--allow-bootstrap-review-recovery FEATURE/TASK]... [--verification-precheck] [--browser-qa available|unavailable] [--protected-conversation-config PATH | --protected-config PATH] [--allow-provider-development FEATURE/TASK:1|2]... [--hold-revision FEATURE/TASK]...';
+const usage='cm-ai-batch-host.mjs serve --config PATH --host-context ID --allow-development --review-config PATH (required for a new batch; later launches pass the same file) [--execution-optimizations] [--external-models [--external-models-config PATH]] [--runtime codex|claude] [--review-runtime codex|claude] [--input-limit BYTES] [--allow-qa] [--rerun-unknown-qa | --rerun-blocked-qa [--qa-environment-failure REASON]] [--allow-develop-redo FEATURE/TASK]... [--allow-abandon-effect FEATURE/TASK]... [--allow-abandon-review FEATURE/TASK]... [--allow-bootstrap-review-recovery FEATURE/TASK]... [--verification-precheck] [--browser-qa available|unavailable] [--protected-conversation-config PATH | --protected-config PATH] [--allow-provider-development FEATURE/TASK:1|2]... [--hold-revision FEATURE/TASK]...';
 const safeCode=error=>typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(error.code)?error.code:'batch_host_failed';
 // Operator-facing reasons the batch owner writes itself (R4); others stay redacted.
-const REASONED=new Set(['batch_resources_open','legacy_preflight_cache_invalid','batch_qa_cadence_changed','batch_member_store_unreadable',...EXECUTOR_REASON_CODES]);
-const boundedReason=error=>REASONED.has(error?.code)&&typeof error.reason==='string'&&error.reason.length<=8192&&!/[\r\n\0]/.test(error.reason)?error.reason:null;
+const REASONED=new Set(['batch_resources_open','tool_preflight_missing','legacy_preflight_cache_invalid','batch_qa_cadence_changed','batch_member_store_unreadable',...EXECUTOR_REASON_CODES]);
+const boundedReason=error=>REASONED.has(error?.code)&&typeof error.reason==='string'&&Buffer.byteLength(error.reason,'utf8')<=8192&&!/[\r\n\0]/.test(error.reason)?error.reason:null;
 const actionFlags=new Map(Object.entries(BATCH_MEMBER_ACTIONS).map(([name,{flag}])=>[flag,name]));
 // Single-task recovery inputs a batch cannot take: each member's fingerprint binds
 // the whole batch workflow map, and a member cannot be rebound alone.
@@ -34,6 +34,20 @@ const UNSUPPORTED={'--revise-qa-config':'batch_qa_revision_unavailable','--qa-co
 const UNSUPPORTED_REASON={batch_qa_revision_unavailable:'批次不能修订单个成员的 QA 配置：每个成员的运行指纹绑定整批 workflows，改一个成员会让其他成员都无法恢复，单任务宿主也打不开批次成员运行。出口：QA 环境问题用 --rerun-blocked-qa（必要时加 --qa-environment-failure 原因）；确需改 QA 命令，取消本批次后用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务',
   batch_spec_rebind_unavailable:'批次成员不能换绑规格。出口：还原这些规格改动并重新批准后继续本批次；或取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务'};
 
+// Which launch input picked a batch member's reviewer, for a tool_preflight_missing reason.
+// --review-runtime (#302) is refused with --protected-config and --external-models, so those
+// batches are never told to add it (Codex round 4).
+export function batchReviewerNote({runtime,reviewRuntime,protectedBatch,externalModels}){
+  const host=runtime??'codex，未传时的缺省值';
+  if(protectedBatch&&externalModels)return '。本批次带 --protected-config 且已冻结外部模型：所有成员的审查端都是项目 roles 声明的审查方'
+    +'（上面已写明本成员实际是哪一端），这类批次不能用 --review-runtime';
+  if(protectedBatch)return '。本批次带 --protected-config：provider 开发的成员与 v2 provider 批次里由会话开发的成员，审查端是项目 roles 声明的审查方；'
+    +`legacy 受保护批次里其余由会话开发的成员，审查端是宿主 --runtime（本次 ${host}）。上面已写明本成员实际是哪一端；受保护批次不能用 --review-runtime`;
+  if(externalModels)return `。本批次已冻结外部模型：审查端是宿主 --runtime（本次 ${host}），这类批次不能用 --review-runtime`;
+  if(reviewRuntime!==null)return `。本批次用 --review-runtime ${reviewRuntime} 选审查端：当前会话开发的成员由 ${reviewRuntime} 审查`;
+  return `。本批次没传 --review-runtime：当前会话开发的成员，审查端就是宿主 --runtime（本次 ${host}）；`
+    +'要由另一端审查，只能在新批次启动时加 --review-runtime（须与项目 roles 一致，不能与 --protected-config、--external-models 同用，开跑后不能补加或改值）';
+}
 export async function serveHostTransport(options,rawInputLimit,serve=serveCmAiHost){
   return serve({...options,inputLimit:parseHostInputLimit(rawInputLimit)});
 }
@@ -179,6 +193,10 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const stat=fs.lstatSync(argv[2]);need(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<=64*1024,'invalid_batch_config');
     const bundle=json(JSON.parse(fs.readFileSync(argv[2],'utf8')));shape(bundle,['batch','workflows',...(Object.hasOwn(bundle,'bootstraps')?['bootstraps']:[])]);
     const {batch,workflows,bootstraps=null}=bundle;need(Array.isArray(batch.tasks),'invalid_batch_config');
+    // reviewRuntime is added by this host from --review-runtime only; a bundle that carries it
+    // would bind a reviewer into the plan digest that no member actually uses.
+    if(Object.hasOwn(batch,'reviewRuntime'))throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+      reason:'批次配置文件不能写 reviewRuntime；审查端只用启动参数 --review-runtime 选择'});
     need(workflows!==null&&typeof workflows==='object'&&!Array.isArray(workflows),'invalid_batch_config');
     const keys=batch.tasks.map(task=>`${task.feature}/${task.taskId}`);
     // Grammar 3 execution table (batch-plan.mjs; validated again by createCmAiBatch): the
@@ -192,7 +210,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     }
     need(keys.length===Object.keys(workflows).length&&keys.every(key=>Object.hasOwn(workflows,key)),'workflow_task_mismatch');
     for(const key of keys)if(workflows[key]!==null)validateHostWorkflowConfiguration(workflows[key]);
-    let review=null,allowQa=false,allowBootstrap=false,runtime=null,protection=null,providerConfig=null,browserQaFlag,inputLimitRaw;
+    let review=null,allowQa=false,allowBootstrap=false,runtime=null,reviewRuntime=null,protection=null,providerConfig=null,browserQaFlag,inputLimitRaw;
     let rerunUnknownQa=false,rerunBlockedQa=false,verificationPrecheck=false,qaEnvironmentFailure=null;const developments=new Map(),holds=new Set();
     const memberActions=Object.fromEntries(Object.keys(BATCH_MEMBER_ACTIONS).map(name=>[name,[]]));
     let externalEnabled=false,externalFile,executionPolicyEnabled=false;
@@ -240,6 +258,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       else if(name==='--runtime'){
         need(runtime===null&&['codex','claude'].includes(argv[index+1]),'invalid_runtime');runtime=argv[++index];
       }
+      else if(name==='--review-runtime'){
+        need(reviewRuntime===null&&['codex','claude'].includes(argv[index+1]),'invalid_runtime');reviewRuntime=argv[++index];
+      }
       else if(name==='--input-limit'){
         need(inputLimitRaw===undefined&&typeof argv[index+1]==='string','invalid_arguments');
         inputLimitRaw=argv[++index];parseHostInputLimit(inputLimitRaw);
@@ -266,7 +287,13 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       if(!Object.hasOwn(bootstraps??{},keys[index])&&!fs.existsSync(path.join(batch.specsDir,'.reviews','.execution',batchTaskRunId(batch.batchId,keys[index]),'state.json')))
         try{assertCreatableScope(task.scope);}catch(cause){cause.reason=`${keys[index]}: ${cause.reason}`;throw cause;}
     const executionPolicy=readBatchExecutionPolicy({batch,started,enabled:executionPolicyEnabled});
-    const routes=providerConfig?resolveProtectedRuntimes(loadConfig({projectRoot:batch.codeProject}),runtime??'codex'):{reviewerRuntime:runtime??'codex'};
+    // --review-runtime (same as the single-task host): the current session develops and
+    // the other declared tool reviews. Only for session-developed members; the provider
+    // and external-model routes pick their reviewer from roles. It is bound into every
+    // member configuration and the batch plan digest, so a batch resumes only with it.
+    if(reviewRuntime!==null&&(providerConfig||externalEnabled))throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+      reason:'--review-runtime 只用于当前会话开发的批次；--protected-config 与 --external-models 按 roles 自行选择审查端'});
+    const routes=providerConfig?resolveProtectedRuntimes(loadConfig({projectRoot:batch.codeProject}),runtime??'codex'):{reviewerRuntime:reviewRuntime??runtime??'codex'};
     const externalModels=readBatchExternalModels({batch,started,enabled:externalEnabled,inputFile:externalFile,providers:[routes.coderRuntime,routes.reviewerRuntime].filter(Boolean)});
     if(providerConfig&&!externalModels)shape(providerConfig,['model','checkCommands','timeoutMs']);
     if(providerConfig&&externalModels){
@@ -276,6 +303,17 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       providerConfig={...providerConfig,...pair};
     }
     need(!sessionMembers.size||!externalModels&&!executionPolicy,'session_member_unsupported_config');
+    if(reviewRuntime!==null){
+      if(reviewRuntime===(runtime??'codex'))throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+        reason:`--review-runtime 只用于让另一工具审查；它和写代码方都是 ${reviewRuntime}。由当前工具全新上下文审查时省略 --review-runtime`});
+      if(externalModels)throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+        reason:'本批次已冻结外部模型，审查端按 roles 选择，不能再传 --review-runtime'});
+      const declared=resolveProtectedRuntimes(loadConfig({projectRoot:batch.codeProject}),runtime??'codex');
+      if(digest(declared)!==digest({coderRuntime:runtime??'codex',reviewerRuntime:reviewRuntime}))
+        throw Object.assign(new Error('runtime_selection_mismatch'),{code:'runtime_selection_mismatch',
+          reason:`项目声明写代码方 ${declared.coderRuntime}、审查方 ${declared.reviewerRuntime}；本次是 --runtime ${runtime??'codex（缺省）'}、`
+            +`--review-runtime ${reviewRuntime}。按声明改参数，或先用 cm-runtime 改声明`});
+    }
     // A v2 provider batch: a session member's coder is this host, so it must be the
     // declared coder; it is reviewed by the declared reviewer like the provider members
     // (reviewRuntime), never by the host itself.
@@ -316,7 +354,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       hostCallTail=pending.then(()=>{},()=>{});return pending;
     }};
     let reconciling=false;
-    const driver=createCmAiBatch({configuration:{...batch,...(controlPolicy?{controlPolicy}:{}),...(externalModels?{externalModels}:{}),...(executionPolicy?{executionPolicy}:{})},logHome:path.join(batch.specsDir,'.reviews','host-log-mirror'),
+    const driver=createCmAiBatch({configuration:{...batch,...(controlPolicy?{controlPolicy}:{}),...(reviewRuntime!==null?{reviewRuntime}:{}),...(externalModels?{externalModels}:{}),...(executionPolicy?{executionPolicy}:{})},logHome:path.join(batch.specsDir,'.reviews','host-log-mirror'),
       runtime:runtime??'codex',checkCommands:(providerConfig??protection)?.checkCommands??null,checkTimeoutMs:(providerConfig??protection)?.timeoutMs??60000,
       rerunUnknownQa,rerunBlockedQa,qaEnvironmentFailure,memberActions,holdRevisions:[...holds],bootstrapKeys:Object.keys(bootstraps??{}),workflows,
       executionFor:async(definition,{parallelMember=false,soloMember=false}={})=>{
@@ -327,7 +365,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         // declared one for a provider-developed member (the host runtime may be the coder
         // there), else the one this member always had (host runtime, or the external route).
         const memberReviewer=developments.has(key)?resolveProtectedRuntimes(loadConfig({projectRoot:definition.codeProject}),runtime??'codex').reviewerRuntime
-          :externalModels?routes.reviewerRuntime:runtime??'codex';
+          :externalModels?routes.reviewerRuntime:reviewRuntime??runtime??'codex';
         const memberReview=parallelMember?await memberReviewConfiguration(batch,definition,review,memberReviewer,externalModels?.providers[routes.reviewerRuntime]??null,!reconciling,Boolean(executionPolicy)):review;
         const execution=createConversationExecution(definition,hostContextId,parallelMember?memberBridge:bridge,memberReview,null,workflows[key],allowQa,runtime??'codex',
           {parallelMember,...(soloMember?{soloMember}:{}),...(controlPolicy?{controlPolicy}:{}),...(executionPolicy?{executionPolicy}:{}),...(externalModels?{externalModels,...(providerConfig?{reviewerRuntime:routes.reviewerRuntime}:{})}:{}),...(verificationPrecheck?{verificationPrecheck:true}:{}),
@@ -335,6 +373,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
             batchWorkflowsDigest:digest(executionPolicy?{workflows,bootstraps,externalModels,executionPolicy}:externalModels?{workflows,bootstraps,externalModels}
               :Object.hasOwn(batch,'memberDevelopment')?{workflows,bootstraps,memberDevelopment:batch.memberDevelopment}:bootstraps?{workflows,bootstraps}:workflows),qaLogHome:path.join(batch.specsDir,'.reviews','host-log-mirror'),
             ...(sessionMembers.has(key)?{memberDevelopment:'session',...(sessionReviewRuntime!==null?{reviewRuntime:sessionReviewRuntime}:{})}:{}),
+            ...(reviewRuntime!==null?{reviewRuntime}:{}),
             // A protected CLI config also protects unauthorized tasks: they stay on the
             // current-session transport but with the same sandbox checks (protected-text edits).
             ...(protection?{protection}:providerConfig?{protection:{checkCommands:providerConfig.checkCommands,timeoutMs:providerConfig.timeoutMs}}:{}),
@@ -358,13 +397,19 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         }
         return result;
       }
-      catch(cause){const reason=boundedReason(cause);return {outcome:'blocked',code:safeCode(cause),...(reason?{reason}:{})};}
+      catch(cause){
+        // Appended before the bound check, so the whole reason stays one line within 8192 bytes.
+        const note=cause?.code==='tool_preflight_missing'&&typeof cause.reason==='string'
+          ?batchReviewerNote({runtime,reviewRuntime,protectedBatch:Boolean(providerConfig),externalModels:Boolean(externalModels)}):'';
+        const reason=boundedReason(note?{code:cause.code,reason:cause.reason+note}:cause);
+        return {outcome:'blocked',code:safeCode(cause),...(reason?{reason}:{})};
+      }
     }};
     const rawMode=input.isTTY&&typeof input.setRawMode==='function';if(rawMode)input.setRawMode(true);
     try{await serveHostTransport({host,input,output,toolBridge:bridge},inputLimitRaw);}
     finally{if(rawMode)input.setRawMode(false);}
     return 0;
-  }catch(cause){const code=safeCode(cause);error.write(JSON.stringify({error:{code,...(['browser_capability_required','browser_capability_unavailable','invalid_arguments','review_configuration_required','protected_scope','session_coder_runtime_mismatch',...Object.keys(UNSUPPORTED_REASON),...EXECUTOR_REASON_CODES].includes(code)
+  }catch(cause){const code=safeCode(cause);error.write(JSON.stringify({error:{code,...(['browser_capability_required','browser_capability_unavailable','invalid_arguments','review_configuration_required','protected_scope','session_coder_runtime_mismatch','runtime_selection_mismatch',...Object.keys(UNSUPPORTED_REASON),...EXECUTOR_REASON_CODES].includes(code)
     &&typeof cause.reason==='string'?{reason:cause.reason}:{}),...(code==='request_too_large'?{reason:inputLimitReason(cause.limit)}:{})}})+'\n');return 1;}
   finally{bridge?.close();}
 }

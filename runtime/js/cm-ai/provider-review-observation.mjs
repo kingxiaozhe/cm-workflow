@@ -57,6 +57,10 @@ export function inspectProviderReview(observationText,expectationText) {
   need(arguments.length===2);
   return inspect(observationText,expectationText,false);
 }
+export function inspectProviderReviewLive(observationText,expectationText) {
+  need(arguments.length===2);
+  return inspect(observationText,expectationText,false,{strictBlocked:true});
+}
 export function inspectProviderCauseReview(observationText,expectationText){
   need(arguments.length===2);
   return inspect(observationText,expectationText,true);
@@ -71,14 +75,14 @@ function readObservation(observationText,expectationText,cause) {
   else {shape(r,['status','code']);need(['failed','cancelled'].includes(r.status));text(r.code);need(r.code.length<=256);}
   return {observation,expected,...stream,r};
 }
-function inspect(observationText,expectationText,cause) {
+function inspect(observationText,expectationText,cause,{strictBlocked=false}={}) {
   try {
     const {observation,expected,thread,terminal,close,r}=readObservation(observationText,expectationText,cause);
     let observationStatus='unknown',code='transport_incomplete',review=null;
     if(close?.timed_out===true||r.code==='timeout')code='transport_timeout';
     else if(r.status==='cancelled'||r.code==='cancelled'){observationStatus='cancelled';code='transport_cancelled';}
     else if(close?.exit_code===0&&close.signal===null&&terminal==='turn.completed'&&r.status==='succeeded'){
-      review=cause?reviewResultForPaths(r.value,expected.pkg,causeReviewPaths(expected.pkg)):reviewResult(r.value,expected.pkg);
+      review=cause?reviewResultForPaths(r.value,expected.pkg,causeReviewPaths(expected.pkg)):reviewResult(r.value,expected.pkg,{strictBlocked});
       observationStatus='completed';code=null;
     }
     return json({version:1,kind:cause?'cm-provider-cause-review-inspection':'cm-provider-review-inspection',requestDigest:expected.request.requestDigest,
@@ -174,7 +178,7 @@ export function inspectProviderReviewFailure(observationText,expectationText){
     category='provider';failure=REVIEWER_PROVIDER_FAILURES[r.code];
   }else{
     if(!(close.exit_code===0&&close.signal===null&&terminal==='turn.completed'&&r.status==='succeeded'))return null;
-    try{reviewResult(r.value,expected.pkg);return null;}
+    try{reviewResult(r.value,expected.pkg,{strictBlocked:true});return null;}
     catch(error){if(!REVIEWER_VERDICT_FAILURES.includes(error?.code))return null;category='verdict';failure=error.code;}
   }
   return json({version:1,kind:'cm-provider-review-failure',requestDigest:expected.request.requestDigest,

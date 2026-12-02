@@ -134,6 +134,19 @@ test('real batch host advances with authored edit and actual check, then resumes
   const again=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a'}),'advance');
   assert.equal(again.status,0,again.stderr);
 });
+// Dogfood 2026-12-01: a check that prints (npm test always does) failed every batch
+// with output_capture_failed, because the driver's output callback returned a value.
+test('a batch check that prints output passes and its output reaches the driver stderr',t=>{
+  const f=fixture(t);prepared(f);
+  const loud=[process.execPath,'-e',"console.log('loud check stdout');console.error('loud check stderr')"];
+  const run=f.drive(f.plan({checks:{'1.work/T-001':[{id:'loud',command:loud}]}}),'advance');
+  assert.equal(run.status,0,run.stderr);
+  assert.doesNotMatch(run.stdout,/develop_checks_not_passed|output_capture_failed/,run.stdout);
+  assert.notEqual(JSON.parse(run.stdout).result.state,'blocked',run.stdout);
+  assert.match(run.stderr,/\[check\] 检查结束 loud: passed \(exit 0\)/,'the loud check itself passed');
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stdout\] loud check stdout/);
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 loud stderr\] loud check stderr/);
+});
 // Executor release (0.22.0): a batch's first row names the release that started it;
 // a batch started by a newer release is refused before anything is written.
 test('batch_start records the starting executor release and a newer one is refused on resume',t=>{
@@ -662,4 +675,82 @@ test('a new batch whose QA answer window is shorter than the live wait stops bef
   assert.equal(r.status,2,r.stderr);
   assert.match(r.stderr,/1\.work\/T-001: workflow 的 qa\.timeoutMs 未填（默认 60000） 毫秒，短于 PLAN\.liveEvidence 对 qa_logic、qa_browser 的等待 900000 毫秒/);
   noStore(f);
+});
+
+// 2026-12-01 探针实跑：PLAN.checks 写错只报「格式错误」，看不出哪一项、错在哪。
+test('a malformed PLAN.checks entry names the item and what is wrong',t=>{
+  const f=fixture(t);prepared(f);const key='1.work/T-001';
+  const cases=[
+    [[{id:'syntax',command:'node --check target.mjs'}],/PLAN\.checks\.1\.work\/T-001\[0\].*command 必须是非空的参数数组/],
+    [[{id:'-bad id',command:[process.execPath,'--check','target.mjs']}],/\[0\].*id .*字母或数字开头/],
+    [[{id:'syntax',command:[process.execPath,'--check','target.mjs']},{id:'syntax',command:[process.execPath,'-v']}],/\[1\].*id "syntax" 重复/],
+    [[{id:'syntax',command:[process.execPath,'--check','target.mjs'],cwd:'.'}],/\[0\].*不认识的字段 "cwd"/],
+    [[{id:'syntax',command:[process.execPath,'']}],/\[0\].*command\[1\] 必须是非空字符串/],
+    [[{id:'syntax',command:[process.execPath,'--check','target.mjs']},{id:'again',command:[process.execPath,'-v'],timeoutMs:0}],/\[1\].*timeoutMs 需要 1\.\.3600000/],
+    // An id of the wrong type is named, never serialized (it might hold a value that should not be echoed).
+    [[{id:{token:'fixture-private-value'},command:[process.execPath,'-v']}],/\[0\].*id 不是字符串（object）/],
+    [[{id:'syntax',command:[process.execPath,'-v'],'bad\u001b[2Jfield':1}],/\[0\].*不认识的字段 "bad\?\[2Jfield"/],
+    // Codex 第三轮：U+061C/U+200E/U+200F 也会改显示顺序；重复 id 同样截到 64 字符。
+    [[{id:'syntax',command:[process.execPath,'-v'],'a\u061cb\u200ec\u200fd':1}],/\[0\].*不认识的字段 "a\?b\?c\?d"/],
+    [[{id:'x'.repeat(100)+'TAIL',command:[process.execPath,'-v']},{id:'x'.repeat(100)+'TAIL',command:[process.execPath,'-v']}],/\[1\].*id "x{64}" 重复/],
+  ];
+  for(const [checks,pattern] of cases){
+    const run=f.drive(f.plan({checks:{[key]:checks}}),'advance');
+    assert.equal(run.status,2,run.stderr);assert.match(run.stderr,pattern);assert.doesNotMatch(run.stderr,/fixture-private-value|TAIL|[\u061c\u200e\u200f]/);noStore(f);
+  }
+});
+
+test('a sameExecutionAs that does not reuse the item right before it names that item and why',t=>{
+  const f=fixture(t);prepared(f);const plan=checks=>f.plan({permissions:['--allow-qa','--execution-optimizations'],checks:{[key]:checks}});
+  const command=[process.execPath,'-v'];
+  for(const [checks,pattern] of [
+    [[{id:'first',command},{id:'same',command,sameExecutionAs:'other'}],/\[1\].*sameExecutionAs 须等于紧挨着的上一项 id first/],
+    [[{id:'first',command},{id:'same',command:[process.execPath,'--version'],sameExecutionAs:'first'}],/\[1\].*command 须与上一项完全相同/],
+    [[{id:'first',command},{id:'same',command,timeoutMs:5000,sameExecutionAs:'first'}],/\[1\].*timeoutMs 须与上一项相同/],
+  ]){const run=f.drive(plan(checks),'advance');assert.equal(run.status,2,run.stderr);assert.match(run.stderr,pattern);noStore(f);}
+});
+
+// 2026-12-01 探针实跑：review.json 是另一端的预检时批次停在 tool_preflight_missing，reason 与 guidance 都是 null。
+test('a review preflight made for the other runtime names the batch reviewer and how to regenerate it',t=>{
+  const f=fixture(t);prepared(f);
+  const run=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude']}),'advance');
+  const output=run.stdout+run.stderr;
+  assert.match(output,/tool_preflight_missing/,output);
+  assert.match(output,/审查端是 claude/,output);
+  assert.match(output,/批次.*审查端.*宿主 --runtime/,output);
+  // #302 起批次也有 --review-runtime：说明要写明它是新批次换审查端的入口。
+  assert.match(output,/没传 --review-runtime.*新批次启动时加 --review-runtime/,output);
+  assert.match(output,/preflight --config .*--runtime claude/,output);
+});
+
+// Found by the 2026-12-01 probe: a Claude session ran a batch in a project whose roles
+// say Claude codes and Codex reviews. The batch had no --review-runtime, so its reviewer
+// was the host (Claude) and a Codex preflight was refused with tool_preflight_missing.
+test('a Claude-session batch is reviewed by Codex with --review-runtime codex, and resumes only with it',t=>{
+  const f=fixture(t);prepared(f);
+  fs.writeFileSync(path.join(f.codeProject,'.cm-workflow.yml'),
+    'version: 1\nruntimes: {available: both}\nroles:\n  coder: {adapter: claude-cli, source: subscription}\n  reviewer: {adapter: codex-cli, source: subscription}\n');
+  for(const args of [['add','-A'],['commit','-m','roles']])assert.equal(spawnSync('git',['-C',f.codeProject,...args]).status,0);
+  // Without it the reviewer is the host, and the Codex preflight belongs to another tool.
+  const host=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude']}),'advance');
+  assert.equal(host.status,0,host.stderr);assert.equal(JSON.parse(host.stdout).result.code,'tool_preflight_missing');
+  fs.rmSync(f.store,{recursive:true,force:true});fs.rmSync(path.join(f.specsDir,'运行日志.jsonl'),{force:true});
+  const bad=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','other']}),'advance');
+  assert.equal(bad.status,2);assert.match(bad.stderr,/--review-runtime 只能是 codex 或 claude/);
+  const same=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','claude']}),'advance');
+  assert.equal(same.status,2);assert.match(same.stderr,/不能与写代码方/);
+  // Review R2: without --runtime the coder is codex, whatever permission comes first.
+  const defaulted=f.drive(f.plan({permissions:['--allow-qa','--review-runtime','codex']}),'advance');
+  assert.equal(defaulted.status,2);assert.match(defaulted.stderr,/不能与写代码方/);
+  const run=f.drive(f.plan({permissions:['--allow-qa','--runtime','claude','--review-runtime','codex']}),'advance');
+  assert.equal(run.status,0,run.stderr);assert.equal(JSON.parse(run.stdout).result.state,'run_done');
+  // The member run binds the choice and was reviewed by the Codex adapter, not the host.
+  const {config}=JSON.parse(fs.readFileSync(path.join(f.store,JSON.parse(run.stdout).result.identity.runId,'state.json'),'utf8')).records[0].payload;
+  assert.equal(config.developer.provider,'claude');
+  assert.deepEqual(config.reviewers.map(item=>[item.provider,item.adapterId]),[['codex','codex-review-adapter']]);
+  const status=permissions=>{const out=f.drive(f.plan({mode:'resume',originalHostContext:'batch-host-a',permissions}),'status');
+    assert.equal(out.status,0,out.stderr);return JSON.parse(out.stdout).result;};
+  assert.notEqual(status(['--allow-qa','--runtime','claude','--review-runtime','codex']).outcome,'blocked');
+  // Dropping it later is refused by the batch plan digest instead of switching reviewers.
+  assert.equal(status(['--allow-qa','--runtime','claude']).code,'batch_plan_mismatch');
 });

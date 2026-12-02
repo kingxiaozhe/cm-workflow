@@ -100,7 +100,7 @@ or a mismatched model must not be converted into a passing diagnostic.
 
 Review correctness, edge cases, error handling, security, performance regressions, contract compliance, and the tests themselves. Reject placebo tests, implementation-detail assertions that miss behavior, and tests whose inputs share the same hidden premise as the implementation. The `scope` list must include every project-relative path in the handoff's `changed_files`; the review body must contain the actual findings or an explicit zero-findings conclusion.
 
-Only report findings with a plausible input/state and an incorrect outcome. Style-only preferences do not block completion unless they conceal a defect or violate an explicit project rule.
+Only report blocking findings (P0/P1/P2) with a concrete reachable input/state and an incorrect outcome. Style-only preferences, naming/wording/doc polish, out-of-scope redesign requests, and speculative edge cases without a reachable failure path must be downgraded to P3 (record-only) and never block completion unless they conceal a real defect or violate an explicit project rule.
 
 ## Rounds and disposition
 

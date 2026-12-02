@@ -192,9 +192,10 @@ test('default and V1 prompts match the frozen pre-V2 bytes for both existing ada
   // wording. These exact hashes came from each adapter before this change; they were
   // re-pinned deliberately when the reviewer instructions gained the
   // requirement-evidence rule (cm-requirement-evidence-v1), and again when they
-  // gained the host-replay rule (cm-host-replay-v1).
-  const expected={full:new Set(['8cf6ae73bc414bd408b4756423a4748d708b9c559a6692aea585c903beaa35e7']),
-    v1:new Set(['b59c4ca5c36fe14d3056dd252fdc31d3e9724bca12855fe88d2bd3a110bd8338'])};
+  // gained the host-replay rule (cm-host-replay-v1), and again when the verdict
+  // rules required a concrete reachable input for every P0-P2 finding (bd972a8).
+  const expected={full:new Set(['50ca577f390ddb6ebf0f336a4c60f68e1070f07df1edc70f567ac37542878003']),
+    v1:new Set(['9176e11b924230ca4003d4ed2b59f5e1404087a25dd6599762438ee2a64ba909'])};
   for(const provider of ['claude','codex']){
     const request=reviewRequest(provider),full=buildReviewPrompt(request,provider);
     assert.equal(full,buildReviewPrompt(request,provider,null));

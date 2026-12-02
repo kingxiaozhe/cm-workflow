@@ -221,6 +221,32 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     v2?(batch?'先确认上一轮会话与设备已空闲；批次 v2 没有启动型 QA 重跑出口，保留批次与 QA 证据并核对 reason，不新建运行绕过。':'先确认上一轮的会话、浏览器或模拟器已停止、设备已空闲；只读 status，展示并核对 launchControlTarget 后完整固定到文件。以原策略与配置 --mode resume、--expected-control FILE 和 --rerun-unknown-qa 启动；snapshot_changed 时停止，不自动刷新目标。宿主拒绝时保留原运行与 QA 证据，不改走旧入口。')
       :'先确认上一轮的会话、浏览器或模拟器已停止、设备已空闲；再用原配置 --mode resume 加 --rerun-unknown-qa 重跑本轮。宿主拒绝时按拒绝码处理：含原始 FAIL、未解决的 [需确认] 或无法归因的旧记录的轮次不能替代，改用 --supersede-reviewed-evidence 新建运行。',
     null,['保留原运行与 QA 日志，只追加不改写','因宿主或应答原因替代的轮次不占三轮预算']);
+  // 2026-12-01 probe: a feature-end QA that has no executor stopped with no guidance at all.
+  if(state==='fixture_completed'&&action==='qa_execution'){
+    const summary='任务已完成，必需 QA 已触发（功能最后一个任务、连续五项未 QA 或登记的关键路径），但本运行没有挂 QA 执行器'
+      +'（策略 qa:"disabled"，或工作流配置没有 qa 段），QA 没有执行；这不是 QA PASS，也不是 run_done。';
+    const kept=['任务完成记录与审查证据保留，不重新开发或审查','不把任务完成当作 QA 通过'];
+    // Batch members have no QA attach; the only redo is a superseding single-task run, whose
+    // gate refuses a task still checked in tasks.md (reviewed-evidence-supersede.mjs).
+    // The task's code is still on disk, so the redo also meets the supersede code-drift gate,
+    // which compares the whole code tree; kept files become existing code, not reviewed changes.
+    const redo='本功能要补做 QA 只能重开该任务（会重新开发与审查）。取消批次前先和用户定好怎么处理代码里的改动：'
+      +'重开会把整个代码树和旧任务开工时的基线逐文件比较（不只是该任务改过的文件），有差异就返回 supersede_code_drift 并在 reason 列出路径；'
+      +'要么按列出的路径还原，要么重开时加 --accept-superseded-code-drift 保留它们——保留的文件会被当成已有代码，不进新运行的审查改动，新运行须交付新的改动才能生成审查包。'
+      +'定好后取消本批次，把该任务在 tasks.md 改回 - [ ]（重开门禁要求任务未勾选），';
+    if(batch)return explain(summary,'批次入口不能补开 QA，也不能用单任务入口打开批次成员补开。'
+      +`以后需要 QA 的功能，规划批次时用 cm-ai-batch-plan --workflow-config 生成带 qa 的配置${v2?'，并用 qa:"run" 的策略':'，启动时带 --allow-qa'}。`
+      +redo+(v2?'再用原配置只读 inspect-history 取得 supersedeTarget 并保存，向用户展示旧状态与重开原因；用户批准后按 v2 create 重开流程（docs/cm-control-policy-v2.md「卡死任务重开」），'
+        +'用 qa:"run" 的策略和含 qa 段的 --workflow-config 以新 runId 重开。目标与旧运行不符返回 snapshot_changed 时停止，不自动刷新。'
+        :'再用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence 和单行 --supersede-reason，带含 qa 段的 --workflow-config 与 --allow-qa 新建运行重做。'),
+      null,[...kept,'取消后本批次不能再恢复','重开须经用户批准，原运行记录保留、不改写']);
+    return explain(summary,v2
+      ?'在原运行补挂 QA（skills/cm-ai/references/js-host-qa-recovery.md「补挂 QA」）：以 --mode resume 启动，换一份只把 qa 改成 "run"、其余字段逐字不变的策略，'
+        +'并带含 qa 段的 --workflow-config；不带 --allow-* 或 --expected-control。宿主核对原指纹后追加 qa-attached，再按原 N6 门禁执行 QA。'
+      :'在原运行补挂 QA（skills/cm-ai/references/js-host-qa-recovery.md「补挂 QA」legacy 段）：用原配置 --mode resume 启动，显式提供含 qa 段的 --workflow-config 与 --allow-qa；'
+        +'宿主核对原定义、身份、开发与审查配置后追加 qa-attached，再按原 N6 门禁执行 QA。',
+    null,[...kept,'补挂只能做一次，之后恢复保持同一份 QA 配置']);
+  }
   // Q15: the read-only documentation check answered blocked.
   if(state==='fixture_completed'&&code==='documentation_sync_blocked')return explain('文档核对判定文档尚未同步（reason 写明缺什么）。',
     '按 reason 补齐 README 或功能文档；文档核对只读、可重复，用原配置 --mode resume 重启宿主后再发 finish 重新核对（同一宿主进程内结论已缓存）。',
@@ -404,7 +430,7 @@ const label={completed:'已完成',passed:'PASS',failed:'FAIL',blocked:'BLOCKED'
 export function completionLines(summary){
   if(!summary||summary.version!==1)return [];
   const feature=summary.feature,project=summary.project;
-  const protection={contract_v1:'冻结合同 v1',legacy_unprotected:'旧运行，未受新合同保护',unknown:'验收保护 UNKNOWN'}[summary.task.acceptanceProtection];
+  const protection={contract_v1:'冻结合同 v1',legacy_unprotected:'未启用必验合同（规格没写「必验:」等标记，或运行早于该合同；原有检查与独立审查照旧）',unknown:'验收保护 UNKNOWN'}[summary.task.acceptanceProtection];
   return [`完成范围：task ${summary.binding.identity?.taskId??'未知'} ${label[summary.task.status]??'UNKNOWN'}（独立审查 ${label[summary.task.review?.status]??'UNKNOWN'}）${protection?`；${protection}`:''}`,
     `功能 ${summary.binding.feature??'未知'}：任务 ${feature.tasks?`${feature.tasks.completed}/${feature.tasks.total}`:'UNKNOWN'}；QA ${label[feature.qa?.status]??'UNKNOWN'}；当前资格 ${label[feature.status]??'UNKNOWN'}`,
     `项目批准范围：${project.totalFeatures===undefined?'UNKNOWN':`${project.completedFeatures}/${project.totalFeatures} 个功能通过，${project.pendingTasks} 个待办`}；${label[project.status]??'UNKNOWN'}`,

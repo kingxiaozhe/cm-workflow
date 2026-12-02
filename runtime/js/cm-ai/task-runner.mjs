@@ -18,7 +18,7 @@ import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
   readSpecificationRebind} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
+import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
   JOURNAL_PAYLOAD_LIMIT,JOURNAL_REASON_LIMIT,developCheckpointReserve,taskReviewScope,boundedReason } from './effect-contract.mjs';
 import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review-runner.mjs';
@@ -47,7 +47,7 @@ import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revi
 import {readProcessStartTime,inspectWorkerGroup} from './worker-process-identity.mjs';
 import {recoverRunnerCommitImage} from './task-commit.mjs';
 import {commitRunnerFixture} from './task-commit.mjs';
-import {inspectProviderReview,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
+import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
 import {attachCmAiTaskLearningApplicationEvidence,attachCmAiTaskLearningEvidence,
   readCmAiTaskLearningApplication} from './cm-ai-context-refresh.mjs';
 import {readCmAiProjectLearningWriteback,writeCmAiProjectLearning} from './cm-ai-learning-writer.mjs';
@@ -173,6 +173,7 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'verificationGate'))optionKeys.push('verificationGate');
   if(options && Object.hasOwn(options,'providerDevelopment'))optionKeys.push('providerDevelopment');
   if(options && Object.hasOwn(options,'protectedDevelopment'))optionKeys.push('protectedDevelopment');
+  if(options && Object.hasOwn(options,'diskEdits'))optionKeys.push('diskEdits');
   if(options && Object.hasOwn(options,'knowledgeCloseout'))optionKeys.push('knowledgeCloseout');
   if(options && Object.hasOwn(options,'executionPolicy'))optionKeys.push('executionPolicy');
   if(options && Object.hasOwn(options,'externalModels'))optionKeys.push('externalModels');
@@ -189,6 +190,12 @@ export function createTaskRunner(options) {
   // development applies proposals in a sandbox, so a stuck develop there may be a
   // partial write and gets no develop_redo exit (durable-runner-state.mjs).
   need(options.protectedDevelopment===undefined||typeof options.protectedDevelopment==='boolean','invalid_input');
+  // Transient launch option for native disk editing in non-protected conversation
+  // runs: the session edits the code root directly after freezing the create baseline,
+  // and post-develop createReviewPackage still verifies scope and snapshot changes.
+  need(options.diskEdits===undefined||typeof options.diskEdits==='boolean','invalid_input');
+  const diskEdits=options.diskEdits===true;
+  need(!diskEdits||(!options.providerDevelopment&&!options.protectedDevelopment),'invalid_input');
   // Transient diagnostic hook, never journaled: told when completion reuses the
   // reviewed checks. It cannot change the verdict and its failure is ignored.
   need(options.onChecksReused===undefined||typeof options.onChecksReused==='function','invalid_input');
@@ -706,7 +713,12 @@ export function createTaskRunner(options) {
     }
     if(current.state==='blocked'&&current.code==='spec_drift'&&!current.reason)
       return freeze({...current,reason:HALTED_SPEC_DRIFT});
-    if(!busy&&reviewPackage&&(['awaiting_review','approved','changes_requested'].includes(current.state)
+    if(!busy&&reviewPackage&&current.state==='changes_requested'&&diskEdits){
+      try{assertReviewPackageHandoff();}
+      catch(error){return freeze({...current,state:'blocked',code:'review_package_changed',reason:error.message});}
+    }
+    if(!busy&&reviewPackage&&(['awaiting_review','approved'].includes(current.state)
+      ||current.state==='changes_requested'&&!diskEdits
       ||current.state==='blocked'&&['review_package_changed','completion_package_changed'].includes(current.code))){
       try{
         verifyReviewPackage({root:config.root,baseline:attemptBaseline(original,reviewPackage.identity.attempt),
@@ -767,6 +779,38 @@ export function createTaskRunner(options) {
     }
   };
   const halt=(next,why,detail=null)=>{state=next;code=why;reason=detail;};
+  function assertReviewPackageHandoff(pkg=reviewPackage){
+    if(!pkg||!Object.hasOwn(pkg,'handoff'))return;
+    const {handoffPath}=handoffBinding(pkg);
+    if(!handoffPath)return;
+    need(readHandoffSnapshot(handoffPath).sha256===pkg.handoff.sha256,'handoff_changed');
+  }
+  function assertDiskEditsPrecheck(){
+    const originalFiles=new Map((original.files??[]).map(file=>[file.path,file]));
+    const allowedAgents=new Map();
+    if(attempt>1&&reviewPackage?.changes){
+      for(const change of reviewPackage.changes){
+        if(!effectiveScope.includes(change.path)&&(change.path==='AGENTS.md'||change.path.endsWith('/AGENTS.md'))){
+          allowedAgents.set(change.path,change.after);
+        }
+      }
+    }
+    const diffs=compareReviewInventoryToBaseline(config.root,original,{withMode:true,protectScope:true});
+    for(const row of diffs){
+      if(allowedAgents.has(row.path)){
+        const expected=allowedAgents.get(row.path);
+        const matches=expected===null?row.sha256===null:row.sha256===expected.sha256&&row.mode===expected.mode;
+        if(matches)continue;
+      }
+      need(effectiveScope.includes(row.path),'out_of_scope');
+      if(row.sha256!==null&&row.mode!==null){
+        const before=originalFiles.get(row.path)??null;
+        if(!before||before.mode!==row.mode){
+          need([0o644,0o755].includes(row.mode),'unsupported_file');
+        }
+      }
+    }
+  }
   function assertReadyBaseline(){
     compareReviewBaseline(withBoundSpecification(captureReviewBaseline({...configToBaseline(effectiveMetadata()),version:original.version,
       ...(Object.hasOwn(original,'specification')?{specification:{specsRoot:original.specificationRoot,feature:original.specification.feature}}:{})},
@@ -975,8 +1019,8 @@ export function createTaskRunner(options) {
       return {request,response,call};
     } catch(error){call.terminal=state==='cancelled'?'cancelled':'unknown';throw error;}
   }
-  function acceptReview(request,call,rawResult,fallbackReasons=[]) {
-    const result=reviewResult(rawResult,reviewPackage);
+  function acceptReview(request,call,rawResult,fallbackReasons=[],{strictBlocked=true}={}) {
+    const result=reviewResult(rawResult,reviewPackage,{strictBlocked});
     let drift=null;
     try{verifyReviewPackage({root:config.root,baseline:base,checks:currentChecks,
       reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});}
@@ -1163,7 +1207,7 @@ export function createTaskRunner(options) {
         providerResult=json({status:'succeeded',value:bounded});
       }
       let recorded,inspection;
-      try{recorded=observation(providerResult);inspection=inspectProviderReview(JSON.stringify(recorded),JSON.stringify(expectation));}
+      try{recorded=observation(providerResult);inspection=inspectProviderReviewLive(JSON.stringify(recorded),JSON.stringify(expectation));}
       catch{
         const failure=recorded===undefined?null:inspectProviderReviewFailure(JSON.stringify(recorded),JSON.stringify(expectation));
         if(failure){reviewerFailed(recorded,failure);return;}
@@ -1731,7 +1775,12 @@ export function createTaskRunner(options) {
     if(v.kind==='complete'&&completionLimitDue()){try{return Promise.resolve(recordCompletionLimit());}catch{return Promise.resolve(poison());}}
     if(store) {
       try {
-        if(state==='ready')assertReadyBaseline();
+        const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested'
+          ||(state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)&&stageAllowed('develop',state,code,priorReview?.verdict)));
+        if(allowPreEditedDisk){
+          if(reviewPackage!==null)assertReviewPackageHandoff();
+          assertDiskEditsPrecheck();
+        }else if(state==='ready')assertReadyBaseline();
         // A rejected first delivery has no review package yet. Every later
         // developer effect must recheck the reviewed tree before dispatch,
         // except one that redoes a delivery this attempt already made: that
@@ -2454,7 +2503,7 @@ export function createTaskRunner(options) {
       resultDigest:digest(result.inspection.review),providerThreadId:observed.started};
     sequence++;calls.push(call);
     reviewInvocation=json({registration:observed.registration,started:observed.started,result});
-    acceptReview(request,call,result.inspection.review);
+    acceptReview(request,call,result.inspection.review,[],{strictBlocked:false});
     const effect=restored.pending,response=privateStatus();
     cache.set(effect.id,{effect,digest:digest(effect),result:response});
     persist('effect-checkpoint',{effectId:effect.id,checkpoint:frame()});

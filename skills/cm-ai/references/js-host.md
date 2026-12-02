@@ -162,7 +162,11 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan "{PLAN.json}" advance
 `develop-a1.json`，两者不能同时存在）；第 2 轮只读 `answers/develop-a2.json`，绝不复用第 1 轮答案。
 `edits` 把批准 scope 内路径映射到以下之一：答案目录里的内容文件名（写入；已有文件保留权限，新文件为 0644）、
 `{"file":"内容文件","mode":"0755"|"0644"}`（写入并设权限）、`{"mode":"0755"|"0644"}`（只改已有文件的权限位）、
-`{"delete":true}`（删除已有文件）。改名是删除旧路径加写入新路径，两个路径都要在 scope 内。同时列在
+`{"delete":true}`（删除已有文件）。改名是删除旧路径加写入新路径，两个路径都要在 scope 内。
+**推荐（非受保护当前会话）：原生直接改代码，免重抄整份源文件**——
+① 先用 `mode:"create"` 跑一次 `cm-ai-drive.mjs --plan PLAN.json status` 冻结任务基线；
+② 直接用原生 `Edit` / `Write` 工具在代码目录修改 `scope` 内文件并本地自测；
+③ 在 `answers/develop.json`（第 2 轮为 `answers/develop-a2.json`）里写 `"edits": "disk"`（无需往 `answers/` 复制任何源文件），把 `PLAN.json` 改为 `mode:"resume"` 运行 `advance`，驾驶员会自动传入 `--disk-edits`、直接按磁盘与运行基线核对范围/大小/非空并送审（受保护模式禁止 `"edits":"disk"`）。同时列在
 `requirements` 里的路径不能删除（审查包要求每个 requirements 文件存在），启动前即拒绝；当前会话若仍删掉了这类文件，
 结果是可重试的 `blocked/develop_requirement_missing`，恢复该文件后 `--mode resume` 再 `advance`。
 `resume` 时驾驶员按存档里的当前轮次发送 identity，第 2 轮的 `decision`、`complete`、`qa` 等无需手改。
@@ -284,6 +288,8 @@ scope、命令及恢复存档。批次宿主没有 `--original-host-context`，�
    - **等已有任务用运行时的等待接口**：要等某个子代理或后台任务，优先用当前运行时实际提供的任务等待／完成通知接口，不要另写「循环等文件」的后台脚本；等待条件写错就会空转到被停。确实只能等文件时，循环必须带总时长上限。
    - **非交互调用 Codex 要关输入**：`codex exec` 一类命令放后台时必须关闭标准输入（`</dev/null` 或等价写法），否则它会一直等输入直到被停。
    - **拿到终态先报告，不盲目重启**：后台任务被停、失败或超时后，先用 `status` 核对运行的真实状态并向用户报告，再决定重跑；不要在没看状态的情况下自动重启宿主或重发同一步。
+   - **按「下一步」行决定能否结束本轮**：单任务和批次驾驶员连上宿主后，进程退出时在 stderr 最后写一行 `[drive] 下一步：<继续|需要你|完成>｜…`（宿主关闭、真实退出码确定之后才写）。`继续` 只给 v2 `development:"conversation"`、非受保护运行里会话自己的工作（首轮审查后的修订、宿主标明可由会话修复的交付阻塞、`mode:create` 的 `status` 冻结基线后改代码）与批次功能交接，此时按该行执行下一步，不得结束本轮；`完成` 是单任务 `run_done`（照上面的会话边界结论）或整批结束；其余（含非零退出、请求被拒）都是 `需要你`，向用户汇报并停下（实跑反馈：每步做完 AI 就结束本轮，用户只能反复说「继续」）。驾驶员在连上宿主前就以退出码 2 拒绝（如缺少 `develop-a2.json`）时没有这一行，按拒绝信息补齐后重跑。
+   - **只在有东西会叫醒你时才结束本轮**：Claude Code 里驾驶员要跑较久或会发 `live_evidence_request` 时，用后台方式启动（带上面的显式超时），并用 Monitor 跟踪它的输出、只匹配 `live_evidence_request`，请求一到就处理并写回结果；驾驶员退出由后台任务的结束通知叫醒会话，此时再读最后一行的「下一步」（检查命令的输出也会混在 stderr 里，不要实时匹配「下一步」）。只有这样的后台驾驶员仍在运行时才可以结束本轮。没有后台通知能力的运行时（如 Codex）在前台运行驾驶员。
 8. 创建运行前体检（只读，几秒内跑完；真实运行里不少阻塞在开工前就能看出来）：
    `node "{CM_WORKFLOW_ROOT}/scripts/cm-start-check.mjs" --plan "{PLAN.json}"`。不写文件、不起宿主、不跑检查命令；Git 用扫描器的安全读取（可信 git、关闭仓库配置的 fsmonitor 与 clean/process 过滤器、不读用户配置）。只支持普通单任务、当前会话模式的 PLAN：`PLAN.permissions` 含受保护模式、provider 开发或 bootstrap 参数时退出 2，不给结论，请按下列各项手工核对。`error`（退出 1）必须先改；`warn` 逐条处理，保留要写明理由；`--strict` 让 warn 也退出 1。脚本核对：
    - scope 含受保护路径（AGENTS.md、tasks.md、`.reviews`、`.cm-*` 等）——创建必被 `protected_scope` 拒绝。scope 为空、重复，或含绝对路径、`..`、反斜杠、冒号——创建同样必被拒绝，脚本按输入不合法退出 2。
@@ -308,11 +314,13 @@ Review 头或完成记录；provider 标签由原 adapter/V3 绑定，失败不�
 
 **普通宿主的审查端**：省略 `--review-runtime` 时，审查端就是当前会话所在工具；项目声明了另一端审查
 （如 `codex-codes` 在 Codex 会话里）也不会自动改选，声明只是偏好。要让声明的审查端执行，必须显式传
-`--review-runtime {claude|codex}`（须与声明一致，恢复时要重复传，否则指纹不符）；该参数只用于单任务
-`cm-ai-host.mjs`，批次入口 `cm-ai-batch-host.mjs` 不接受，会报 `invalid_arguments`。只有 `--protected-config`
-按 roles 自行选开发/审查端；`--external-models` 单独使用时仍按 `--runtime` 绑定的当前端，不会改选。
+`--review-runtime {claude|codex}`（须与声明一致，恢复时要重复传，否则指纹不符）。单任务 `cm-ai-host.mjs` 与批次
+`cm-ai-batch-host.mjs` 都接受；批次把它给所有由当前会话开发的成员，并写进批次计划摘要（批次驾驶员写在 `PLAN.permissions`）。
+批次开跑后漏传报 `batch_plan_mismatch`；改值时，与写代码方相同报 `invalid_arguments`，其余与声明不符报
+`runtime_selection_mismatch`。批次只接受与写代码方不同的审查端，同一工具审查就省略它；批次配置文件不能自己写 `reviewRuntime`。两者都不能与 `--protected-config`、`--external-models` 同用。
+只有 `--protected-config` 按 roles 自行选开发/审查端；`--external-models` 单独使用时仍按 `--runtime` 绑定的当前端，不会改选。
 已知限制（维护者 2026-11-27 定）：默认入口不强制遵守声明，也不在不一致时停住；曾试过强制拒绝，会破坏
-既有恢复指纹合同（旧运行不得变）。批次入口在 `claude-only` 项目的 Codex 会话里仍会由 Codex 审，需改在 Claude 会话开跑。
+既有恢复指纹合同（旧运行不得变）。不传 `--review-runtime` 的批次在 `claude-only` 项目的 Codex 会话里仍会由 Codex 审，需改在 Claude 会话开跑。
 
 需配置审查时，按文档运行单任务脚本的
 `preflight --config {该代码根的单任务配置} --review-model {已选择模型} --runtime {审查端}`（未传

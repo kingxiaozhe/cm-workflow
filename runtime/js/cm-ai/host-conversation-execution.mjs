@@ -190,7 +190,8 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
     disabledSkills:review?.disabledSkills??[],
     ...resolveReviewTimeout(review,protection),
     promptTransport:'stdin',schemaPath:fileURLToPath(new URL('./review-result.schema.json',import.meta.url))};
-  if(review!==null||provider)need((reviewerRuntime==='codex'?preflightMatches:claudePreflightMatches)(reviewOptions.preflight,reviewOptions),'tool_preflight_missing');
+  if((review!==null||provider)&&!(reviewerRuntime==='codex'?preflightMatches:claudePreflightMatches)(reviewOptions.preflight,reviewOptions))
+    throw Object.assign(new Error('tool_preflight_missing'),{code:'tool_preflight_missing',reason:preflightMissingReason(reviewerRuntime,reviewOptions)});
   need(reviewerRuntime!=='claude'||!review||review.disabledSkills.length===0,'invalid_review_config');
   // Preserve P4a's unauthorizable placeholder bytes for existing unconfigured runs.
   const reviewProvider=review?reviewerRuntime:'codex', adapterId=`${reviewProvider}-review-adapter`;
@@ -424,4 +425,23 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
     specsRoot:definition.specsDir,definitionDigest:digest(definition)}));}
   if(externalModels||executionPolicy){freeze(execution);externalConversations.set(execution,digest(definition));}
   return execution;
+}
+
+// Which side reviews and how to regenerate its diagnostic (2026-12-01 probe: the batch
+// stopped at tool_preflight_missing with neither). Names only facts the host already holds.
+export function preflightMissingReason(reviewerRuntime,{preflight,model,effort}){
+  const madeFor=preflight?.provider==='claude'?'claude':typeof preflight?.cli_model==='string'?'codex':null;
+  const why=preflight==null?'review-config 里没有预检回执'
+    :preflight.passed!==true?'review-config 里的预检没有通过'
+    :madeFor&&madeFor!==reviewerRuntime?`review-config 里的预检是给 ${madeFor} 做的`
+    :`review-config 里的预检与本次审查条件不一致（审查模型 ${model}、本运行的代码根与审查选项须与预检时相同）`;
+  // External-model runs carry an effort and preflight their frozen pair instead of a free model;
+  // a pair frozen from a custom file needs that same file, not today's user default.
+  const command=effort!==undefined
+    ?`--external-provider ${reviewerRuntime} --external-models-config {写着这组值的配置文件}（预检读的是这份文件里 ${reviewerRuntime} 的模型与强度，必须等于本运行冻结的模型 ${model}、强度 ${effort}；`
+      +'创建时用的那份文件没改过就直接用它，用户默认配置后来改过就另写一份，否则恢复时以 external_model_configuration_conflict 拒绝）'
+    :`--review-model ${model==='unconfigured'?'{审查模型}':model} --runtime ${reviewerRuntime}`;
+  return `审查端是 ${reviewerRuntime}，${why}。用同一代码根的单任务运行定义重新预检：`
+    +`cm-ai-host.mjs preflight --config {单任务运行定义.json} ${command}，`
+    +'把输出原样存为 review-config 后重新启动；另一端的预检不能复用，也不要手改 passed 或指纹';
 }

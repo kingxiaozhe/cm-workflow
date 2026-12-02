@@ -108,31 +108,49 @@ export function inspectPrdAiDraftAnalysis(reply,{asked=[]}={}){
   return reply.productDecisions;
 }
 
-// Body lines (outside fenced code) of every heading, any level 1-6, whose text
-// contains name, up to the next heading of the same or a higher level. A heading
-// inside a fence is example text.
+// Strict and fail-closed (user decision 2026-12-01): the spec format is a small
+// Markdown subset, not a Markdown renderer. Headings are "#" lines at column 0
+// (an empty "##" is a heading too); decisions are column-0 "- " items or a
+// column-0 table. Anything the subset cannot place for certain is not counted:
+// fenced code is NOT_CONTENT; an indented "#" line (heading inside a list item)
+// or a line that could be a setext underline ends the section; and a document
+// with an HTML block outside fences yields nothing at all, since an HTML comment
+// can hide any later line. Tab-indented lines need no rule: no heading, list item
+// or table row counted here may start with a tab. The worst case is
+// a valid but unusual spec reported as missing, never an unsupported line counted.
 const NOT_CONTENT='\u0000';
+const THEMATIC_BREAK=/^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$/;
+// Markdown whitespace is space and tab only; String#trim would also drop NBSP and
+// other Unicode spaces that Markdown keeps as text.
+const bare=value=>value.replace(/^[ \t]+|[ \t]+$/g,'');
 function section(content,name){
-  const lines=[];let fence=null,level=null;
-  for(const line of content.split('\n')){
-    const marker=line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
-    // Fenced and heading lines stay in the section as a marker that is neither a
-    // table row nor a list item, so source contiguity is preserved.
-    if(fence===null&&marker&&!(marker[1][0]==='`'&&marker[2].includes('`'))){fence=marker[1];if(level!==null)lines.push(NOT_CONTENT);continue;}
+  const lines=[];let fence=null,level=null,previousText=false;
+  const mark=()=>{if(level!==null)lines.push(NOT_CONTENT);};
+  for(const line of content.replace(/^\uFEFF/,'').split(/\r\n|\r|\n/)){
+    // Spaces only: a tab before a fence marker is code indentation, not a fence.
+    const marker=line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if(fence===null&&marker&&!(marker[1][0]==='`'&&marker[2].includes('`'))){fence=marker[1];mark();previousText=false;continue;}
     if(fence!==null){
       // Only the same character, at least as long, with nothing after it, closes.
-      if(marker&&marker[1][0]===fence[0]&&marker[1].length>=fence.length&&!marker[2].trim())fence=null;
-      if(level!==null)lines.push(NOT_CONTENT);continue;
+      if(marker&&marker[1][0]===fence[0]&&marker[1].length>=fence.length&&!bare(marker[2]))fence=null;
+      mark();continue;
     }
-    const heading=line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
+    if(/^ {0,3}</.test(line))return [];
+    if(!bare(line)){if(level!==null)lines.push(line);previousText=false;continue;}
+    const heading=line.match(/^( {0,3})(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/);
     if(heading){
       // Any heading boundary (nested, closing, or a sibling matching section)
       // is a marker: lines of two sections never join into one table.
-      if(level!==null)lines.push(NOT_CONTENT);
-      if(level!==null&&heading[1].length<=level)level=null;
-      if(level===null&&heading[2].includes(name)){level=heading[1].length;lines.push(NOT_CONTENT);}
-      continue;
+      mark();
+      const depth=heading[2].length,text=(heading[3]??'').replace(/[ \t]+#+$/,'').replace(/^#+$/,'');
+      if(heading[1]){level=null;previousText=false;continue;}
+      if(level!==null&&depth<=level)level=null;
+      if(level===null&&text.includes(name)){level=depth;lines.push(NOT_CONTENT);}
+      previousText=false;continue;
     }
+    if(previousText&&/^ {0,3}(=+|-+)[ \t]*$/.test(line)){mark();level=null;previousText=false;continue;}
+    if(THEMATIC_BREAK.test(line)){mark();previousText=false;continue;}
+    previousText=true;
     if(level!==null)lines.push(line);
   }
   return lines;
@@ -141,7 +159,10 @@ const read=(feature,name)=>feature.documents.find(doc=>doc.path===name)?.content
 // The approved bytes carry the decisions and the technical basis: each decision
 // id and its exact decision text on one line of a requirements.md「范围与覆盖核对」,
 // and each design.md has a section titled with「技术决策」(outside code) stating at least one decision.
-const row=line=>/^\s*\|.*\S.*\|\s*$/.test(line);
+// A table row: column 0, a pipe at both ends; cells split on unescaped pipes.
+// A table row: column 0, a pipe at both ends, no HTML (a comment cell shows nothing);
+// cells split on unescaped pipes.
+const cells=line=>/^\|.*\|[ \t]*$/.test(line)&&!line.includes('<')?bare(line).slice(1,-1).split(/(?<!\\)\|/).map(bare):null;
 // A decision line is exactly「- {id} {decision}（来源：…）」(or 出处：): a list item,
 // the decision text verbatim, and only a source note after it — the text the card
 // shows is the text the spec states.
@@ -157,12 +178,22 @@ export function prdAiDraftSpecGaps(features,decisions,{asked=[]}={}){
   const gaps=[];
   for(const feature of features){
     const lines=section(read(feature,'design.md'),'技术决策');
-    // The section states at least one decision: a table (header, separator and a
-    // first row consecutive) or a list item; an empty heading does not count.
-    // Any table counts (an empty one first does not hide a later complete one).
-    const table=lines.some((line,index)=>index>0&&/^\s*\|(\s*:?-{3,}:?\s*\|)+\s*$/.test(line)
-      &&row(lines[index-1])&&row(lines[index+1]??''));
-    if(!(table||lines.some(line=>/^\s*([-*+]|\d+[.)])\s+\S/.test(line))))
+    // The section states at least one decision: a column-0 table (header right after
+    // a blank line or a block boundary, then separator and a first row, consecutive)
+    // or a column-0 list item; an empty heading does not count. Any table counts (an
+    // empty one first does not hide a later complete one).
+    // Table: header, separator (every cell :?---:?) and a first row, consecutive,
+    // the same number of cells, at least one non-empty data cell, and the header
+    // right after a blank line or a block boundary.
+    const table=lines.some((line,index)=>{
+      const separator=cells(line),header=index>0?cells(lines[index-1]):null,first=cells(lines[index+1]??'');
+      return separator&&header&&first&&separator.every(cell=>/^:?-{3,}:?$/.test(cell))
+        &&header.length===separator.length&&first.length===separator.length&&first.some(Boolean)
+        &&(index===1||!bare(lines[index-2])||lines[index-2]===NOT_CONTENT);
+    });
+    // List item: column 0, one space after the marker, then text.
+    // A list item whose text opens a fence holds only code.
+    if(!(table||lines.some(line=>/^[-*+] [^ \t]/.test(line)&&!/^[-*+] (`{3,}|~{3,})/.test(line)&&!THEMATIC_BREAK.test(line))))
       gaps.push({key:`${feature.directory}/design.md 技术决策`,code:'prd_ai_draft_design_basis_missing'});
   }
   const recorded=features.flatMap(feature=>section(read(feature,'requirements.md'),'范围与覆盖核对'));

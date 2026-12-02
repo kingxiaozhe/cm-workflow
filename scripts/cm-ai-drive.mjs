@@ -47,6 +47,7 @@ import {inspectCmAiQaTaskContext} from '../runtime/js/cm-ai/cm-ai-admission.mjs'
 import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-context-refresh.mjs';
 import {inspectFixInvestigation} from '../runtime/js/cm-fix/investigation.mjs';
 import {readRunDefinition,assertCreatableRunId} from './cm-ai-run.mjs';
+import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
@@ -443,8 +444,11 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
   const delivered=diskChecks?null:new Map();
   for(const {file,value,attempt=1} of deliveries){
     if(value.status!=='succeeded')continue;
-    const label=path.basename(file);let entries;
-    try{
+    const label=path.basename(file);
+    const isDisk=value.edits==='disk';
+    if(isDisk&&protectedMode)stop(2,`${label}: 受保护模式不能使用 edits:"disk"，必须通过 answers 文件提供显式修改`);
+    let entries=[];
+    if(!isDisk)try{
       entries=developEntries(value.edits,answersRoot,`${label}.edits`);
       if(allowSymlinks)assertDisjointEditPaths(entries.map(([file])=>file));
     }catch(error){stop(2,`答案格式错误：${error.message}`);}
@@ -525,13 +529,27 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
     // The develop checkpoint journals the review package as one record. Build the
     // package this delivery would produce with the runner's own assembly code and
     // check it, plus the rest of the checkpoint, against the same budget.
-    const projectable=material&&entries.every(([target])=>!next.get(target)?.unsupported);
+    if(isDisk&&next&&base){
+      for(const target of scope){
+        const before=base.get(target)??null,after=next.get(target)??null;
+        if(after&&!after.unsupported&&after.type!=='symlink'&&(!before||before.mode!==after.mode)){
+          if(![0o644,0o755].includes(after.mode))
+            stop(2,`${label}: 磁盘文件 ${target} 的权限位为 ${after.mode.toString(8)}，新增或变更权限的文件仅允许 0644 或 0755`);
+        }
+      }
+    }
+    const projectedTargets=isDisk
+      ?scope.filter(target=>{
+        const a=base?.get(target)??null,b=next.get(target)??null;
+        return !(a===null&&b===null||a!==null&&b!==null&&!a.unsupported&&!b.unsupported&&a.sha256!==null&&a.sha256===b.sha256&&a.mode===b.mode);
+      }):entries.map(([target])=>target);
+    const projectable=material&&projectedTargets.every(target=>!next.get(target)?.unsupported);
     if(projectable){
-      for(const [target] of entries){
+      for(const target of projectedTargets){
         const after=next.get(target);
         projected.set(target,after===null?{path:target,contentBase64:null,mode:null}
           :after.type==='symlink'?{path:target,symlink:after.target}
-          :{path:target,contentBase64:fs.readFileSync(after.source).toString('base64'),mode:after.mode});
+          :{path:target,contentBase64:fs.readFileSync(after.source??path.join(codeProject,target)).toString('base64'),mode:after.mode});
       }
       const projection=preview.exact?projectDevelopCheckpoint({preview,codeProject,attempt,value,projected,checks}):null;
       if(projection){
@@ -661,8 +679,10 @@ export function validateCmAiAnswer(kind,value,root){
       if(value.value.application)exact(value.value.application,['status','note'],'develop.json.value.application');
       if(value.value.outcome==='implemented')try{readLearningRetrospectiveContent(value.value.retrospective);}
       catch{stop(2,'答案格式错误：develop.json.value.retrospective');}
-      requireShape(object(value.edits),'develop.json.edits');
-      try{developEntries(value.edits,root,'develop.json.edits');}catch(error){stop(2,`答案格式错误：${error.message}`);}
+      if(value.edits!=='disk'){
+        requireShape(object(value.edits),'develop.json.edits');
+        try{developEntries(value.edits,root,'develop.json.edits');}catch(error){stop(2,`答案格式错误：${error.message}`);}
+      }
     }else {exact(value,['status','code'],'develop.json');requireShape(nonempty(value.code),'develop.json.code');}
   }else if(kind==='qa_assess'){
     try{readQaAssessment(value);}
@@ -912,9 +932,21 @@ function load(){
       stop(2,`步骤 ${operation} 会反问 develop，但答案文件不存在: ${file}`);
     }
     const value=readJson(file,'develop');validateCmAiAnswer('develop',value,answers);
-    if(value.status==='succeeded')for(const target of Object.keys(value.edits))
+    if(value.status==='succeeded'&&value.edits==='disk'){
+      if(protectedMode)stop(2,`${path.basename(file)}: 受保护模式不能使用 edits:"disk"`);
+      if(plan.mode!=='resume')stop(2,`${path.basename(file)}: edits:"disk" 须先以 mode:create 运行 status 冻结任务基线，在工作区直接改完代码后再以 mode:resume 推进`);
+      if(!permissions.includes('--disk-edits'))permissions.push('--disk-edits');
+    }else if(value.status==='succeeded')for(const target of Object.keys(value.edits))
       if(!definition.scope.includes(target))stop(2,`${path.basename(file)}.edits 越过批准 scope: ${target}`);
     developAnswers.set(attempt,value);deliveries.push({file,value,attempt});
+  }
+  if(asks.includes('develop')&&!protectedMode&&plan.mode==='resume'&&RECHECK_CODES.includes(journal?.history?.state?.code)
+    &&!permissions.includes('--disk-edits')&&answers){
+    const currentAttempt=journal.history.state.attempt;
+    const recheckFile=answerPath(answers,currentAttempt===2&&continuing?CONTINUATION_DEVELOP_FILE:developFilename(answers,currentAttempt));
+    if(fs.existsSync(recheckFile)){
+      try{if(readJson(recheckFile,'develop')?.edits==='disk')permissions.push('--disk-edits');}catch{}
+    }
   }
   if(deliveries.length)preflightDevelopDeliveries({deliveries,answersRoot:answers,codeProject:definition.codeProject,
     scope:definition.scope,requirements:definition.requirements,
@@ -1002,7 +1034,7 @@ async function answerFor(row,answer,paths,control){
       codeProjects:row.payload.codeProjects};
     if(row.payload.editMode==='protected-text-v1')return {status:'succeeded',value:value.value,
       edits:protectedDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.expected,editOptions)};
-    applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
+    if(value.edits!=='disk')applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
     return {status:'succeeded',value:value.value};
   }
   if(kind==='documentation_sync'){
@@ -1031,6 +1063,14 @@ export function buildCmAiDriveRequest(operation,plan,definition,identity=definit
         ...(FIX_REASONED.includes(plan.fixOperation)?{reason:plan.reason}:{}),
         ...(plan.fixOperation==='recover_final_review'?{invocationId:plan.invocationId,reviewPackageDigest:plan.reviewPackageDigest,
           previousInvocationStopped:plan.previousInvocationStopped}:{})}: {})}: {})};
+}
+// What the next-step verdict may rely on. status runs never load bootstrap rules,
+// so a rules task is recognised from its launch flags and policy as well.
+export function cmAiDriveNextStepFacts(loaded,plan,permissions){
+  return {mode:plan.mode,
+    bootstrap:Boolean(loaded.bootstrapRules)||permissions.includes('--bootstrap-config')||loaded.control?.policy?.bootstrap==='write',
+    v2Conversation:loaded.control?.policy?.development==='conversation'
+      &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config')};
 }
 export function buildCmAiDriveHostArgs(plan,permissions,config,controlConfig=null){
   return ['serve','--config',config,'--mode',plan.mode,'--host-context',plan.hostContext,
@@ -1066,6 +1106,7 @@ async function main(){
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
+    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)}),
     ...(loaded.bootstrapRules?{beforeRequest:()=>loaded.bootstrapRules.prepare(plan.mode)}:{})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))
