@@ -485,6 +485,18 @@ const sealed = (data,key) => {
   need(Buffer.byteLength(JSON.stringify(result))<=8*1024*1024,'limit_exceeded');
   return freeze(result);
 };
+// The path rules captureReviewBaseline applies to one selection list before it
+// reads anything (shape, case-insensitive duplicates, dependency/Pods trees, specs
+// files inside the project). Reads no file content, so a caller can refuse a
+// configuration at creation that a later baseline would certainly reject.
+export function checkReviewSelection({root,specsRoot=null,files}){
+  const selected=paths(files),real=rootPath(root);
+  need(!selected.some(p=>inDependencyDirectory(p)||inCocoaPodsTree(real,p)),'excluded_snapshot_path');
+  // Specs outside the project (the usual layout) have no in-project path to protect.
+  const specsPath=specsRoot===null?null:reviewSpecsPath(real,specsRoot);
+  if(specsPath!==null)validateSpecsSelection(specsPath,selected);
+  return selected;
+}
 export function captureReviewBaseline(options,legacy=false,policyVersion=2,baselinePolicy=null,acceptance=true) {
   const v=plain(options); keys(v,['root','identity','scope','requirements',
     ...['specsRoot','codeProjectPaths','bootstrapRequirements','specification','version','scopeRevisionPaths'].filter(key=>Object.hasOwn(v,key))]); identityCheck(v.identity);
