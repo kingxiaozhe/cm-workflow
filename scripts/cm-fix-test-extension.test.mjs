@@ -192,6 +192,22 @@ test('F56 rejects missing findings, business scope, permissions, late edits and 
   assert.equal(owner.status().stage,'revision_test_evidence_required');
 });
 
+test('F56 a new test plan naming dependency or specs files is refused before it is registered, on both preparation paths',async t=>{
+  const f=await fixture(t),owner=f.owner();owner.publishReview();
+  const before=JSON.parse(fs.readFileSync(f.statePath)).records;
+  for(const file of ['node_modules/pkg/new.test.mjs','docs/fixes/new.test.mjs'])
+    await assert.rejects(owner.prepareRevision({authorized:true,tests:{...plan,testFiles:[file]}}),{code:'fix_test_extension_scope'});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.statePath)).records,before);
+  await owner.prepareRevision({authorized:true});
+  const prepared=JSON.parse(fs.readFileSync(f.statePath)).records;
+  for(const file of ['node_modules/pkg/new.test.mjs','docs/fixes/new.test.mjs'])
+    await assert.rejects(owner.prepareRevision({authorized:true,tests:{...plan,testFiles:[file]}}),{code:'fix_test_extension_scope'});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.statePath)).records,prepared);
+  assert.equal(owner.status().stage,'revision_prepared');
+  await owner.prepareRevision({authorized:true,tests:plan});
+  assert.equal(owner.status().stage,'revision_test_author_required');
+});
+
 test('F56 existing prepared revision can append a test plan without rewriting preparation',async t=>{
   const f=await fixture(t),owner=f.owner();owner.publishReview();await owner.prepareRevision({authorized:true});
   const before=JSON.parse(fs.readFileSync(f.statePath)).records;

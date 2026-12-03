@@ -376,7 +376,9 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     // After the notice has been dispatched; a step without a final result is timed to closedAt.
     if(typeof onStepTiming==='function'&&sentAt!==null){
       const timing={operation,sentAt,finalAt,closedAt,row:finalRow,answered:[...answered],
-        failureCode:failureCode??(rejected!==null?'host_response_rejected':unanswered?'host_request_unanswered':null)};
+        // The first cause wins: a refused or unanswered request stays the reason even
+        // when the host then failed to close in time (host_close_timeout follows from it).
+        failureCode:rejected!==null?'host_response_rejected':unanswered?'host_request_unanswered':failureCode};
       // May return a promise (asynchronous write); a rejection is reported, never thrown.
       setImmediate(()=>{try{Promise.resolve(onStepTiming(timing)).catch(()=>stderr('步骤计时记录失败；业务结果不受影响'));}catch{stderr('步骤计时记录失败；业务结果不受影响');}});
     }

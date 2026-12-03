@@ -151,11 +151,14 @@ function validFixStep(row){
     ||!Array.isArray(row.answered)||row.answered.length>20||row.answered.some(kind=>typeof kind!=='string'||!FIX_TOKEN.test(kind)))return null;
   return {runId:row.run_id,operation:row.operation,outcome:row.outcome,start,end};
 }
-function fixStepReport(rows,runIds,unreadable){
-  const runs=new Map();let invalid=0;
-  for(const row of rows){
-    if(!row||typeof row!=='object'||row.workflow!=='cm-fix'||row.event!=='step_timing'){invalid++;continue;}
-    const step=validFixStep(row);if(!step){invalid++;continue;}
+// One timing row as a small step, or null; used while reading, so invalid rows are never kept.
+const fixStepFromRow=row=>row&&typeof row==='object'&&!Array.isArray(row)&&row.workflow==='cm-fix'&&row.event==='step_timing'?validFixStep(row):null;
+// fixTiming: {steps, invalid} as read from the files (already checked), or raw {rows}.
+function fixStepReport(fixTiming,runIds){
+  const runs=new Map();let invalid=fixTiming?.invalid??0;const unreadable=fixTiming?.unreadable??0;
+  const steps=[...(fixTiming?.steps??[])];
+  for(const row of fixTiming?.rows??[]){const step=fixStepFromRow(row);if(step)steps.push(step);else invalid++;}
+  for(const step of steps){
     if(!runIds.has(step.runId))continue; // timing of a run not in this analysis (or never started)
     if(!runs.has(step.runId))runs.set(step.runId,[]);runs.get(step.runId).push(step);
   }
@@ -222,7 +225,7 @@ export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
     if(runId===null||row.run_id===runId)rows.push(row);
   }
   if(runId!==null&&!rows.length)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
-  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming?.rows??[],new Set(rows.map(x=>x.run_id)),fixTiming?.unreadable??0);
+  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming,new Set(rows.map(x=>x.run_id)));
   return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...new Set(rows.map(x=>x.run_id))],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
     usage,timing,repetitions,process,fixSteps,
@@ -232,8 +235,8 @@ export function inspectRunAnalysis({specs,runId=null}){
   let count=0;
   const rows=readStableLogRows(path.join(specs,'运行日志.jsonl'),()=>{if(++count>MAX_ROWS)fail();return true;},'run_analysis_log_unavailable',{maxBytes:MAX_BYTES});
   // Timing files are separate and optional: an unsafe or changing one is counted, never fatal.
-  const fixTiming=readFixStepTimingFiles(specs,runId===null?null:[runId],
-    {readRows:(file,{maxBytes})=>readStableLogRows(file,()=>true,'run_analysis_timing_unavailable',{maxBytes})});
+  const fixTiming=readFixStepTimingFiles(specs,runId===null?null:[runId],{toStep:fixStepFromRow,
+    readRows:(file,{maxBytes,select})=>readStableLogRows(file,select,'run_analysis_timing_unavailable',{maxBytes})});
   return analyzeRunRows(rows,{runId,fixTiming});
 }
 export function runAnalysisLines(report){
