@@ -471,7 +471,8 @@ from a version before Jev went opt-in it still sends with just a key. `status` a
 installers' refresh list, by file and position only (a command may carry a key), every
 command in those two files that names `cm-skill-hints.mjs` and is not one plain line
 running this directory's copy (`node <absolute path of this copy> hook …`): another
-directory's copy, and anything CM cannot read for sure (wrappers, variables, globs,
+directory's copy, and anything CM cannot read for sure (wrappers, variables, node options,
+globs,
 several commands, other subcommands, `echo`). Some of these are false alarms; remove the
 ones you do not want. Known gaps: a command that builds the file name piece by piece, and
 hooks CM does not read (a project's own `.claude/settings.json`, another user's files),

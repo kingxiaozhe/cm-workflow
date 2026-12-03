@@ -431,7 +431,9 @@ function isOurs(hook,env,host){
   const tail=' '+managedTail(env,host);
   if(!hook.command.endsWith(tail))return false;
   const word=hook.command.slice(0,-tail.length);
-  const interpreter=/^[^\s']+$/.test(word)?word:/^'[^']+'$/.test(word)?word.slice(1,-1):null;
+  // Exactly the forms shellWord writes: a plain word, or one '…' word. Anything sh would
+  // expand (`$(…)`, variables, globs) is not ours (review 2026-12-03).
+  const interpreter=/^[\w@%+=:,./-]+$/.test(word)?word:/^'[^']+'$/.test(word)?word.slice(1,-1):null;
   return Boolean(interpreter)&&/^node(?:\.exe)?$/i.test(path.basename(interpreter));
 }
 // A UserPromptSubmit that is not a list holds no hook of ours. A config of the wrong shape
@@ -477,8 +479,8 @@ function shellWords(command){
 const NODE=/^node(?:\.exe)?$/i;
 const PREFIX=/^(?:env|exec|command|nohup)(?:\.exe)?$/i;
 // 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Conservative on purpose
-// (review rounds 2–6, 2026-12-02/03): a command that names the script is ours only as
-// one plain line `[env|exec …] [VAR=…] node [-options] <this copy, absolute> hook`, and
+// (review rounds 2–7, 2026-12-02/03): a command that names the script is ours only as
+// one plain line `[env|exec …] node <this copy, absolute> hook …`, and
 // foreign only as the same line naming another absolute copy. Everything else that names
 // the script (shells, wrappers, variables, globs, several commands, other subcommands)
 // is reported as unknown: a false alarm is fine, a missed old sender is not. A command
@@ -490,12 +492,12 @@ function hintHookKind(command,env){
   const at=words.findIndex(word=>path.basename(word)===SCRIPT_NAME);
   if(at<0||words[at+1]!=='hook')return 'unknown';
   let first=0;
-  while(first<at&&(PREFIX.test(path.basename(words[first]))||/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first])))first++;
-  if(!NODE.test(path.basename(words[first]??'')))return 'unknown';
+  while(first<at&&PREFIX.test(path.basename(words[first])))first++;
+  // node must be followed directly by the script: a node option (--eval, --require,
+  // --import …) or a variable such as NODE_OPTIONS can run other code first.
+  if(first+1!==at||!NODE.test(path.basename(words[first])))return 'unknown';
   const script=words[at];
   if(!path.isAbsolute(script))return 'unknown';
-  // Words between node and the script must all be options for the line to be plain.
-  if(words.slice(first+1,at).some(word=>!word.startsWith('-')))return 'unknown';
   return path.resolve(script)===path.join(installDir(env),SCRIPT_NAME)?'ours':'foreign';
 }
 // Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME

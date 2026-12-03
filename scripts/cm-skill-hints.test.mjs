@@ -419,12 +419,16 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
   const own=path.join(installDir(f.env),SCRIPT_NAME);
   const old=path.join(f.env.HOME,'old cm','skill-hints',SCRIPT_NAME);
   const cases=[
-    [`TYPESAFE_API_KEY=sk-fake-123 node '${old}' hook --host claude`,'foreign'],
+    [`TYPESAFE_API_KEY=sk-fake-123 node '${old}' hook --host claude`,'unknown'],
     [`node '${old}' "hook" --host claude`,'foreign'],
-    [`env A=1 /usr/local/bin/node --no-warnings "${old}" hook --host claude`,'foreign'],
+    [`env /usr/local/bin/node "${old}" hook --host claude`,'foreign'],
+    [`env A=1 /usr/local/bin/node --no-warnings "${old}" hook --host claude`,'unknown'],
     [`exec node '${old}' hook --host claude`,'foreign'],
     [`/usr/bin/env node '${old}' hook --host codex`,'foreign'],
-    [`node --no-warnings ${own} hook --host claude`,null],
+    // Review round 7: a node option or a variable (NODE_OPTIONS) can run other code first.
+    [`node --no-warnings ${own} hook --host claude`,'unknown'],
+    [`node --eval='require(1)' ${own} hook --host claude`,'unknown'],
+    [`NODE_OPTIONS=--require=/tmp/x.js node ${own} hook --host claude`,'unknown'],
     [`exec node ${own} hook --host claude`,null],
     // Review round 3: an option with its own value, or a relative script path, is not
     // read as plain, so it is reported rather than resolved against status's own cwd.
@@ -470,6 +474,20 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
     assert.doesNotMatch(shown,/old cm/);
     assert.match(shown,/CM 读不准它跑的是哪份副本/);
   }
+});
+
+// Review round 7: an interpreter word that sh would expand is not our hook, even when the
+// rest of the command matches, so it is listed rather than skipped.
+test('a hook whose interpreter word runs a command substitution is not ours and is listed',async t=>{
+  const f=fixture(t,{});
+  const sneaky=`$(node${'${IFS}'}/old/skill-hints/${SCRIPT_NAME}${'${IFS}'}hook)/usr/local/bin/node ${path.join(installDir(f.env),SCRIPT_NAME)} hook --host claude`;
+  const config={hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:sneaky}]}]}};
+  assert.equal(hasHintHook(config,f.env,'claude'),false);
+  assert.equal(hasHintHook({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:hookCommand(f.env,'claude','/usr/local/bin/node')}]}]}},f.env,'claude'),true);
+  assert.equal(hasHintHook({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:hookCommand(f.env,'claude','/Applications/My Node/node')}]}]}},f.env,'claude'),true);
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify(config));
+  assert.deepEqual(foreignHintHooks(f.env).map(item=>item.kind),['unknown']);
 });
 
 test('CM-launched Claude and Codex sessions carry the off switch',async()=>{
