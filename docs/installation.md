@@ -215,11 +215,16 @@ and again in the middle of the transaction:
 The npm entry and `$cm-check` automatic upgrades only pass `--yes`. When the
 installer stops with status 3 (local edits, an invalid manifest, or a path that
 changed type), `$cm-check` reports the upgrade as `blocked` (its CLI exits 1,
-not 3) and its reason names this way out. Save your edits, then run the Bash
-installer yourself with `--yes --overwrite-local-edits` if you want to discard
-them, from a CM Workflow checkout or from the unpacked npm package
-(`npm pack @aibyzero/cm-workflow@latest`, then `tar -xzf` the printed file and
-run `package/install.sh` or `package/install-codex.sh`).
+not 3) and its reason names this way out. If files were already written, the
+installer tried to roll them back; its output says whether that completed.
+First fix any path-type problem or unfinished rollback the installer reports:
+`--overwrite-local-edits` does not get past those. Save your edits, then run the
+Bash installer yourself with `--yes --overwrite-local-edits` if you want to
+discard them, from a CM Workflow checkout or from the npm package unpacked in a
+new empty directory (`mkdir` a fresh directory and `cd` into it, run
+`npm pack @aibyzero/cm-workflow@latest`, `tar -xzf` the printed file, then run
+`package/install.sh` or `package/install-codex.sh`). Unpacking over an earlier
+`package/` directory would silently replace any edits made there.
 
 **Install lock.** One install per real target at a time. The lock is a
 directory next to the target named `.<target name>.cm-install.lock`:
