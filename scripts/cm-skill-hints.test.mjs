@@ -442,6 +442,13 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
     [`node '${old}' \\\nhook --host claude`,'foreign'],
     [`node "${old}" "\\\nhook" --host claude`,'foreign'],
     [`node '${old}'`,'unknown'],
+    // Review round 5: a second command after a line break, or a second mention, is not
+    // hidden by a first command that runs this directory's copy.
+    [`node ${own} \\\n  hook --host claude\nnode '${old}' hook --host claude`,'unknown'],
+    [`node ${own} hook --host claude && node '${old}' hook --host claude`,'unknown'],
+    [`node ${own} hook --host claude\nnode ${own} status`,'unknown'],
+    [`node ${own} hook --host claude ${old}`,'unknown'],
+    [`node ${own} hook --host claude\nnode --version`,'unknown'],
   ];
   fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
   fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:cases.map(([command])=>({hooks:[{type:'command',command}]}))}}));

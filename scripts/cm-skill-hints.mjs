@@ -454,6 +454,8 @@ function shellWords(command){
   const add=char=>{word=(word??'')+char;};
   while(i<command.length){
     const char=command[i];
+    // A bare line break separates commands (review round 5): not one plain line.
+    if(char==='\n'||char==='\r')return null;
     if(/\s/.test(char)){if(word!==null){words.push(word);word=null;}i++;continue;}
     if(/[;&|<>()]/.test(char))return null;
     if(char==="'"){const end=command.indexOf("'",i+1);if(end<0)return null;add(command.slice(i+1,end));i=end+1;continue;}
@@ -488,6 +490,8 @@ const rawKind=command=>[...command.matchAll(/cm-skill-hints\.mjs/g)]
 // expansions or anything else that mentions running the hook is unknown, and reported.
 function hintHookKind(command,env){
   if(!/cm-skill-hints\.mjs/.test(command))return null;
+  // Two mentions may be two programs; only one plain line is read as words.
+  if((command.match(/cm-skill-hints\.mjs/g)??[]).length>1)return rawKind(command);
   const words=shellWords(command);
   if(!words)return rawKind(command);
   const at=words.findIndex((word,i)=>path.basename(word)===SCRIPT_NAME&&words[i+1]==='hook');
