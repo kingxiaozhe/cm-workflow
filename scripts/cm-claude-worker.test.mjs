@@ -75,6 +75,20 @@ async function runMessages(wireMessages,onNotice){
     {signal:new AbortController().signal,onEvent:e=>events.push(e)});
   return {result,events};
 }
+// 回归点：审查/开发进程曾不带 ANTHROPIC_BASE_URL，走网关的用户请求发错地方（2026-12 用户反馈，维护者批准只放开这一项）。
+test('Claude workers pass the gateway address but no other routing or credential variables',async()=>{
+  const {claudeEnvironment}=await import('../runtime/js/cm-ai/worker-claude.mjs');
+  const saved={...process.env};
+  try{
+    Object.assign(process.env,{ANTHROPIC_BASE_URL:'https://gateway.example.test',ANTHROPIC_AUTH_TOKEN:'not-passed',
+      HTTPS_PROXY:'http://proxy.example.test',HTTP_PROXY:'http://proxy.example.test',NODE_OPTIONS:'--require x',CLAUDE_CODE_USE_BEDROCK:'1',CLAUDE_CODE_USE_VERTEX:'1'});
+    const env=claudeEnvironment();
+    assert.equal(env.ANTHROPIC_BASE_URL,'https://gateway.example.test');
+    for(const key of ['ANTHROPIC_AUTH_TOKEN','HTTPS_PROXY','HTTP_PROXY','NODE_OPTIONS','CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX'])assert.equal(env[key],undefined,key);
+    delete process.env.ANTHROPIC_BASE_URL;
+    assert.equal(Object.hasOwn(claudeEnvironment(),'ANTHROPIC_BASE_URL'),false,'absent stays absent');
+  }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
+});
 test('UI invalidation prefix does not stop the Claude reviewer before init',async()=>{
   const notices=[],notice={type:'system',subtype:'ui_invalidate',session_id:'fresh-review',payload:{text:'not forwarded'}};
   const actual=await runMessages([notice,...messages],n=>notices.push(n));
