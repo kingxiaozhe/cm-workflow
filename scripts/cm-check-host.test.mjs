@@ -235,6 +235,18 @@ test('extensionless markers such as templates/cm-VERSION and hook templates are 
     return cite(assessment(payload));
   }}).handle({requestId:'ext-4',operation:'start'});
   assert.equal(report.result.overall,'PASSED','Finder rewriting a same-size dotfile mid-check is not drift: '+JSON.stringify(report.result));
+  // 第三方技能里无扩展名、不可读的文件仍只记元数据，不能拖垮整次检查。
+  f=prepare();fs.mkdirSync(path.join(f.dir,'skills/third-party'),{recursive:true});
+  const locked=path.join(f.dir,'skills/third-party/blob');fs.writeFileSync(locked,'secret');fs.chmodSync(locked,0o000);
+  t.after(()=>fs.existsSync(locked)&&fs.chmodSync(locked,0o600));
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>kind==='check_runtime'?mechanical(payload):cite(assessment(payload))})
+    .handle({requestId:'ext-5',operation:'start'});
+  assert.equal(report.result.overall,'PASSED','an unreadable third-party extensionless file must not block: '+JSON.stringify(report.result));
+  // 二进制的 templates 标志只查漂移，不能冒充文本证据。
+  f=prepare();fs.writeFileSync(path.join(f.dir,'templates/cm-VERSION'),Buffer.from([0x39,0x0a,0x00,0xff,0x0a]));
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>kind==='check_runtime'?mechanical(payload):cite(assessment(payload))})
+    .handle({requestId:'ext-6',operation:'start'});
+  assert.equal(report.result.reason,'check_evidence_invalid','a binary marker cannot be cited as text');
 });
 
 test('not_applicable is refused outside the mode-scoped groups and when findings are missing',{timeout:5000},async t=>{
