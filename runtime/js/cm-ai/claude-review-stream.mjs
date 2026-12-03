@@ -105,6 +105,16 @@ export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools 
           startupNotice(message.subtype);
           return;
         }
+        // Managed SessionStart hooks report before init (2026-12 user report: company-wide
+        // hooks made every review fail with missing_init). Same counted notice as after init;
+        // hook output is never forwarded and never initializes the turn.
+        if (message.type === 'system' && ['hook_started','hook_response'].includes(message.subtype)) {
+          if (noticeCount >= 32) reject('unexpected_event',null,'notice_limit');
+          noticeCount++;
+          session = message.session_id;
+          try { if (typeof onNotice === 'function') onNotice({kind:'claude_system_notice', subtype:message.subtype}); } catch {}
+          return;
+        }
         if (message.type !== 'system' || message.subtype !== 'init') reject('missing_init');
         session = message.session_id;
         stage = 'assistant';
