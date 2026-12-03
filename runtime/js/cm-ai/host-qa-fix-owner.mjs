@@ -3,6 +3,7 @@ import {readExecutionPolicy} from './execution-policy.mjs';
 // Serial child host. Existing owners retain lifecycle and action authority.
 import fs from 'node:fs';
 import path from 'node:path';
+import {checkNewFixCloseoutPlan} from '../cm-fix/finish.mjs';
 import {openFixExecution} from '../cm-fix/execution.mjs';
 import {createFixHost} from '../cm-fix/host.mjs';
 import {bindQaFixDefinition} from './qa-fix-definition.mjs';
@@ -111,7 +112,10 @@ export function createQaFixOwnerHost({parent,reopenParent,hostContextId,parentHo
         const existing=fs.existsSync(path.join(definition.specsRoot,'.reviews','.execution',definition.identity.runId));
         // Only a new store needs a creator check. Existing configuration is
         // immutable and checked against its own stored fingerprint by cm-fix.
-        if(advancing&&!existing)need([hostContextId,parentHostContextId].includes(definition.configuration.hostContextId),'qa_fix_host_mismatch');
+        if(advancing&&!existing){
+          need([hostContextId,parentHostContextId].includes(definition.configuration.hostContextId),'qa_fix_host_mismatch');
+          checkNewFixCloseoutPlan(definition.configuration,permissions);
+        }
         // A release refusal is the child's own answer (with its upgrade or reinstall
         // exit), not an opaque host failure; the parent still reopens below.
         try{child=openFixExecution({...definition,hostContextId,create:advancing&&!existing},advancing||acting?fixExecution:{});}

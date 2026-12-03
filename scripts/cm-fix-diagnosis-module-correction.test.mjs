@@ -39,7 +39,11 @@ async function fixture(t,{aligned=false,outside=false,waitingDiagnosis=false,lif
   return new Promise(resolve=>{releaseWorker=()=>resolve({status:'failed',code:'owned_stopped'});signal.addEventListener('abort',releaseWorker,{once:true});});
  }});
  const diagnosis={status:'diagnosed',rootCause:'The owned constant is wrong',affectedPaths:['one/value.mjs'],plan:'Set the owned constant to two',crossLayer:true,
-  affectedModules:outside?['one','foreign']:aligned?['one','two']:['one'],investigation:{discardedAlternatives:[],boundaryAnalysis:null}};
+  affectedModules:outside?['one','foreign']:aligned?['one','two']:['one'],investigation:{discardedAlternatives:[],boundaryAnalysis:{
+    callChain:'test.mjs imports one/value.mjs',edgeEvidence:'test.mjs checks the exported value against two',
+    lastNormalEdge:'The named import resolved',firstFailingEdge:'The imported constant is one',
+    hypotheses:[{hypothesis:'The constant has the wrong value',support:'one/value.mjs exports one',
+      counterTest:'Compare the import against two',result:'The fixture reports OWNED MODULE BUG'}]}}};
  const configuration={hostContextId:'owned-host',defect:'Owned wrong value',causeReview:host.reviewer,
   reproduction:{cwd,command:[process.execPath,'test.mjs'],expectedFailure:{exitCode:1,outputIncludes:'OWNED MODULE BUG'},timeoutMs:5000},
   redTest:{cwd,command:[process.execPath,lifecycle?'regression.test.mjs':'test.mjs'],testFiles:[lifecycle?'regression.test.mjs':'test.mjs'],expectedFailure:{exitCode:1,outputIncludes:'OWNED MODULE BUG'},timeoutMs:5000},

@@ -28,6 +28,9 @@
    `repair.scope`、`repair.requirements` 及有 `testAuthor` 时的 `redTest.testFiles` 进入审查基线，另须不在依赖/Pods 目录、
    不指向规格文件；有 `testAuthor` 时的 `redTest.testFiles` 还须是可写范围（不含 `AGENTS.md` 等受保护文件）。不合格报 `red_test_files_invalid` / `baseline_test_files_invalid` /
    `test_author_requirements_invalid` / `repair_scope_invalid` / `repair_requirements_invalid` 且不建运行（实跑：空清单曾到修复步才失败）。
+   新建时若同时授权修复和收尾，必须提供 `walkthrough.flows`。实际执行走查可在续跑时单独授权。
+   同时配置 `repair` 和 `walkthrough` 时，提交 `diagnosed` 答案须附 `investigation`；跨层还须有真实的
+   `investigation.boundaryAnalysis`。证据不足走 `needs_evidence`。首次诊断、观测恢复和重新诊断遵循同一规则。
    首次启动前固定所需配置；持久运行不支持通过改配置文件解除阻断。
    新运行会预检 Jest 从命令 cwd 向上能否发现配置；`--rootDir` 不替代 `--config`。
    子项目配置须在创建前明确写入命令。旧运行已因该启动错误卡在 `red_test_not_confirmed` 时，

@@ -6,6 +6,7 @@ import {readFixExternalModels} from '../runtime/js/cm-ai/external-group-models.m
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {openFixExecution} from '../runtime/js/cm-fix/execution.mjs';
+import {checkNewFixCloseoutPlan} from '../runtime/js/cm-fix/finish.mjs';
 import {createFixHost} from '../runtime/js/cm-fix/host.mjs';
 import {createFixLearningPreparation} from '../runtime/js/cm-fix/learning.mjs';
 import {createHostToolBridge,HOST_ANSWER_BACKSTOP_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
@@ -76,7 +77,11 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       ...(Object.hasOwn(config,'qaSource')?['qaSource']:[]),
       ...(Object.hasOwn(config,'redTest')?['redTest']:[]),...(Object.hasOwn(config,'baseline')?['baseline']:[]),
       ...(Object.hasOwn(config,'testAuthor')?['testAuthor']:[]),...(Object.hasOwn(config,'repair')?['repair']:[]),...(Object.hasOwn(config,'walkthrough')?['walkthrough']:[])]);
-    if(argv[4]==='create')assertJestConfigurationDiscovery(config);
+    if(argv[4]==='create'){
+      assertJestConfigurationDiscovery(config);
+      checkNewFixCloseoutPlan(config,[...extra.keys()]);
+      if(config.repair&&!config.walkthrough)error.write('提示：此配置缺少 walkthrough；如计划修复并收尾，请在建运行前配置覆盖受影响模块的走查。\n');
+    }
     const executionPolicy=readFixExecutionPolicy({config,mode:argv[4],enabled:extra.has('--execution-optimizations')});
     const externalModels=readFixExternalModels({config,mode:argv[4],enabled:extra.has('--external-models'),inputFile:extra.get('--external-models-config'),runtime:selectedReviewRuntime});
     review=extra.has('--review-config')?readConversationReviewConfiguration(extra.get('--review-config'),externalModels?.providers[selectedReviewRuntime]??null):null;
@@ -121,7 +126,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     return 0;
   }catch(cause){
     const code=typeof cause?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(cause.code)?cause.code:'fix_host_failed';
-    error.write(JSON.stringify({error:{code,...(code==='request_too_large'?{reason:inputLimitReason(cause.limit)}:code==='fix_review_runtime_mismatch'?{reason:'执行宿主与审查工具须匹配项目 coder/reviewer 角色；恢复时保留原审查配置。'}:code==='invalid_workflow_config'?{reason:'请检查项目 .cm-workflow 配置及继承的用户默认配置，确认 coder/reviewer 与 runtimes 声明一致。'}:code==='tool_preflight_missing'?{reason:'请为选定审查工具在相同项目、模型与配置下重新运行 preflight；另一工具的诊断不能复用。'}
+    error.write(JSON.stringify({error:{code,...(code==='request_too_large'?{reason:inputLimitReason(cause.limit)}:code==='fix_review_runtime_mismatch'?{reason:'执行宿主与审查工具须匹配项目 coder/reviewer 角色；恢复时保留原审查配置。'}:code==='invalid_workflow_config'?{reason:'请检查项目 .cm-workflow 配置及继承的用户默认配置，确认 coder/reviewer 与 runtimes 声明一致。'}:code==='walkthrough_configuration_required'?{reason:'新建完整修复运行前，请在宿主配置的 walkthrough.flows 声明覆盖受影响模块的走查。'}:code==='tool_preflight_missing'?{reason:'请为选定审查工具在相同项目、模型与配置下重新运行 preflight；另一工具的诊断不能复用。'}
       :EXECUTOR_REASON_CODES.has(code)&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;
   }finally{bridge?.close();owner?.close();}
 }
