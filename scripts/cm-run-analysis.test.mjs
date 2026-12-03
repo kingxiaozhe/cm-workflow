@@ -406,10 +406,23 @@ test('timing files are checked line by line: junk lines are counted, not kept, a
   // One run asked for by id is checked against the name on disk, exactly as in the full listing.
   fs.rmSync(path.join(timingDir,'run-a.jsonl'));fs.writeFileSync(path.join(timingDir,'Run-A.jsonl'),row('run-a','00:00','01:00')+'\n');
   const only=readFixStepTimingFiles(dir,['run-a'],{toStep:row=>({runId:row.run_id}),readRows:(file,{select})=>{select(JSON.parse(fs.readFileSync(file,'utf8')));}});
-  assert.deepEqual([only.invalid,only.steps.length],[1,0]);
+  // A case-sensitive disk has no run-a.jsonl at all: that run is simply not timed.
+  const insensitive=fs.existsSync(path.join(timingDir,'run-a.jsonl'));
+  assert.deepEqual([only.invalid,only.steps.length,only.unreadable],[insensitive?1:0,0,0]);
   fs.rmSync(path.join(timingDir,'Run-A.jsonl'));fs.writeFileSync(path.join(timingDir,'run-a.jsonl'),row('run-a','00:00','01:00')+'\n');
   const exact=readFixStepTimingFiles(dir,['run-a'],{toStep:row=>({runId:row.run_id}),readRows:(file,{select})=>{select(JSON.parse(fs.readFileSync(file,'utf8')));}});
   assert.deepEqual([exact.invalid,exact.steps.length],[0,1]);
+  // One run is opened by name: search permission is enough, and other runs' files are never read.
+  fs.writeFileSync(path.join(timingDir,'run-b.jsonl'),'{}\n'.repeat(10));
+  const byName=(ids,options={})=>readFixStepTimingFiles(dir,ids,{toStep:row=>({runId:row.run_id}),readRows:(file,{select})=>{for(const line of fs.readFileSync(file,'utf8').split('\n'))if(line)select(JSON.parse(line));},...options});
+  assert.deepEqual([byName(['run-a'],{maxRows:1}).steps.length,byName(['run-a'],{maxRows:1}).unreadable],[1,0]);
+  if(process.getuid?.()!==0){
+    fs.chmodSync(timingDir,0o100);t.after(()=>{try{fs.chmodSync(timingDir,0o700);}catch{}});
+    const searchOnly=byName(['run-a']);fs.chmodSync(timingDir,0o700);
+    assert.deepEqual([searchOnly.steps.length,searchOnly.unreadable],[1,0]);
+  }
+  // More requested runs than the file cap: the excess is counted, never silently dropped.
+  assert.equal(byName(['run-a','run-x','run-y'],{maxFiles:1}).unreadable,2);
 });
 test('shared driver core reports step timing once, after the host has closed, also when the host exits without a result',t=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-step-timing-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

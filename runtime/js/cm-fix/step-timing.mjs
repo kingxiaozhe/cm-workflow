@@ -128,10 +128,9 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
       const all=fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl'));
       unreadable+=Math.max(0,all.length-maxFiles);names=all.slice(0,maxFiles); // beyond the cap: counted, never silently dropped
     }else{
-      // The real entry names, so a row is checked against the name on disk (a
-      // case-insensitive disk may serve run-a.jsonl as Run-A.jsonl) exactly as in the full listing.
-      const wanted=new Set([...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`.toLowerCase()));
-      names=fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl')&&wanted.has(name.toLowerCase())).slice(0,maxFiles);
+      // Opened by name (no listing: only this run's file, search permission is enough).
+      const ids=[...new Set(runIds)].filter(id=>FIX_RUN_ID.test(id));
+      unreadable+=Math.max(0,ids.length-maxFiles);names=ids.slice(0,maxFiles).map(id=>`${id}.jsonl`);
     }
   }catch{return {steps,invalid,unreadable:unreadable+1,present:true};}
   // One total budget across files, so many large files cannot exhaust memory:
@@ -139,10 +138,13 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
   let budget=maxTotalBytes;
   for(const name of names){
     try{
-      const size=fs.lstatSync(path.join(dir,name)).size;
+      const stat=fs.lstatSync(path.join(dir,name)),size=stat.size;
       if(size>budget){unreadable++;continue;}budget-=size;
+      // Rows are checked against the name on disk, exactly as in the full listing: a
+      // case-insensitive disk serves run-a.jsonl for Run-A.jsonl (a link is refused by readRows).
+      const onDisk=runIds===null||stat.isSymbolicLink()?name:path.basename(fs.realpathSync.native(path.join(dir,name)));
       // A file that fails is dropped whole and uses none of the row budget.
-      const fileRun=name.slice(0,-'.jsonl'.length),kept=[];let bad=0,lines=0;
+      const fileRun=onDisk.slice(0,-'.jsonl'.length),kept=[];let bad=0,lines=0;
       readRows(path.join(dir,name),{maxBytes,select:row=>{
         if(rowsRead+ ++lines>maxRows)throw Error('step_timing_rows_exceeded');
         const step=toStep(row);
@@ -150,7 +152,7 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
         return false;
       }});
       rowsRead+=lines;invalid+=bad;for(const step of kept)steps.push(step);
-    }catch{unreadable++;}
+    }catch(error){if(runIds!==null&&error?.code==='ENOENT')continue;unreadable++;} // a run without a timing file is simply not timed
   }
   return {steps,invalid,unreadable,present:true};
 }
