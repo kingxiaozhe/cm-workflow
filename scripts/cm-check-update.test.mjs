@@ -205,3 +205,20 @@ for (const mode of ['failure', 'false-success', 'download-failure', 'wrong-packa
     else assert.equal(fs.existsSync(`${f.root}.cm-check-update.lock`), false);
   });
 }
+
+// 回归点：安装器以 3 停止（本机改动、清单无效或路径变化）时，原来只报通用失败，用户不知道出口（2026-12 用户反馈）。
+// cm-check 仍不代用户覆盖：只传 --yes，并在原因里指向手动加 --overwrite-local-edits 的办法。
+for (const runtime of ['codex', 'claude']) test(`${runtime}: installer status 3 names the manual way out and never overwrites`, async t => {
+  const f = fixture(t, runtime);
+  f.installerStatus = 3; f.writeVersion = false;
+  const report = await updateInstallation(f.input, f.options);
+  assert.equal(report.status, 'blocked');
+  assert.deepEqual(f.calls[1].args.slice(1), ['--yes']);
+  assert.match(report.reason, /status 3/);
+  assert.match(report.reason, /--overwrite-local-edits/);
+  assert.match(report.reason, /never discards local edits/);
+  assert.match(report.reason, /path problem that blocks the install or any unfinished rollback/);
+  assert.match(report.reason, /new empty directory/);
+  const g = fixture(t, runtime); g.installerStatus = 1; g.writeVersion = false;
+  assert.doesNotMatch((await updateInstallation(g.input, g.options)).reason, /overwrite-local-edits/);
+});
