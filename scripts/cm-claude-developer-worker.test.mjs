@@ -54,12 +54,25 @@ function fakeWorker(cwd,{value=proposal,mode='normal',timeoutMs=3000,noticeEvent
     const schema=JSON.parse(args[index+1]);assert.equal(Object.hasOwn(schema,'$schema'),false);assert.equal(Object.hasOwn(schema,'$id'),false);
     assert.deepEqual(schema.properties.status.enum,['succeeded','failed']);
     assert.equal(args[args.indexOf('--permission-mode')+1],'dontAsk');
-    for(const key of ['NODE_OPTIONS','HTTP_PROXY','HTTPS_PROXY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_USE_BEDROCK'])assert.equal(options.env[key],undefined);
+    for(const key of ['NODE_OPTIONS','HTTP_PROXY','HTTPS_PROXY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX'])assert.equal(options.env[key],undefined);
     // The gateway address alone is passed through (2026-12 maintainer decision).
     assert.equal(options.env.ANTHROPIC_BASE_URL,process.env.ANTHROPIC_BASE_URL);
+    spawnedEnvs.push(options.env);
     return spawn(process.execPath,['-e',source],options);
   }});
 }
+const spawnedEnvs=[];
+// 回归点：开发进程曾不带 ANTHROPIC_BASE_URL（2026-12 用户反馈）。显式注入合成网关，CI 没设网关时也能拦住漏传。
+test('developer process receives a synthetic gateway address and no other routing variables',async t=>{
+  const root=fixture(t),saved={...process.env};
+  try{
+    Object.assign(process.env,{ANTHROPIC_BASE_URL:'https://gateway.example.test',CLAUDE_CODE_USE_VERTEX:'1',HTTPS_PROXY:'http://proxy.example.test'});
+    spawnedEnvs.length=0;
+    await fakeWorker(root)({prompt:prompt()},{signal:new AbortController().signal});
+    assert.equal(spawnedEnvs.length,1);
+    assert.equal(spawnedEnvs[0].ANTHROPIC_BASE_URL,'https://gateway.example.test');
+  }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
+});
 const rateLimit=(overrides={})=>({type:'rate_limit_event',session_id:'synthetic-claude-developer',
   rate_limit_info:{status:'allowed',rateLimitType:'five_hour',resetsAt:123,active:true,reason:null,
     nested:{raw:'private'},list:['private']},...overrides});

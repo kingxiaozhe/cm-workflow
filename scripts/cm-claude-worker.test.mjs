@@ -81,10 +81,10 @@ test('Claude workers pass the gateway address but no other routing or credential
   const saved={...process.env};
   try{
     Object.assign(process.env,{ANTHROPIC_BASE_URL:'https://gateway.example.test',ANTHROPIC_AUTH_TOKEN:'not-passed',
-      HTTPS_PROXY:'http://proxy.example.test',HTTP_PROXY:'http://proxy.example.test',NODE_OPTIONS:'--require x',CLAUDE_CODE_USE_BEDROCK:'1'});
+      HTTPS_PROXY:'http://proxy.example.test',HTTP_PROXY:'http://proxy.example.test',NODE_OPTIONS:'--require x',CLAUDE_CODE_USE_BEDROCK:'1',CLAUDE_CODE_USE_VERTEX:'1'});
     const env=claudeEnvironment();
     assert.equal(env.ANTHROPIC_BASE_URL,'https://gateway.example.test');
-    for(const key of ['ANTHROPIC_AUTH_TOKEN','HTTPS_PROXY','HTTP_PROXY','NODE_OPTIONS','CLAUDE_CODE_USE_BEDROCK'])assert.equal(env[key],undefined,key);
+    for(const key of ['ANTHROPIC_AUTH_TOKEN','HTTPS_PROXY','HTTP_PROXY','NODE_OPTIONS','CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX'])assert.equal(env[key],undefined,key);
     delete process.env.ANTHROPIC_BASE_URL;
     assert.equal(Object.hasOwn(claudeEnvironment(),'ANTHROPIC_BASE_URL'),false,'absent stays absent');
   }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
