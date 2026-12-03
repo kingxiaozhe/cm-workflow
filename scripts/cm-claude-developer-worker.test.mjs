@@ -110,6 +110,19 @@ test('developer accepts ui_invalidate on either side of init with a sanitized no
   assert.deepEqual(await fakeWorker(root,{noticeAt:0,noticeEvents:[{...uiInvalidate,session_id:'other'}]})({prompt:prompt()},control),
     {status:'unknown',code:'session_mismatch'});
 });
+// 回归点：托管 SessionStart 钩子的 hook_started/hook_response 曾在 init 前触发 missing_init、在 init 后触发 unexpected_event（2026-12 用户反馈）。
+test('developer accepts managed hook notices on either side of init without forwarding hook output',async t=>{
+  const root=fixture(t),control={signal:new AbortController().signal};
+  const baseline=await fakeWorker(root)({prompt:prompt()},control);
+  const hooks=[{type:'system',subtype:'hook_started',session_id:'synthetic-claude-developer',output:'x'},
+    {type:'system',subtype:'hook_response',session_id:'synthetic-claude-developer',stdout:'private'}];
+  for(const noticeAt of [0,1,2]){
+    const notices=[],result=await fakeWorker(root,{noticeAt,noticeEvents:hooks,onNotice:n=>notices.push(n)})({prompt:prompt()},control);
+    assert.deepEqual(result,baseline);
+    assert.deepEqual(notices,[{kind:'claude_system_notice',subtype:'hook_started'},{kind:'claude_system_notice',subtype:'hook_response'}]);
+  }
+  assert.equal((await fakeWorker(root,{noticeAt:0,noticeEvents:Array.from({length:33},()=>hooks[0])})({prompt:prompt()},control)).code,'unexpected_event');
+});
 test('developer dev_intent binds init session and shares a 32-notice budget',async t=>{
   const root=fixture(t),control={signal:new AbortController().signal};
   for(const [noticeEvents,noticeAt,code] of [
