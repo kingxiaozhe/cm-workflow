@@ -209,16 +209,17 @@ and again in the middle of the transaction:
 
 | Installer | When the late check finds a change | What is left |
 | ---- | ---- | ---- |
-| `install.sh` | Right before each file is copied (content, file type and parent path) | Exit 3 after files were already written: the files written so far are rolled back; the changed file is untouched |
-| `install-codex.sh` | After the old plugin directory is renamed aside | Exit 3: the old directory is moved back and the marketplace restored |
+| `install.sh` | Right before each file is copied (content, file type and parent path) | Exit 3 after files were already written: the installer tries to roll back the files written so far and reports whether that completed; the changed file is untouched |
+| `install-codex.sh` | After the old plugin directory is renamed aside | Exit 3: the installer tries to move the old directory back and restore the marketplace, and reports whether that completed |
 
 The npm entry and `$cm-check` automatic upgrades only pass `--yes`. When the
 installer stops with status 3 (local edits, an invalid manifest, or a path that
 changed type), `$cm-check` reports the upgrade as `blocked` (its CLI exits 1,
 not 3) and its reason names this way out. If files were already written, the
 installer tried to roll them back; its output says whether that completed.
-First fix any path-type problem or unfinished rollback the installer reports:
-`--overwrite-local-edits` does not get past those. Save your edits, then run the
+First follow the installer output for any path problem that blocks the install
+or any unfinished rollback. `--overwrite-local-edits` only authorizes
+discarding the local edits the installer listed. Save your edits, then run the
 Bash installer yourself with `--yes --overwrite-local-edits` if you want to
 discard them, from a CM Workflow checkout or from the npm package unpacked in a
 new empty directory (`mkdir` a fresh directory and `cd` into it, run
@@ -251,7 +252,7 @@ before a rollback writes it back; if a rollback finds the wrong type there, it
 writes nothing, reports the rollback as incomplete and keeps the marketplace
 backup.
 
-**Rollback.** A failed install restores what it wrote. It trusts only complete
+**Rollback.** A failed install tries to restore what it wrote and reports whether that completed. It trusts only complete
 records of its own list of written files that name a file this install manages;
 a record cut short (for example by a full disk) or an unknown one is not used and
 makes the rollback incomplete. If a restore step itself

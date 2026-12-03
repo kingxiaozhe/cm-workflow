@@ -217,7 +217,7 @@ for (const runtime of ['codex', 'claude']) test(`${runtime}: installer status 3 
   assert.match(report.reason, /status 3/);
   assert.match(report.reason, /--overwrite-local-edits/);
   assert.match(report.reason, /never discards local edits/);
-  assert.match(report.reason, /path-type problem or unfinished rollback/);
+  assert.match(report.reason, /path problem that blocks the install or any unfinished rollback/);
   assert.match(report.reason, /new empty directory/);
   const g = fixture(t, runtime); g.installerStatus = 1; g.writeVersion = false;
   assert.doesNotMatch((await updateInstallation(g.input, g.options)).reason, /overwrite-local-edits/);
