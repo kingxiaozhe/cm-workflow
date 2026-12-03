@@ -1,14 +1,14 @@
 // Lossless presentation inside the same no-tools prompt. Canonical evidence stays unchanged.
 import {createHash} from 'node:crypto';
 import {json,need,shape,hex,digest,validIdentity,JOURNAL_PAYLOAD_LIMIT} from './effect-contract.mjs';
-import {readReviewPackage} from './review-package.mjs';
+import {readReviewBaseline,readReviewPackage} from './review-package.mjs';
 import {storeStateKeys} from '../executor-version.mjs';
 export function compactReviewData(raw){
   const input=json(raw,10*1024*1024);
   need(!Object.hasOwn(input,'presentation')&&!Object.hasOwn(input,'contents')&&input.reviewPackage?.packageDigest,'review_presentation_invalid');
   return compactInlineContent(input,input.reviewPackage.packageDigest);
 }
-function compactInlineContent(input,packageDigest,selected=null){
+function compactInlineContent(input,packageDigest,selected=null,preferSmallerEncoding=false){
   const contents={},keys=new Map();
   const visit=(value,route=[])=>{
     if(Array.isArray(value))return value.map((item,i)=>visit(item,[...route,String(i)]));
@@ -27,7 +27,10 @@ function compactInlineContent(input,packageDigest,selected=null){
       ref='content-'+(keys.size+1);keys.set(key,ref);
       let text;try{text=new TextDecoder('utf8',{fatal:true}).decode(bytes);}catch{}
       // Byte-exact decoding: BOM or invalid UTF-8 retains the original base64.
-      const utf8=text!==undefined&&Buffer.from(text,'utf8').equals(bytes);
+      // Existing review packages must keep their canonical representation on replay.
+      // For new baseline records, include JSON escaping in the storage cost.
+      const utf8=text!==undefined&&Buffer.from(text,'utf8').equals(bytes)
+        &&(!preferSmallerEncoding||sizeOf(['utf8',text])<=sizeOf(['base64',value.contentBase64]));
       contents[ref]={sha256:hash,size:bytes.length,encoding:utf8?'utf8':'base64',content:utf8?text:value.contentBase64};
     }
     delete out.contentBase64;out.contentRef=ref;return out;
@@ -69,7 +72,22 @@ export function fixJournalWorkflow(state){
 const inPackage=(route,paths)=>paths.some(p=>route.length>=p.length&&p.every((part,i)=>route[i]===part));
 // These are the actual durable fix-owner payload forms. This is not an arbitrary
 // recursive search for a token package hidden inside unrelated application data.
-function packageLocations(value,{validate=true}={}){
+function storageMaterial(value,{validate=true}={}){
+  // The first test-author intent is a bare baseline. Its revision and both
+  // repair intents wrap it with digests binding the owner's earlier evidence.
+  if(value?.kind==='cm-review-baseline'||value?.baseline?.kind==='cm-review-baseline'){
+    const wrapped=Object.hasOwn(value,'baseline');
+    const baseline=wrapped?value.baseline:value;
+    if(wrapped){
+      const bindings=Object.hasOwn(value,'redDigest')?['redDigest','testBaselineDigest']:[];
+      if(Object.hasOwn(value,'revisionDigest'))bindings.push('revisionDigest');
+      need(bindings.length>0,storageCode);
+      shape(value,['baseline',...bindings]);
+      bindings.forEach(key=>hex(value[key]));
+    }
+    if(validate)readReviewBaseline(baseline);
+    return {paths:[wrapped?['baseline','files']:['files']],anchorDigest:baseline.baselineDigest,preferSmallerEncoding:true};
+  }
   need(object(value),storageCode);let locations;
   if(value.kind==='cm-review-package')locations=[[]];
   else if(Object.hasOwn(value,'writeback')&&Object.hasOwn(value,'reviewPackage')){
@@ -101,17 +119,15 @@ function packageLocations(value,{validate=true}={}){
     const identity=value.request?.identity??value.writeback?.identity;
     if(identity)need(packages.every(pkg=>digest(pkg.identity)===digest(identity)),storageCode);
   }
-  return {paths:locations,packages};
+  return {paths:locations,anchorDigest:packages[0].packageDigest};
 }
 export function packFixJournalPayload(raw,{workflow}={}){
   const value=json(raw,INPUT_LIMIT),logicalBytes=sizeOf(value);
-  // 只有 cm-fix 的审查载荷在超过 1 MiB 时压缩；其他运行原样存，大小由存储层的记录上限
+  // 只有 cm-fix 的审查包及冻结基线在超过 1 MiB 时压缩；其他运行原样存，大小由存储层的记录上限
   // （JOURNAL_PAYLOAD_LIMIT）把关——这里再按 1 MiB 拒绝，会让放大后的记录上限形同虚设
   if(logicalBytes<=PAYLOAD_LIMIT||workflow!==FIX_WORKFLOW){need(logicalBytes<=JOURNAL_PAYLOAD_LIMIT,'limit_exceeded');return value;}
-  const {paths,packages}=packageLocations(value);
-  // No duplicated anchor package in the temporary input: the canonical package
-  // already inside payload supplies the presentation digest to the same visitor.
-  const data=compactInlineContent({payload:value},packages[0].packageDigest,paths.map(p=>['payload',...p]));
+  const {paths,anchorDigest,preferSmallerEncoding}=storageMaterial(value);
+  const data=compactInlineContent({payload:value},anchorDigest,paths.map(p=>['payload',...p]),preferSmallerEncoding);
   const packed={version:1,kind:PAYLOAD_KIND,logicalBytes,logicalDigest:digest(value),data};
   return json(packed,PAYLOAD_LIMIT);
 }
@@ -125,7 +141,7 @@ function payloadPlan(raw,{workflow}={}){
   shape(data.presentation,['version','kind','packageDigest']);
   need(data.presentation.version===1&&data.presentation.kind==='complete-inline-content-table',storageCode);hex(data.presentation.packageDigest);
   need(object(data.contents),storageCode);
-  const {paths}=packageLocations(data.payload,{validate:false});
+  const {paths}=storageMaterial(data.payload,{validate:false});
   const names=Object.keys(data.contents),lengths=new Map(),used=new Set();
   for(const [index,name] of names.entries()){
     need(name==='content-'+(index+1),storageCode);
@@ -171,9 +187,9 @@ export function unpackFixJournalPayload(raw,{workflow}={}){
     }
     return out;
   };
-  const payload=json(visit(value.data.payload),INPUT_LIMIT),{packages}=packageLocations(payload);
+  const payload=json(visit(value.data.payload),INPUT_LIMIT),{anchorDigest}=storageMaterial(payload);
   need(sizeOf(payload)===value.logicalBytes&&digest(payload)===value.logicalDigest
-    &&packages[0].packageDigest===value.data.presentation.packageDigest,storageCode);
+    &&anchorDigest===value.data.presentation.packageDigest,storageCode);
   // Exact fixed point rejects alternate encodings, extra tables and collisions.
   need(sameBytes(packFixJournalPayload(payload,{workflow}),value),storageCode);return payload;
 }
