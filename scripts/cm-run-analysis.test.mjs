@@ -342,6 +342,14 @@ const ok=await recordFixStepTiming({config:${JSON.stringify(config)},specsRoot:$
   timing:${JSON.stringify(timing)},timeoutMs:300,writer:${JSON.stringify(stuck)}});process.stderr.write('RESULT '+ok+'\\n');`);
   const began=Date.now(),result=spawnSync(process.execPath,[wrapper],{encoding:'utf8',timeout:6000});
   assert.equal(result.status,0,result.stderr);assert.ok(Date.now()-began<4000,'the driver waited for the hung writer');
+  // The driver itself touches no file-system path before the bound starts: a hung specs path in it would hold the driver.
+  const hung=path.join(dir,'record-hung.mjs');
+  fs.writeFileSync(hung,`import fs from 'node:fs';const block=()=>{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5000);throw Error('hung');};
+for(const name of ['realpathSync','lstatSync','statSync','existsSync','readdirSync','openSync'])fs[name]=block;
+`+fs.readFileSync(wrapper,'utf8'));
+  const began2=Date.now(),hungResult=spawnSync(process.execPath,[hung],{encoding:'utf8',timeout:8000});
+  assert.equal(hungResult.status,0,hungResult.stderr);assert.ok(Date.now()-began2<4000,'the driver ran a file-system call outside the bound');
+  assert.match(hungResult.stderr,/已不再等待/);
   assert.match(result.stderr,/RESULT false/);assert.match(result.stderr,/步骤计时 1 秒内没写完.*已不再等待；修复结果不受影响/);
 });
 test('timing is not written when the specs link moved during the step, even if both folders hold the run',async t=>{
@@ -395,6 +403,13 @@ test('timing files are checked line by line: junk lines are counted, not kept, a
   assert.deepEqual([read.unreadable,read.invalid,read.steps.length],[1,0,0]);assert.equal(kept.length,100000);
   // The failed file used none of the budget: the next file is still read.
   const g=inspectRunAnalysis({specs:dir}).fixSteps;assert.deepEqual([g.unreadableFiles,g.invalidRows,g.stepMs],[1,0,60000]);
+  // One run asked for by id is checked against the name on disk, exactly as in the full listing.
+  fs.rmSync(path.join(timingDir,'run-a.jsonl'));fs.writeFileSync(path.join(timingDir,'Run-A.jsonl'),row('run-a','00:00','01:00')+'\n');
+  const only=readFixStepTimingFiles(dir,['run-a'],{toStep:row=>({runId:row.run_id}),readRows:(file,{select})=>{select(JSON.parse(fs.readFileSync(file,'utf8')));}});
+  assert.deepEqual([only.invalid,only.steps.length],[1,0]);
+  fs.rmSync(path.join(timingDir,'Run-A.jsonl'));fs.writeFileSync(path.join(timingDir,'run-a.jsonl'),row('run-a','00:00','01:00')+'\n');
+  const exact=readFixStepTimingFiles(dir,['run-a'],{toStep:row=>({runId:row.run_id}),readRows:(file,{select})=>{select(JSON.parse(fs.readFileSync(file,'utf8')));}});
+  assert.deepEqual([exact.invalid,exact.steps.length],[0,1]);
 });
 test('shared driver core reports step timing once, after the host has closed, also when the host exits without a result',t=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-step-timing-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

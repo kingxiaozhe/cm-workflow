@@ -1961,11 +1961,11 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       // A new plan is held to the rules its baseline capture applies later (no
       // dependency or specs files), so it is refused here, not after registration.
       // History replay keeps the plain read: an old run's plan must still replay.
+      const selectable=plan=>{try{checkReviewSelection({root:configuration.reproduction.cwd,specsRoot:evidenceSpecsRoot,files:plan.testFiles});}
+        catch{need(false,'fix_test_extension_scope');}};
       const newExtensionPlan=(raw,feedback)=>{
         const plan=readTestExtensionPlan(raw,{configuration:currentConfig(),feedback,files:latestStepRecord(store.snapshot().records,'fix-repair-intent').payload.baseline.files});
-        try{checkReviewSelection({root:configuration.reproduction.cwd,specsRoot:evidenceSpecsRoot,files:plan.testFiles});}
-        catch{need(false,'fix_test_extension_scope');}
-        return plan;
+        selectable(plan);return plan;
       };
       need(!closed&&active===null,'fix_busy');need(authorized===true,'repair_authorization_required');
       const start=project();
@@ -1996,6 +1996,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         const currentFiles=readProjectInstructionContext(configuration.reproduction.cwd,configuration.applicableAgentFiles??[]).map(({content,...metadata})=>metadata);
         need(digest(sorted(currentFiles))===digest(sorted(nextLearning.files)),'fix_learning_context_changed');
         need(project().stage===start.stage,'fix_evidence_changed');
+        if(tests!==undefined)selectable(tests); // the project may have changed while preparing (e.g. pod install)
         append('fix-revision-prepared','result',{nextIdentity,reviewDigest:digest(feedback),learning:nextLearning,...(tests!==undefined?{tests}:{})});
         return project();
       }finally{clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);active=null;}

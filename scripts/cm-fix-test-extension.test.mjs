@@ -55,7 +55,8 @@ async function fixture(t,mode='changes_requested',hooks={}){
   }};
   if(mode==='cause-tests'){configuration.testAuthor={requirements:['value.mjs']};delete configuration.walkthrough;}
   const options={identity:config.identity,configuration,create:true};
-  let owner=openFixExecution(options,{...reviewHost.execution,bridge,prepare:async()=>learning});
+  const prepare=async(...args)=>{if(hooks.prepare)await hooks.prepare(cwd,...args);return learning;};
+  let owner=openFixExecution(options,{...reviewHost.execution,bridge,prepare});
   t.after(()=>owner.close());
   const host=createFixHost({owner,config,permissions,authority:reviewHost.authority,finalAuthority:reviewHost.finalAuthority});
   if(mode==='cause-tests'){
@@ -70,7 +71,7 @@ async function fixture(t,mode='changes_requested',hooks={}){
   const bytes=fs.readFileSync(statePath),state=JSON.parse(bytes),registered=state.records.find(r=>r.id==='fix-final-registered').payload;
   const request={requestId:'recover',operation:'recover_final_review',invocationId:registered.request.invocationId,
     packageDigest:registered.request.payload.reviewPackage.packageDigest,previousInvocationStopped:true,reason:'Human authorized one continuation; previous process stopped'};
-  const reopen=()=>{owner.close();owner=openFixExecution({...options,create:false},{...reviewHost.execution,bridge,prepare:async()=>learning});return owner;};
+  const reopen=()=>{owner.close();owner=openFixExecution({...options,create:false},{...reviewHost.execution,bridge,prepare});return owner;};
   return {cwd,statePath,bytes,state,request,reopen,host:()=>createFixHost({owner,config,permissions,authority:reviewHost.authority,finalAuthority:reviewHost.finalAuthority}),owner:()=>owner,calls:()=>calls,repairs:()=>repairs,authors:()=>authors,options};
 }
 
@@ -206,6 +207,17 @@ test('F56 a new test plan naming dependency or specs files is refused before it 
   assert.equal(owner.status().stage,'revision_prepared');
   await owner.prepareRevision({authorized:true,tests:plan});
   assert.equal(owner.status().stage,'revision_test_author_required');
+});
+
+test('F56 a new test plan is checked again after preparation: CocoaPods output appearing meanwhile is refused, nothing registered',async t=>{
+  const f=await fixture(t,'changes_requested',{prepare(cwd,{identity}){
+    // Podfile.lock is there from the start; only the Pods output appears while the second round is prepared.
+    if(identity.attempt!==2){fs.mkdirSync(path.join(cwd,'ios'),{recursive:true});fs.writeFileSync(path.join(cwd,'ios/Podfile.lock'),'');return;}
+    fs.mkdirSync(path.join(cwd,'ios/Pods/Pods.xcodeproj'),{recursive:true});fs.writeFileSync(path.join(cwd,'ios/Pods/Manifest.lock'),'');}});
+  const owner=f.owner();owner.publishReview();
+  const before=JSON.parse(fs.readFileSync(f.statePath)).records;
+  await assert.rejects(owner.prepareRevision({authorized:true,tests:{...plan,testFiles:['ios/Pods/New.test.mjs']}}),{code:'fix_test_extension_scope'});
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.statePath)).records,before);
 });
 
 test('F56 existing prepared revision can append a test plan without rewriting preparation',async t=>{

@@ -60,7 +60,6 @@ function timingDirectory(specsRoot){
   if(fs.realpathSync(dir)!==dir)throw Error('step_timing_path_unsafe');
   return dir;
 }
-const isLink=file=>{try{return fs.lstatSync(file).isSymbolicLink();}catch{return false;}};
 
 // Appends one line, asynchronously: a slow or hung file system never blocks the
 // driver's event loop (notices keep retrying). The target is bound to the host's
@@ -128,7 +127,12 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
     if(runIds===null){
       const all=fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl'));
       unreadable+=Math.max(0,all.length-maxFiles);names=all.slice(0,maxFiles); // beyond the cap: counted, never silently dropped
-    }else names=[...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`).filter(name=>fs.existsSync(path.join(dir,name))||isLink(path.join(dir,name)));
+    }else{
+      // The real entry names, so a row is checked against the name on disk (a
+      // case-insensitive disk may serve run-a.jsonl as Run-A.jsonl) exactly as in the full listing.
+      const wanted=new Set([...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`.toLowerCase()));
+      names=fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl')&&wanted.has(name.toLowerCase())).slice(0,maxFiles);
+    }
   }catch{return {steps,invalid,unreadable:unreadable+1,present:true};}
   // One total budget across files, so many large files cannot exhaust memory:
   // files past it are counted unreadable, never read.
@@ -174,13 +178,16 @@ if(process.argv[1]&&path.resolve(process.argv[1])===SELF&&process.argv[2]===WRIT
   process.stdin.on('data',chunk=>{input+=chunk;if(input.length>1024*1024)process.exit(1);});
   process.stdin.on('end',()=>{
     let value;try{value=JSON.parse(input);}catch{process.exit(1);}
-    appendFixStepTiming(value?.specsRoot,value?.runId,value?.data).then(()=>process.exit(0),error=>process.exit(error?.leftover?3:1));
+    // Re-resolved here, not in the driver: a hung specs path must hold this child, never the driver.
+    Promise.resolve().then(()=>{if(fixTimingSpecsRoot({specsRoot:value?.configSpecsRoot},value?.planCwd)!==value?.specsRoot)throw Error('step_timing_root_moved');})
+      .then(()=>appendFixStepTiming(value?.specsRoot,value?.runId,value?.data)).then(()=>process.exit(0),error=>process.exit(error?.leftover?3:1));
   });
 }
 
 // specsRoot: from fixTimingSpecsRoot before the host started; null = not timed.
 // planCwd: where the host ran; the specs root is resolved again and must not have
 // moved during the step (two specs folders can both hold a run with this id).
+// Everything that touches the file system runs in the writer child, under the bound.
 // Resolves true/false; never rejects. writer is a test hook.
 export async function recordFixStepTiming({config,specsRoot,planCwd,timing,stderr=line=>process.stderr.write(line+'\n'),
   timeoutMs=FIX_STEP_TIMING_WRITE_MS,writer=SELF}){
@@ -190,8 +197,8 @@ export async function recordFixStepTiming({config,specsRoot,planCwd,timing,stder
     const data=fixStepTimingRow(timing??{});
     const runId=config?.identity?.runId;
     if(!data||typeof runId!=='string')return false;
-    if(fixTimingSpecsRoot(config,planCwd)!==specsRoot)throw Error('step_timing_root_moved');
-    const outcome=await writeInChild({specsRoot,runId,data:{phase:'complete',...data}},{timeoutMs,writer});
+    if(typeof specsRoot!=='string'||typeof planCwd!=='string'||typeof config?.specsRoot!=='string')return false;
+    const outcome=await writeInChild({specsRoot,configSpecsRoot:config.specsRoot,planCwd,runId,data:{phase:'complete',...data}},{timeoutMs,writer});
     if(outcome==='written')return true;
     if(outcome==='timeout')say(`[drive] 步骤计时 ${Math.ceil(timeoutMs/1000)} 秒内没写完（规格目录所在磁盘可能卡住），已不再等待；修复结果不受影响`);
     else if(outcome==='leftover')say('[drive] 步骤计时没有记上：计时目录在写入时被换过，换走的目录里可能留下一个空计时文件；修复结果不受影响');
