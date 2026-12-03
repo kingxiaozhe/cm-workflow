@@ -5,6 +5,7 @@ import {types} from 'node:util';
 import {checkN5} from '../../../scripts/cm-task-gate.mjs';
 import {readReviewSourceFiles} from '../cm-ai/review-package.mjs';
 import {digest,need} from '../cm-ai/effect-contract.mjs';
+import {missingFixInvestigation} from './diagnosis.mjs';
 import {publishFixDossier} from './dossier.mjs';
 import {appendFixMetricsSteps,fixMetricsRow} from './metrics.mjs';
 import {logFixEvent} from './start.mjs';
@@ -18,9 +19,16 @@ const matches=(row,identity)=>row.workflow==='cm-fix'&&row.node==='FIX'&&row.run
   &&row.repository_id===identity.repositoryId&&row.task===identity.taskId&&row.attempt===identity.attempt;
 export const isFixObservationExit=row=>row.event==='run_done'&&row.phase==='observation'&&row.result==='observing';
 
+// Permissions may change on resume. Only a new run requesting both actions
+// must already declare the immutable walkthrough that a repaired exit needs.
+export function checkNewFixCloseoutPlan(config,permissions){
+  if(config.repair&&permissions.includes('--allow-repair')&&permissions.includes('--allow-finish'))
+    need(config.walkthrough,'walkthrough_configuration_required');
+}
+
 function requireCloseoutEvidence(status){
   need(status.handoffEvidenceCoverage==='defect_and_learning'&&status.walkthrough?.status==='passed'
-    &&status.diagnosis.investigation&&(!status.diagnosis.crossLayer||status.diagnosis.investigation.boundaryAnalysis),'fix_closeout_evidence_required');
+    &&missingFixInvestigation(status.diagnosis)===null,'fix_closeout_evidence_required');
 }
 
 function lessonRecord(identity,status){

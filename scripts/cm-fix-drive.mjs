@@ -164,7 +164,7 @@ export function preflight({operation,plan,paths}){
       // 用宿主同一个校验器：不合格的答案在开宿主前就拦下，免得登记了却交不出结论。
       const file=operation==='rediagnose'?'diagnosis-rediagnosis.json':'diagnosis.json';
       const value=need('诊断',file);
-      try{inspectFixDiagnosis(value);}catch(error){stop(2,`${path.join(paths.answers,file)}：${describeFixDiagnosisError(error)}；改好再来，宿主未启动`);}
+      try{inspectFixDiagnosis(value,config);}catch(error){stop(2,`${path.join(paths.answers,file)}：${describeFixDiagnosisError(error)}；改好再来，宿主未启动`);}
       return value;
     }
     if(kind==='retrospective')return need('复盘','retrospective.json');
