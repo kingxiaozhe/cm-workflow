@@ -431,10 +431,11 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
     [`node --require node:path '${old}' hook --host claude`,'unknown'],
     [`node --require node:path ${own} hook --host claude`,'unknown'],
     [`node ./.cm-workflow/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
-    // Printing text is not running the hook; CM cannot always tell, so it says so.
+    // Printing text or another subcommand is not running the hook, but CM reports any
+    // command naming the script that is not one plain hook line (a false alarm is fine).
     [`echo '${old}' hook --host claude`,'unknown'],
-    [`echo "Run node ${old} status"; true`,null],
-    [`node '${old}' status`,null],
+    [`echo "Run node ${old} status"; true`,'unknown'],
+    [`node '${old}' status`,'unknown'],
     [`bash -c 'node ${old} hook --host claude'`,'unknown'],
     [`node $HOME/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
     // Review round 4: a variable or a line continuation can still become `hook`.
@@ -449,6 +450,13 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
     [`node ${own} hook --host claude\nnode ${own} status`,'unknown'],
     [`node ${own} hook --host claude ${old}`,'unknown'],
     [`node ${own} hook --host claude\nnode --version`,'unknown'],
+    // Review round 6: wrappers that pass `hook` themselves, globs sh would expand, and a
+    // script name mentioned again elsewhere are all reported.
+    [`sh -c 'exec node "$1" hook --host claude' sh ${old} status`,'unknown'],
+    [`node ${path.dirname(path.dirname(own))}[1]/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    [`node ~/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    [`node ${own} hook --host "$(cat /tmp/host)"`,'unknown'],
+    [`node '${old}' hook --host claude '/a/${SCRIPT_NAME} status'`,'unknown'],
   ];
   fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
   fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:cases.map(([command])=>({hooks:[{type:'command',command}]}))}}));

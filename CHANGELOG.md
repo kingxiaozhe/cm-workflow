@@ -5,7 +5,7 @@
 
 ## 未发布
 
-- **技能自动调用默认不再用 Jev 判断**：handoff、wayfinder、improve-codebase-architecture 三个技能该不该用，默认只看本机关键词，消息一个字都不外发。以前只要有 TypeSafe 密钥就会把消息前 500 字发给 Jev；现在要在 `~/.cm-workflow/skill-hints.local.json` 写 `"judge": true` 才开。已写 `"judge": false` 的不受影响。`/cm-check` 和安装提示同步改了说法。升级没能换掉的旧钩子仍按旧规则外发：运行副本复制失败时，安装和 `/cm-check` 会提醒，写 `"judge": false` 可立即停止。换过 `CM_WORKFLOW_HOME` 的，旧目录挂在 `~/.claude/settings.json`、`~/.codex/hooks.json` 里的钩子，`/cm-check` 和安装时会逐条列出，不需要就删掉。已知缺口：CM 不读的配置（如项目自己的 `.claude/settings.json`）里的钩子查不出来，需要自己检查。开启 Jev 后发出的前 500 字包含代码块，代码块只在关键词判断时跳过。
+- **技能自动调用默认不再用 Jev 判断**：handoff、wayfinder、improve-codebase-architecture 三个技能该不该用，默认只看本机关键词，消息一个字都不外发。以前只要有 TypeSafe 密钥就会把消息前 500 字发给 Jev；现在要在 `~/.cm-workflow/skill-hints.local.json` 写 `"judge": true` 才开。已写 `"judge": false` 的不受影响。`/cm-check` 和安装提示同步改了说法。升级没能换掉的旧钩子仍按旧规则外发：运行副本复制失败时，安装和 `/cm-check` 会提醒，写 `"judge": false` 可立即停止。换过 `CM_WORKFLOW_HOME` 的，旧目录挂在 `~/.claude/settings.json`、`~/.codex/hooks.json` 里的钩子，`/cm-check` 和安装时会逐条列出，不需要就删掉。凡是提到这个脚本、又不是规规矩矩跑本目录副本的钩子命令都会列出，可能有误报。已知缺口：把脚本名拆开拼接的命令，以及 CM 不读的配置（如项目自己的 `.claude/settings.json`）里的钩子查不出来，需要自己检查。开启 Jev 后发出的前 500 字包含代码块，代码块只在关键词判断时跳过。
 
 - **cm-fix 提前检查收尾条件**。新建运行同时授权修复和收尾时，缺走查配置会在建档前报错。已配置修复和走查时，驾驶员在启动宿主前检查诊断答案中的调查记录，宿主收到新答案时也核对。旧运行记录沿用原格式回放。
 

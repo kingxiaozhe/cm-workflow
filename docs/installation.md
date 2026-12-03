@@ -468,14 +468,15 @@ Jev went opt-in, still sends with just a key: the install and `status` warn you,
 If you changed `CM_WORKFLOW_HOME` after hints were wired, a hook running the old
 directory's copy may still be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and
 from a version before Jev went opt-in it still sends with just a key. `status` and the
-installers' refresh list every hint hook in those two files that runs another
-directory's copy, or that CM cannot read as a plain `node <absolute path> hook` line
-(options with their own values, relative paths, shells, variables, `echo`; only a mention
-followed by `status`, `refresh`, `enable` or `install` is left out),
-by file and position only (a command may carry a key); remove the ones you do not want. Known gap: hooks CM
-does not read (a project's own `.claude/settings.json`, another user's files) are not
-listed. Look for `skill-hints/cm-skill-hints.mjs hook` entries there yourself, or write
-`"judge": false` in `skill-hints.local.json` under every CM
+installers' refresh list, by file and position only (a command may carry a key), every
+command in those two files that names `cm-skill-hints.mjs` and is not one plain line
+running this directory's copy (`node <absolute path of this copy> hook …`): another
+directory's copy, and anything CM cannot read for sure (wrappers, variables, globs,
+several commands, other subcommands, `echo`). Some of these are false alarms; remove the
+ones you do not want. Known gaps: a command that builds the file name piece by piece, and
+hooks CM does not read (a project's own `.claude/settings.json`, another user's files),
+are not listed. Look for such entries yourself, or write `"judge": false` in
+`skill-hints.local.json` under every CM
 directory you use. `install.sh` and `install.ps1` add the hook to
 `~/.claude/settings.json`, and `install-codex.sh` adds it to `~/.codex/hooks.json`,
 once per host; the output says so in one line, with how to turn hints off and the

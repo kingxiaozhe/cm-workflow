@@ -445,31 +445,30 @@ export function shapeError(config){
   const list=promptHooks(config);
   return list!==undefined&&!Array.isArray(list)?'UserPromptSubmit 不是列表':null;
 }
-// Split a hook command into shell words the way sh would for plain words, '…', "…" and
-// backslashes. Expansions ($, `) and anything unbalanced return null: CM cannot tell what
-// runs, so the caller reports it as possibly foreign rather than guessing.
+// Split one plain command line into words the way sh would. Only literal characters,
+// '…', "…" and backslash escapes (a backslash-newline is a continuation) are read;
+// anything sh would expand, redirect or run as another command (variables, globs, ~,
+// braces, ;, &, |, a bare line break …) returns null, and the caller reports the hook.
 function shellWords(command){
-  if(/[$`]/.test(command))return null;
   const words=[];let word=null,i=0;
   const add=char=>{word=(word??'')+char;};
   while(i<command.length){
     const char=command[i];
-    // A bare line break separates commands (review round 5): not one plain line.
-    if(char==='\n'||char==='\r')return null;
-    if(/\s/.test(char)){if(word!==null){words.push(word);word=null;}i++;continue;}
-    if(/[;&|<>()]/.test(char))return null;
+    if(char===' '||char==='\t'){if(word!==null){words.push(word);word=null;}i++;continue;}
     if(char==="'"){const end=command.indexOf("'",i+1);if(end<0)return null;add(command.slice(i+1,end));i=end+1;continue;}
     if(char==='"'){
       let j=i+1,text='';
       for(;j<command.length&&command[j]!=='"';j++){
+        if(command[j]==='$'||command[j]==='`')return null;
         if(command[j]==='\\'&&command[j+1]==='\n'){j++;continue;}
-        if(command[j]==='\\'&&/["\\]/.test(command[j+1]??'')){text+=command[++j];continue;}
+        if(command[j]==='\\'&&/["\\$`]/.test(command[j+1]??'')){text+=command[++j];continue;}
         text+=command[j];
       }
       if(j>=command.length)return null;
       add(text);i=j+1;continue;
     }
     if(char==='\\'){if(i+1>=command.length)return null;if(command[i+1]!=='\n')add(command[i+1]);i+=2;continue;}
+    if(!/[\w@%+=:,./-]/.test(char))return null;
     add(char);i++;
   }
   if(word!==null)words.push(word);
@@ -477,25 +476,19 @@ function shellWords(command){
 }
 const NODE=/^node(?:\.exe)?$/i;
 const PREFIX=/^(?:env|exec|command|nohup)(?:\.exe)?$/i;
-// Used whenever CM cannot read the command as words naming the script and `hook`: it
-// is a hint hook unless every mention of the script is followed by another subcommand
-// (review round 4: a variable or a line continuation can still turn into `hook`).
-const OTHER_COMMAND=/^['"]?\s+['"]?(?:status|refresh|enable|install)\b/;
-const rawKind=command=>[...command.matchAll(/cm-skill-hints\.mjs/g)]
-  .every(match=>OTHER_COMMAND.test(command.slice(match.index+match[0].length)))?null:'unknown';
 // 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Conservative on purpose
-// (review rounds 2–3, 2026-12-02): only a plain node line whose script is this
-// directory's copy by absolute path is ours, and only a plain node line running another
-// absolute copy is foreign. Prefixes, options with values, relative paths, shells,
-// expansions or anything else that mentions running the hook is unknown, and reported.
+// (review rounds 2–6, 2026-12-02/03): a command that names the script is ours only as
+// one plain line `[env|exec …] [VAR=…] node [-options] <this copy, absolute> hook`, and
+// foreign only as the same line naming another absolute copy. Everything else that names
+// the script (shells, wrappers, variables, globs, several commands, other subcommands)
+// is reported as unknown: a false alarm is fine, a missed old sender is not. A command
+// that builds the file name piece by piece is not recognised (documented gap).
 function hintHookKind(command,env){
-  if(!/cm-skill-hints\.mjs/.test(command))return null;
-  // Two mentions may be two programs; only one plain line is read as words.
-  if((command.match(/cm-skill-hints\.mjs/g)??[]).length>1)return rawKind(command);
+  if(!command.includes(SCRIPT_NAME))return null;
   const words=shellWords(command);
-  if(!words)return rawKind(command);
-  const at=words.findIndex((word,i)=>path.basename(word)===SCRIPT_NAME&&words[i+1]==='hook');
-  if(at<0)return rawKind(command);
+  if(!words||command.split(SCRIPT_NAME).length!==2)return 'unknown';
+  const at=words.findIndex(word=>path.basename(word)===SCRIPT_NAME);
+  if(at<0||words[at+1]!=='hook')return 'unknown';
   let first=0;
   while(first<at&&(PREFIX.test(path.basename(words[first]))||/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first])))first++;
   if(!NODE.test(path.basename(words[first]??'')))return 'unknown';
