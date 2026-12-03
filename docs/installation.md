@@ -469,7 +469,8 @@ If you changed `CM_WORKFLOW_HOME` after hints were wired, a hook running the old
 directory's copy may still be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and
 from a version before Jev went opt-in it still sends with just a key. `status` and the
 installers' refresh list every hint hook in those two files that runs another
-directory's copy, or that CM cannot read reliably (shell expansions, a shell running it),
+directory's copy, or that CM cannot read as a plain `node <absolute path> hook` line
+(options with their own values, relative paths, shells, expansions, `echo`),
 by file and position only (a command may carry a key); remove the ones you do not want. Known gap: hooks CM
 does not read (a project's own `.claude/settings.json`, another user's files) are not
 listed. Look for `skill-hints/cm-skill-hints.mjs hook` entries there yourself, or write

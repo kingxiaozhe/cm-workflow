@@ -445,9 +445,6 @@ export function shapeError(config){
   const list=promptHooks(config);
   return list!==undefined&&!Array.isArray(list)?'UserPromptSubmit 不是列表':null;
 }
-// Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME
-// changed after wiring). Their copy may be a version that sends to Jev with just a key
-// (review 2026-12-02), so status and refresh name them instead of staying quiet.
 // Split a hook command into shell words the way sh would for plain words, '…', "…" and
 // backslashes. Expansions ($, `) and anything unbalanced return null: CM cannot tell what
 // runs, so the caller reports it as possibly foreign rather than guessing.
@@ -475,25 +472,29 @@ function shellWords(command){
   if(word!==null)words.push(word);
   return words;
 }
-const SHELLS=/^(?:sh|bash|zsh|dash|ksh|fish|cmd|powershell|pwsh)(?:\.exe)?$/i;
 const NODE=/^node(?:\.exe)?$/i;
-// 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Foreign = node runs a
-// cm-skill-hints.mjs other than this directory's copy with the `hook` command; unknown =
-// a hint hook CM cannot read reliably (expansions, a shell running it, odd quoting).
+const PREFIX=/^(?:env|exec|command|nohup)(?:\.exe)?$/i;
+// Raw-text test for "runs cm-skill-hints.mjs hook", used whenever CM cannot read the
+// command as a plain `node … script hook` line.
+const RAW_HOOK=/cm-skill-hints\.mjs['"]?\s+\\?['"]?hook\b/;
+// 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Conservative on purpose
+// (review rounds 2–3, 2026-12-02): only a plain node line whose script is this
+// directory's copy by absolute path is ours, and only a plain node line running another
+// absolute copy is foreign. Prefixes, options with values, relative paths, shells,
+// expansions or anything else that mentions running the hook is unknown, and reported.
 function hintHookKind(command,env){
   if(!/cm-skill-hints\.mjs/.test(command))return null;
   const words=shellWords(command);
-  if(!words)return 'unknown';
-  let at=0;
-  if(words[at]==='env')at++;
-  while(at<words.length&&/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at]))at++;
-  const program=path.basename(words[at]??'');
-  if(SHELLS.test(program))return 'unknown';
-  if(!NODE.test(program))return null;
-  at++;
-  while(at<words.length&&words[at].startsWith('-'))at++;
+  if(!words)return RAW_HOOK.test(command)?'unknown':null;
+  const at=words.findIndex((word,i)=>path.basename(word)===SCRIPT_NAME&&words[i+1]==='hook');
+  if(at<0)return RAW_HOOK.test(command)?'unknown':null;
+  let first=0;
+  while(first<at&&(PREFIX.test(path.basename(words[first]))||/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first])))first++;
+  if(!NODE.test(path.basename(words[first]??'')))return 'unknown';
   const script=words[at];
-  if(!script||path.basename(script)!==SCRIPT_NAME||words[at+1]!=='hook')return null;
+  if(!path.isAbsolute(script))return 'unknown';
+  // Words between node and the script must all be options for the line to be plain.
+  if(words.slice(first+1,at).some(word=>!word.startsWith('-')))return 'unknown';
   return path.resolve(script)===path.join(installDir(env),SCRIPT_NAME)?'ours':'foreign';
 }
 // Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME
@@ -805,7 +806,7 @@ export function statusText({env=process.env,rulesFile=defaultRulesPath()}={}){
     // An unset judge means "off" only for this version; the old copy may still send.
     lines.push(unverified&&!loaded.judgeSet?`  自动调用：运行副本未刷新，挂着的钩子可能按旧副本判断。${OLD_COPY_NOTE(env)}`
       :loaded.judge?`  自动调用：已开 Jev（${localPath(env)} 里 judge 为 true），有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词`
-      :`  自动调用：${foreign.length?'本目录的钩子':''}只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）${foreign.length?'；另一个目录的钩子见上方 ⚠，它可能仍在外发':''}`);
+      :`  自动调用：${foreign.length?'本目录的钩子':''}只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）${foreign.length?'；上方 ⚠ 列出的钩子可能仍在外发':''}`);
   }
   return lines.join('\n')+'\n';
 }

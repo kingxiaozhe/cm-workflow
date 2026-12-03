@@ -391,7 +391,7 @@ test('a hint hook that runs another CM directory\'s copy is named by status, ref
   assert.deepEqual(foreignHintHooks(f.env).map(item=>[item.host,item.kind]),[['claude','foreign']]);
   const text=statusText({env:f.env,rulesFile:f.rulesFile});
   assert.match(text,/Claude 的 .*settings\.json（UserPromptSubmit 第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子.*发给 Jev/);
-  assert.match(text,/自动调用：本目录的钩子只用本机关键词.*另一个目录的钩子见上方/);
+  assert.match(text,/自动调用：本目录的钩子只用本机关键词.*上方 ⚠ 列出的钩子可能仍在外发/);
   let out='';
   assert.equal(refresh({env:f.env,write:line=>{out+=line;}}),0);
   assert.match(out,/第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子/);
@@ -414,7 +414,7 @@ test('a hook of this directory, or no hint hook at all, is never reported as for
 // Review round 2 (2026-12-02): the warning never prints the command (it can carry a
 // key), quoting does not hide an old hook, and an echo or this directory's own copy run
 // with node options is not called foreign.
-test('foreign hint hooks: read like a shell, never echo the command, and no false alarms',async t=>{
+test('foreign hint hooks: read like a shell, never echo the command, and report what CM cannot read',async t=>{
   const f=fixture(t,{});
   const own=path.join(installDir(f.env),SCRIPT_NAME);
   const old=path.join(f.env.HOME,'old cm','skill-hints',SCRIPT_NAME);
@@ -422,10 +422,19 @@ test('foreign hint hooks: read like a shell, never echo the command, and no fals
     [`TYPESAFE_API_KEY=sk-fake-123 node '${old}' hook --host claude`,'foreign'],
     [`node '${old}' "hook" --host claude`,'foreign'],
     [`env A=1 /usr/local/bin/node --no-warnings "${old}" hook --host claude`,'foreign'],
+    [`exec node '${old}' hook --host claude`,'foreign'],
+    [`/usr/bin/env node '${old}' hook --host codex`,'foreign'],
     [`node --no-warnings ${own} hook --host claude`,null],
-    [`echo node ${old} hook`,null],
-    [`echo '${old}' hook --host claude`,null],
-    [`node ${old} status`,null],
+    [`exec node ${own} hook --host claude`,null],
+    // Review round 3: an option with its own value, or a relative script path, is not
+    // read as plain, so it is reported rather than resolved against status's own cwd.
+    [`node --require node:path '${old}' hook --host claude`,'unknown'],
+    [`node --require node:path ${own} hook --host claude`,'unknown'],
+    [`node ./.cm-workflow/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    // Printing text is not running the hook; CM cannot always tell, so it says so.
+    [`echo '${old}' hook --host claude`,'unknown'],
+    [`echo "Run node ${old} status"; true`,null],
+    [`node '${old}' status`,null],
     [`bash -c 'node ${old} hook --host claude'`,'unknown'],
     [`node $HOME/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
   ];
