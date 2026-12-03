@@ -8,9 +8,13 @@
 //   never the shared run log or its mirror: a concurrent finish/METRICS read of the
 //   run log is never disturbed, and no mirror outside the specs is ever followed;
 // - every path part must be a real directory/file inside the specs (no symlink);
+// - written by a short-lived child process: a hung file system holds that child,
+//   never the driver, which stops waiting after a bound and exits normally;
 // - any failure prints one stderr line and never changes the driver's result.
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {fixArchiveRoot} from './layout.mjs';
 
 const TOKEN=/^[a-z0-9_]{1,80}$/;
@@ -56,7 +60,6 @@ function timingDirectory(specsRoot){
   if(fs.realpathSync(dir)!==dir)throw Error('step_timing_path_unsafe');
   return dir;
 }
-const isLink=file=>{try{return fs.lstatSync(file).isSymbolicLink();}catch{return false;}};
 
 // Appends one line, asynchronously: a slow or hung file system never blocks the
 // driver's event loop (notices keep retrying). The target is bound to the host's
@@ -71,7 +74,7 @@ async function realDirectoryAsync(dir,create){
   catch(error){if(!create||error?.code!=='ENOENT')throw error;await fsp.mkdir(dir,{mode:0o700});stat=await fsp.lstat(dir);}
   if(!stat.isDirectory()||stat.isSymbolicLink())throw Error('step_timing_path_unsafe');
 }
-export async function appendFixStepTiming(specsRoot,runId,data){
+export async function appendFixStepTiming(specsRoot,runId,data,{afterOpen=null}={}){
   if(typeof runId!=='string'||!FIX_RUN_ID.test(runId))throw Error('step_timing_run_invalid');
   const root=await fsp.realpath(specsRoot);if(root!==specsRoot)throw Error('step_timing_path_unsafe');
   const store=await fsp.lstat(path.join(root,'.reviews','.execution',runId,'writer.sqlite'));
@@ -89,11 +92,17 @@ export async function appendFixStepTiming(specsRoot,runId,data){
   try{handle=await fsp.open(file,O_WRONLY|O_APPEND|O_NOFOLLOW|O_NONBLOCK);}
   catch(error){if(error?.code!=='ENOENT')throw error;handle=await fsp.open(file,O_WRONLY|O_APPEND|O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK,0o600);created=true;}
   try{
-    const opened=await handle.stat(),there=await fsp.lstat(file);
-    const here=opened.isFile()&&opened.nlink===1&&opened.ino===there.ino&&opened.dev===there.dev&&await fsp.realpath(path.dirname(file))===dir;
-    if(!here){
-      // Only a file this call just created (exclusively, still empty) is removed.
-      if(created&&opened.size===0&&opened.ino===there.ino&&opened.dev===there.dev)await fsp.unlink(file).catch(()=>{});
+    if(afterOpen)await afterOpen(); // test hook: a swap between opening and checking
+    // Checked again after opening: a file created while the directory was swapped is
+    // somewhere this call can no longer find, so it is reported, never removed by path.
+    const opened=await handle.stat(),there=await fsp.lstat(file).catch(()=>null);
+    const sameDir=await fsp.realpath(dir).catch(()=>null)===dir;
+    const sameFile=there!==null&&opened.ino===there.ino&&opened.dev===there.dev;
+    if(!(opened.isFile()&&opened.nlink===1&&sameFile&&sameDir)){
+      // Only a file this call just created (exclusively, still empty) is removed, and
+      // only while the checked directory still holds it; otherwise it may be left behind.
+      if(created&&sameDir&&sameFile&&opened.size===0)await fsp.unlink(file).catch(()=>{});
+      else if(created)throw Object.assign(Error('step_timing_path_unsafe'),{leftover:true});
       throw Error('step_timing_path_unsafe');
     }
     await handle.write(line);
@@ -103,43 +112,111 @@ export async function appendFixStepTiming(specsRoot,runId,data){
 
 // Read side for cm-run-analysis: the timing files of the given runs (or all), never
 // following a symlink; a file that cannot be read safely is reported, not guessed.
-export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxBytes=8*1024*1024,maxTotalBytes=32*1024*1024,readRows}){
-  const rows=[];let unreadable=0;
+// Each line is checked as it is read (toStep returns a small step or null) and only
+// valid steps are kept, so many junk lines cannot exhaust memory; a row whose
+// run_id is not its file's run is invalid, never counted twice. A file whose lines
+// would pass maxRows (all files read so far together) is unreadable.
+// readRows(file,{maxBytes,select}) must call select for each row and throw on a bad file.
+export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxBytes=8*1024*1024,maxTotalBytes=32*1024*1024,maxRows=100000,readRows,toStep}){
+  const steps=[];let unreadable=0,invalid=0,rowsRead=0;
   let dir;
   try{dir=timingDirectory(fs.realpathSync(specsRoot));}
-  catch(error){return {rows,unreadable:error?.code==='ENOENT'?0:1,present:false};}
+  catch(error){return {steps,invalid,unreadable:error?.code==='ENOENT'?0:1,present:false};}
   let names;
   try{
     if(runIds===null){
       const all=fs.readdirSync(dir).filter(name=>name.endsWith('.jsonl'));
       unreadable+=Math.max(0,all.length-maxFiles);names=all.slice(0,maxFiles); // beyond the cap: counted, never silently dropped
-    }else names=[...runIds].filter(id=>FIX_RUN_ID.test(id)).map(id=>`${id}.jsonl`).filter(name=>fs.existsSync(path.join(dir,name))||isLink(path.join(dir,name)));
-  }catch{return {rows,unreadable:unreadable+1,present:true};}
+    }else{
+      // Opened by name (no listing: only this run's file, search permission is enough).
+      const ids=[...new Set(runIds)].filter(id=>FIX_RUN_ID.test(id));
+      unreadable+=Math.max(0,ids.length-maxFiles);names=ids.slice(0,maxFiles).map(id=>`${id}.jsonl`);
+    }
+  }catch{return {steps,invalid,unreadable:unreadable+1,present:true};}
   // One total budget across files, so many large files cannot exhaust memory:
   // files past it are counted unreadable, never read.
-  let budget=maxTotalBytes;
+  let budget=maxTotalBytes;const seen=new Set();
   for(const name of names){
+    let stat;
+    try{stat=fs.lstatSync(path.join(dir,name));}
+    catch(error){if(runIds===null||error?.code!=='ENOENT')unreadable++;continue;} // a run without a timing file is simply not timed
     try{
-      const size=fs.lstatSync(path.join(dir,name)).size;
+      // Rows are checked against the name on disk, exactly as in the full listing: a
+      // case-insensitive disk serves run-a.jsonl for Run-A.jsonl (a link is refused by readRows).
+      // A link's own name is looked up in the listing (it is refused anyway); without listing permission it stays as asked.
+      // An exact entry wins: on a case-sensitive disk run-a.jsonl and run-a.JSONL are two files.
+      const linkName=()=>{try{const entries=fs.readdirSync(dir);
+        return entries.includes(name)?name:entries.find(entry=>entry.toLowerCase()===name.toLowerCase())??name;}catch{return name;}};
+      const onDisk=runIds===null?name:stat.isSymbolicLink()?linkName():path.basename(fs.realpathSync.native(path.join(dir,name)));
+      // The full listing reads only *.jsonl, each file once; ids naming the same file are read once.
+      if(!onDisk.endsWith('.jsonl')||seen.has(onDisk))continue;seen.add(onDisk);
+      const size=stat.size;
       if(size>budget){unreadable++;continue;}budget-=size;
-      rows.push(...readRows(path.join(dir,name),{maxBytes}));
+      // A file that fails is dropped whole and uses none of the row budget.
+      const fileRun=onDisk.slice(0,-'.jsonl'.length),kept=[];let bad=0,lines=0;
+      readRows(path.join(dir,name),{maxBytes,select:row=>{
+        if(rowsRead+ ++lines>maxRows)throw Error('step_timing_rows_exceeded');
+        const step=toStep(row);
+        if(step&&step.runId===fileRun)kept.push(step);else bad++;
+        return false;
+      }});
+      rowsRead+=lines;invalid+=bad;for(const step of kept)steps.push(step);
     }catch{unreadable++;}
   }
-  return {rows,unreadable,present:true};
+  return {steps,invalid,unreadable,present:true};
+}
+
+// The write runs in a child process (this module, with WRITER_MARK): its exit code
+// is 0 written, 3 failed and may have left an empty file, anything else failed.
+const SELF=fileURLToPath(import.meta.url),WRITER_MARK='--cm-fix-step-timing-writer';
+export const FIX_STEP_TIMING_WRITE_MS=10000;
+function writeInChild(input,{timeoutMs,writer}){
+  return new Promise(resolve=>{
+    let child,timer=null,settled=false;
+    const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value);};
+    try{child=spawn(process.execPath,[writer,WRITER_MARK],{stdio:['pipe','ignore','ignore'],windowsHide:true});}
+    catch{finish('failed');return;}
+    // Past the bound the child is let go (it may still finish later); the driver exits.
+    timer=setTimeout(()=>{try{child.stdin.destroy();child.unref();}catch{}finish('timeout');},timeoutMs);
+    child.on('error',()=>finish('failed'));
+    child.on('exit',code=>finish(code===0?'written':code===3?'leftover':'failed'));
+    child.stdin.on('error',()=>{});
+    child.stdin.end(JSON.stringify(input));
+  });
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===SELF&&process.argv[2]===WRITER_MARK){
+  let input='';process.stdin.setEncoding('utf8');
+  process.stdin.on('data',chunk=>{input+=chunk;if(input.length>1024*1024)process.exit(1);});
+  process.stdin.on('end',()=>{
+    let value;try{value=JSON.parse(input);}catch{process.exit(1);}
+    // Re-resolved here, not in the driver: a hung specs path must hold this child, never the driver.
+    Promise.resolve().then(()=>{if(fixTimingSpecsRoot({specsRoot:value?.configSpecsRoot},value?.planCwd)!==value?.specsRoot)throw Error('step_timing_root_moved');})
+      .then(()=>appendFixStepTiming(value?.specsRoot,value?.runId,value?.data)).then(()=>process.exit(0),error=>process.exit(error?.leftover?3:1));
+  });
 }
 
 // specsRoot: from fixTimingSpecsRoot before the host started; null = not timed.
-// Resolves true/false; never rejects.
-export async function recordFixStepTiming({config,specsRoot,timing,stderr=line=>process.stderr.write(line+'\n')}){
+// planCwd: where the host ran; the specs root is resolved again and must not have
+// moved during the step (two specs folders can both hold a run with this id).
+// Everything that touches the file system runs in the writer child, under the bound.
+// Resolves true/false; never rejects. writer is a test hook.
+export async function recordFixStepTiming({config,specsRoot,planCwd,timing,stderr=line=>process.stderr.write(line+'\n'),
+  timeoutMs=FIX_STEP_TIMING_WRITE_MS,writer=SELF}){
+  const say=line=>{try{stderr(line);}catch{}};
   try{
     if(specsRoot===null)return false;
     const data=fixStepTimingRow(timing??{});
     const runId=config?.identity?.runId;
     if(!data||typeof runId!=='string')return false;
-    await appendFixStepTiming(specsRoot,runId,{phase:'complete',...data});
-    return true;
+    if(typeof specsRoot!=='string'||typeof planCwd!=='string'||typeof config?.specsRoot!=='string')return false;
+    const outcome=await writeInChild({specsRoot,configSpecsRoot:config.specsRoot,planCwd,runId,data:{phase:'complete',...data}},{timeoutMs,writer});
+    if(outcome==='written')return true;
+    if(outcome==='timeout')say(`[drive] 步骤计时 ${Math.ceil(timeoutMs/1000)} 秒内没写完（规格目录所在磁盘可能卡住），已不再等待；修复结果不受影响`);
+    else if(outcome==='leftover')say('[drive] 步骤计时没有记上：计时目录在写入时被换过，换走的目录里可能留下一个空计时文件；修复结果不受影响');
+    else say('[drive] 步骤计时没有记上；修复结果不受影响');
+    return false;
   }catch{
-    try{stderr('[drive] 步骤计时没有记上；修复结果不受影响');}catch{}
+    say('[drive] 步骤计时没有记上；修复结果不受影响');
     return false;
   }
 }

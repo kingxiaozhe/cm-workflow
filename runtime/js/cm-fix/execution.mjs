@@ -1958,14 +1958,22 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       append(observationId('resume-prepared',cycle),'result',value);return project();
     },
     async prepareRevision({authorized=false,tests}={}){
+      // A new plan is held to the rules its baseline capture applies later (no
+      // dependency or specs files), so it is refused here, not after registration.
+      // History replay keeps the plain read: an old run's plan must still replay.
+      const selectable=plan=>{try{checkReviewSelection({root:configuration.reproduction.cwd,specsRoot:evidenceSpecsRoot,files:plan.testFiles});}
+        catch{need(false,'fix_test_extension_scope');}};
+      const newExtensionPlan=(raw,feedback)=>{
+        const plan=readTestExtensionPlan(raw,{configuration:currentConfig(),feedback,files:latestStepRecord(store.snapshot().records,'fix-repair-intent').payload.baseline.files});
+        selectable(plan);return plan;
+      };
       need(!closed&&active===null,'fix_busy');need(authorized===true,'repair_authorization_required');
       const start=project();
       if(start.revision){
         need(['revision_prepared','revision_test_author_required'].includes(start.stage),'fix_revision_unavailable');
         if(start.stage==='revision_prepared'&&!start.revision.tests&&tests!==undefined){
           need(!isVisual(currentConfig().redTest),'fix_test_extension_unavailable');
-          tests=readTestExtensionPlan(tests,{configuration:currentConfig(),feedback:inspectFixRepairReview(revisionFeedback(),start.revision.nextIdentity),
-            files:latestStepRecord(store.snapshot().records,'fix-repair-intent').payload.baseline.files});
+          tests=newExtensionPlan(tests,inspectFixRepairReview(revisionFeedback(),start.revision.nextIdentity));
           append('fix-revision-tests-prepared','result',{revisionDigest:digest(start.revision),tests});return project();
         }
         need(digest(tests??null)===digest(start.revision.tests??null),'fix_revision_binding_mismatch');return start;
@@ -1973,7 +1981,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       need(['final_review_changes_requested','walkthrough_blocked','post_review_regression_blocked'].includes(start.stage)&&identity.attempt===1,'fix_revision_unavailable');
       need(typeof prepare==='function','fix_learning_preparation_required');
       const nextIdentity={...identity,attempt:2},feedback=inspectFixRepairReview(revisionFeedback(),nextIdentity);
-      if(tests!==undefined){need(!isVisual(currentConfig().redTest),'fix_test_extension_unavailable');tests=readTestExtensionPlan(tests,{configuration:currentConfig(),feedback,files:latestStepRecord(store.snapshot().records,'fix-repair-intent').payload.baseline.files});}
+      if(tests!==undefined){need(!isVisual(currentConfig().redTest),'fix_test_extension_unavailable');tests=newExtensionPlan(tests,feedback);}
       const controller=new AbortController();active=controller;
       let onAbort;
       const interrupted=new Promise((resolve,reject)=>{onAbort=()=>reject(Object.assign(new Error('Learning interrupted'),{code:'fix_learning_interrupted'}));controller.signal.addEventListener('abort',onAbort,{once:true});});
@@ -1988,6 +1996,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         const currentFiles=readProjectInstructionContext(configuration.reproduction.cwd,configuration.applicableAgentFiles??[]).map(({content,...metadata})=>metadata);
         need(digest(sorted(currentFiles))===digest(sorted(nextLearning.files)),'fix_learning_context_changed');
         need(project().stage===start.stage,'fix_evidence_changed');
+        if(tests!==undefined)selectable(tests); // the project may have changed while preparing (e.g. pod install)
         append('fix-revision-prepared','result',{nextIdentity,reviewDigest:digest(feedback),learning:nextLearning,...(tests!==undefined?{tests}:{})});
         return project();
       }finally{clearTimeout(timer);controller.signal.removeEventListener('abort',onAbort);active=null;}
