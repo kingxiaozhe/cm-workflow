@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {
-  hook,main,enable,refresh,statusText,loadRules,stripCode,hookCommand,hasHintHook,
+  hook,main,enable,refresh,install,foreignHintHooks,statusText,loadRules,stripCode,hookCommand,hasHintHook,
   localPath,logFile,installDir,claudeSettingsPath,codexHooksPath,defaultRulesPath,
   MAX_PROMPT,ADOPT_WINDOW,LOG_LIMIT,SCRIPT_NAME,RULES_NAME,patternMatches,typed,readJson,loadAuthorCheck,
 } from './cm-skill-hints.mjs';
@@ -351,7 +351,7 @@ test('a stale or unrefreshable copy is not reported as keywords only, and says h
   fs.mkdirSync(path.join(installDir(f.env),'cm-config-lock.mjs','blocker'),{recursive:true});
   let out='';
   assert.equal(refresh({env:f.env,write:text=>{out+=text;}}),1);
-  assert.match(out,/未刷新.*旧副本仍在运行.*"judge": false/);
+  assert.match(out,/未刷新.*旧副本可能仍在运行.*"judge": false/);
 });
 
 // Review round 2: only the hook script decides whether to send, so a rules table that
@@ -363,7 +363,7 @@ test('a copy that differs only in its rules table is not reported as an old send
   fs.writeFileSync(path.join(installDir(f.env),RULES_NAME),'{}\n');
   const text=statusText({env:f.env,rulesFile:f.rulesFile});
   assert.match(text,/运行副本与已装版本不一致/);
-  assert.doesNotMatch(text,/旧副本仍在运行/);
+  assert.doesNotMatch(text,/旧副本可能仍在运行/);
   assert.match(text,/自动调用：只用本机关键词/);
 });
 
@@ -376,7 +376,39 @@ test('enable that cannot copy over an existing old copy says the old copy may st
   let out='';
   const code=await enable({env:f.env,hosts:['codex'],write:text=>{out+=text;},copyFiles:()=>{throw new Error('blocked');}});
   assert.equal(code,1);
-  assert.match(out,/复制提醒脚本.*失败.*旧副本仍在运行.*"judge": false/);
+  assert.match(out,/复制提醒脚本.*失败.*旧副本可能仍在运行.*"judge": false/);
+});
+
+// Review 2026-12-02: after CM_WORKFLOW_HOME changes, a hook still running the old
+// directory's copy (which may send with just a key) must be named by status, refresh and
+// a first install for the new directory, not reported as keywords only.
+test('a hint hook that runs another CM directory\'s copy is named by status, refresh and install',async t=>{
+  const f=fixture(t,{});
+  const oldDir=path.join(f.env.HOME,'old-cm');
+  const oldCommand=`node ${path.join(oldDir,'skill-hints',SCRIPT_NAME)} hook --host claude`;
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:oldCommand}]}]}}));
+  assert.deepEqual(foreignHintHooks(f.env).map(item=>[item.host,item.command]),[['claude',oldCommand]]);
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  assert.match(text,/Claude 还挂着另一个 CM 目录的技能提醒钩子.*old-cm.*发给 Jev/);
+  assert.match(text,/自动调用：本目录的钩子只用本机关键词.*另一个目录的钩子见上方/);
+  let out='';
+  assert.equal(refresh({env:f.env,write:line=>{out+=line;}}),0);
+  assert.match(out,/另一个 CM 目录的技能提醒钩子.*old-cm/);
+  out='';
+  await install({env:f.env,host:'claude',write:line=>{out+=line;}});
+  assert.ok(hasHintHook(readJson(claudeSettingsPath(f.env)).value,f.env,'claude'),'the new directory is wired');
+  assert.match(out,/另一个 CM 目录的技能提醒钩子.*old-cm/);
+  assert.equal(foreignHintHooks(f.env).length,1,'only the old hook is foreign; the new one is ours');
+});
+
+test('a hook of this directory, or no hint hook at all, is never reported as foreign',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:[{hooks:[
+    {type:'command',command:hookCommand(f.env,'claude')},{type:'command',command:'echo other'}]}]}}));
+  assert.deepEqual(foreignHintHooks(f.env),[]);
+  assert.doesNotMatch(statusText({env:f.env,rulesFile:f.rulesFile}),/另一个 CM 目录/);
 });
 
 test('CM-launched Claude and Codex sessions carry the off switch',async()=>{

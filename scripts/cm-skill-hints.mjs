@@ -445,6 +445,21 @@ export function shapeError(config){
   const list=promptHooks(config);
   return list!==undefined&&!Array.isArray(list)?'UserPromptSubmit 不是列表':null;
 }
+// Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME
+// changed after wiring). Their copy may be a version that sends to Jev with just a key
+// (review 2026-12-02), so status and refresh name them instead of staying quiet.
+const HINT_HOOK=/cm-skill-hints\.mjs['"]?\s+hook\b/;
+export function foreignHintHooks(env){
+  return HOSTS.flatMap(host=>{
+    let config;try{config=readJson(configFile(host,env)).value;}catch{return [];}
+    const list=promptHooks(config);
+    if(!Array.isArray(list))return [];
+    return list.flatMap(group=>Array.isArray(group?.hooks)?group.hooks:[])
+      .filter(hook=>hook?.type==='command'&&typeof hook.command==='string'&&HINT_HOOK.test(hook.command)&&!isOurs(hook,env,host))
+      .map(hook=>({host,file:configFile(host,env),command:hook.command}));
+  });
+}
+const FOREIGN_NOTE=found=>found.map(item=>`⚠ ${LABEL[item.host]} 还挂着另一个 CM 目录的技能提醒钩子（${item.command}）：它跑的副本可能是旧版本，有 TypeSafe 密钥就会把消息前 500 字发给 Jev；不需要就从 ${item.file} 删掉这一条`).join('\n');
 export const hasHintHook=(config,env,host)=>{
   const list=promptHooks(config);
   return Array.isArray(list)&&list.some(group=>Array.isArray(group?.hooks)&&group.hooks.some(hook=>isOurs(hook,env,host)));
@@ -499,6 +514,8 @@ const refreshCommand=()=>`node ${shellWord(fileURLToPath(import.meta.url))} refr
 // copied files are replaced; host configs, Codex trust, session state and logs are not
 // touched, and a user who never enabled hints gets nothing. Failure is a warning.
 export function refresh({env=process.env,write=text=>process.stdout.write(text)}={}){
+  const foreign=foreignHintHooks(env);
+  if(foreign.length)write(FOREIGN_NOTE(foreign)+'\n');
   if(!hintsInstalled(env))return 0;
   if(runningFromCopy(env)){write(`⚠ 这是运行副本本身（${installDir(env)}），拿不到已装版本，未刷新；请运行已装 CM 里的 cm-skill-hints.mjs refresh\n`);return 1;}
   try{copyInstall(env);}
@@ -624,7 +641,7 @@ async function noteRecord(env,add,{lockWaitMs,beforeReplace,lock}={}){
 const OFF_NOTE=env=>`关掉提醒：在 ${localPath(env)} 写 {"enabled": false}`;
 // Versions before 2026-11-27 send to Jev with just a key and no "judge" field; every
 // version honours "judge": false, so that is the way to stop an old copy at once.
-const OLD_COPY_NOTE=env=>`旧副本仍在运行：旧版本只要有 TypeSafe 密钥就会把消息前 500 字发给 Jev；想立刻停止外发，在 ${localPath(env)} 写 "judge": false`;
+const OLD_COPY_NOTE=env=>`旧副本可能仍在运行：旧版本只要有 TypeSafe 密钥就会把消息前 500 字发给 Jev；想立刻停止外发，在 ${localPath(env)} 写 "judge": false`;
 const TYPESAFE_NOTE='handoff、wayfinder、improve-codebase-architecture 三个作者技能默认只用本机关键词判断，不外发；在本地文件写 "judge": true 且有 TypeSafe 密钥时，才把消息前 500 字发给 TypeSafe 判断。';
 
 // Why an install must not add the hook now, or null. `optOut` is the user skipping this
@@ -680,6 +697,9 @@ export async function install({env=process.env,host,skip=false,node=process.exec
         +`（重装加 --no-skill-hints 只是不自动挂，不会摘掉已挂的钩子）。${TYPESAFE_NOTE}\n`);
       if(host==='codex')write(CODEX_TRUST);
     }
+    // Every other path above goes through refresh, which names these already.
+    const foreign=foreignHintHooks(env);
+    if(foreign.length)write(FOREIGN_NOTE(foreign)+'\n');
     return code;
   }catch(error){
     write(`⚠ 技能提醒钩子未处理：${error.message}\n`);
@@ -726,12 +746,14 @@ export function statusText({env=process.env,rulesFile=defaultRulesPath()}={}){
       :stale.length?`  ⚠ 运行副本与已装版本不一致（${stale.join('、')}）；运行 ${refreshCommand()} 刷新`
       :'  运行副本：与已装版本一致');
   }
+  const foreign=foreignHintHooks(env);
+  if(foreign.length)lines.push(FOREIGN_NOTE(foreign).split('\n').map(line=>`  ${line}`).join('\n'));
   if(loaded.enabled){
     lines.push(`  对照表：CM 自带 ${loaded.defaultsError?`读取失败（${loaded.defaultsError}）`:`${loaded.cmCount} 条`}；用户自加 ${loaded.userCount} 条；关掉自带 ${loaded.disabledCount} 条`);
     // An unset judge means "off" only for this version; the old copy may still send.
     lines.push(unverified&&!loaded.judgeSet?`  自动调用：运行副本未刷新，实际按旧副本判断。${OLD_COPY_NOTE(env)}`
       :loaded.judge?`  自动调用：已开 Jev（${localPath(env)} 里 judge 为 true），有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词`
-      :`  自动调用：只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）`);
+      :`  自动调用：${foreign.length?'本目录的钩子':''}只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）${foreign.length?'；另一个目录的钩子见上方 ⚠，它可能仍在外发':''}`);
   }
   return lines.join('\n')+'\n';
 }

@@ -411,8 +411,9 @@ matching is local keyword and optional regex matching: nothing is sent anywhere
 and no tokens are spent on it. The three auto-started skills below are the
 exception, and only when you opt in: by default they are judged by keywords too and
 nothing is sent. With `"judge": true` in your local file and a TypeSafe key available, the first 500 characters of each
-message are sent to TypeSafe's Jev to judge them. Messages over 2000 characters and text inside ``` fences are
-skipped, at most two skills are hinted per message, and each skill at most once
+message are sent to TypeSafe's Jev to judge them, code blocks included. Messages over 2000 characters are
+skipped, text inside ``` fences is left out of the keyword matching (not out of what Jev is sent),
+at most two skills are hinted per message, and each skill at most once
 per session. Sessions that CM itself launches set `CM_SKILL_HINTS=off`.
 
 Three author skills that the model cannot start on its own (they are marked
@@ -433,7 +434,7 @@ Jev is off by default: write `"judge": true` in
 this switch as for every other setting) to let TypeSafe's Jev judge when a TypeSafe key is
 available (`TYPESAFE_API_KEY`, or on macOS a keychain item named
 `TYPESAFE_API_KEY` for your user). Only the first 500 characters of the message
-are sent. A message is kept local, and the keyword table decides for it, when:
+are sent, code blocks included. A message is kept local, and the keyword table decides for it, when:
 
 - after folding it contains one of a fixed
   list of credential words: password, passwd, pwd, passcode, token, secret, API key,
@@ -464,13 +465,14 @@ refresh the copy the hook runs, the old copy keeps running and, from a version b
 Jev went opt-in, still sends with just a key: the install and `status` warn you, and
 `"judge": false` stops it at once.
 
-Known gap: CM cannot see which `CM_WORKFLOW_HOME` your Claude or Codex process starts
-with. If you changed it after hints were wired, a hook from the old directory may still
-be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and `status` does not report
-it; that old hook reads the local file under the directory its host process starts
-with, and from a version before Jev went opt-in it still sends with just a key. Look
-for `skill-hints/cm-skill-hints.mjs hook` entries in those files and remove any you do
-not want, or write `"judge": false` in `skill-hints.local.json` under every CM
+If you changed `CM_WORKFLOW_HOME` after hints were wired, a hook running the old
+directory's copy may still be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and
+from a version before Jev went opt-in it still sends with just a key. `status` and the
+installers' refresh list every hint hook in those two files that runs another
+directory's copy, with a warning; remove the ones you do not want. Known gap: hooks CM
+does not read (a project's own `.claude/settings.json`, another user's files) are not
+listed. Look for `skill-hints/cm-skill-hints.mjs hook` entries there yourself, or write
+`"judge": false` in `skill-hints.local.json` under every CM
 directory you use. `install.sh` and `install.ps1` add the hook to
 `~/.claude/settings.json`, and `install-codex.sh` adds it to `~/.codex/hooks.json`,
 once per host; the output says so in one line, with how to turn hints off and the
