@@ -10,6 +10,11 @@ const scriptsRoot=fileURLToPath(new URL('.',import.meta.url));
 const entryPath=path.join(scriptsRoot,'cm-workflow-config.mjs');
 const pythonPath=path.join(scriptsRoot,'cm_workflow_config.py');
 const pythonExecutable=process.env.CM_PYTHON_BIN||'python3';
+// Python 3.14 的 argparse 在 FORCE_COLOR=1（node --test 或终端注入）时给 usage/error 上色，
+// 纯文本断言必失败，安装末尾自检随之回滚（2026-12 用户反馈：Python 3.14 装 0.25.0 回滚）。
+// PYTHON_COLORS=0 优先于 FORCE_COLOR，只关 Python 的颜色。
+// 每次调用时取环境：测试会在运行中把用户目录换成临时目录。
+const plainPython=()=>({encoding:'utf8',env:{...process.env,PYTHON_COLORS:'0'}});
 
 const validYaml=`version: 1
 project:
@@ -139,17 +144,17 @@ test('JS CLI is authoritative and Python CLI is an output-compatible forwarder',
   ];
   for(const args of cases){
     const js=spawnSync(process.execPath,[entryPath,...args],{encoding:'utf8'});
-    const py=spawnSync(pythonExecutable,[pythonPath,...args],{encoding:'utf8'});
+    const py=spawnSync(pythonExecutable,[pythonPath,...args],plainPython());
     assert.equal(py.status,js.status,args.join(' '));
     assert.equal(py.stdout,js.stdout,args.join(' '));
     assert.equal(py.stderr.replaceAll('cm_workflow_config.py','cm-workflow-config.mjs'),js.stderr,args.join(' '));
   }
-  const help=spawnSync(pythonExecutable,[pythonPath,'--help'],{encoding:'utf8'});
+  const help=spawnSync(pythonExecutable,[pythonPath,'--help'],plainPython());
   assert.equal(help.status,0);
   assert.match(help.stdout,/^usage: cm_workflow_config\.py \[-h\]/);
   assert.match(help.stdout,/Validate and print CM Workflow project configuration/);
   assert.match(help.stdout,/--role \{analyst,browser_qa,coder,external_expert,planner,reviewer,tester\}/);
-  const invalidRole=spawnSync(pythonExecutable,[pythonPath,'--role','not-a-role','--print-role'],{encoding:'utf8'});
+  const invalidRole=spawnSync(pythonExecutable,[pythonPath,'--role','not-a-role','--print-role'],plainPython());
   assert.equal(invalidRole.status,2);
   assert.match(invalidRole.stderr,/^usage: cm_workflow_config\.py \[-h\]/);
   assert.match(invalidRole.stderr,/cm_workflow_config\.py: error: argument --role: invalid choice: 'not-a-role'/);
