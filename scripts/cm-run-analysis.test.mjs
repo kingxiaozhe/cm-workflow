@@ -427,6 +427,9 @@ test('timing files are checked line by line: junk lines are counted, not kept, a
     fs.renameSync(path.join(timingDir,'run-a.jsonl'),path.join(timingDir,'run-a.JSONL'));
     assert.deepEqual([byName(['run-a']).steps.length,byName(['run-a']).unreadable],[0,0]); // as the full listing, which skips *.JSONL
     fs.renameSync(path.join(timingDir,'run-a.JSONL'),path.join(timingDir,'run-a.jsonl'));
+    // Also a link named *.JSONL: skipped as in the full listing, not counted unreadable.
+    fs.symlinkSync(path.join(timingDir,'run-a.jsonl'),path.join(timingDir,'run-c.JSONL'));
+    const link=byName(['run-c']);assert.deepEqual([link.steps.length,link.unreadable,link.invalid],[0,0,0]);fs.rmSync(path.join(timingDir,'run-c.JSONL'));
   }
   const realpath=fs.realpathSync.native;
   fs.realpathSync.native=file=>{if(file.endsWith('run-a.jsonl'))throw Object.assign(Error('gone'),{code:'ENOENT'});return realpath(file);};
