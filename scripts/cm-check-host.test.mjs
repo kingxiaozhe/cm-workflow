@@ -195,6 +195,60 @@ test('a Claude-compatible installation waives only the Codex-owned halves and st
   assert.deepEqual(report.result.checks.filter(row=>row.status==='not_applicable').map(row=>row.id),[1,7]);
 });
 
+// 回归点：扩展名外的文本文件（claude-compat 的 templates/cm-VERSION、钩子模板）曾不进摘要，
+// 第 7 组唯一的版本标志引用必被判 check_evidence_invalid（2026-12 实跑 0.25.0 被卡住）。
+test('extensionless markers such as templates/cm-VERSION and hook templates are citable and drift-checked',{timeout:8000},async t=>{
+  const prepare=()=>{
+    const f=fixture(t);
+    fs.mkdirSync(path.join(f.dir,'templates/hooks'),{recursive:true});
+    fs.writeFileSync(path.join(f.dir,'templates/cm-VERSION'),'9.9.9\n');
+    fs.writeFileSync(path.join(f.dir,'templates/hooks/pre-commit-cm-task-check'),'#!/bin/sh\nexit 0\n');
+    return f;
+  };
+  const cite=value=>{
+    value.checks.find(check=>check.id===7).evidence=[{path:'templates/cm-VERSION',line:1}];
+    value.checks.find(check=>check.id===6).evidence=[{path:'templates/hooks/pre-commit-cm-task-check',line:2}];
+    return value;
+  };
+  let f=prepare();
+  let report=await createCmCheckHost(f.input,{call:async(kind,payload)=>kind==='check_runtime'?mechanical(payload):cite(assessment(payload))})
+    .handle({requestId:'ext-1',operation:'start'});
+  assert.equal(report.result.overall,'PASSED',JSON.stringify(report.result));
+  f=prepare();
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>{
+    if(kind==='check_runtime')return mechanical(payload);
+    fs.writeFileSync(path.join(f.dir,'templates/cm-VERSION'),'9.9.8\n');
+    return cite(assessment(payload));
+  }}).handle({requestId:'ext-2',operation:'start'});
+  assert.equal(report.result.overall,'BLOCKED',JSON.stringify(report.result));
+  assert.equal(report.result.reason,'check_source_changed','a same-length edit to the version marker must count as drift');
+  f=prepare();
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>{
+    if(kind==='check_runtime')return mechanical(payload);
+    const value=cite(assessment(payload));value.checks.find(check=>check.id===7).evidence=[{path:'templates/cm-VERSION',line:9}];return value;
+  }}).handle({requestId:'ext-3',operation:'start'});
+  assert.equal(report.result.reason,'check_evidence_invalid','a line past the end of the marker is still refused');
+  f=prepare();fs.writeFileSync(path.join(f.dir,'templates/.DS_Store'),'aaaa');
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>{
+    if(kind==='check_runtime')return mechanical(payload);
+    fs.writeFileSync(path.join(f.dir,'templates/.DS_Store'),'bbbb');
+    return cite(assessment(payload));
+  }}).handle({requestId:'ext-4',operation:'start'});
+  assert.equal(report.result.overall,'PASSED','Finder rewriting a same-size dotfile mid-check is not drift: '+JSON.stringify(report.result));
+  // 第三方技能里无扩展名、不可读的文件仍只记元数据，不能拖垮整次检查。
+  f=prepare();fs.mkdirSync(path.join(f.dir,'skills/third-party'),{recursive:true});
+  const locked=path.join(f.dir,'skills/third-party/blob');fs.writeFileSync(locked,'secret');fs.chmodSync(locked,0o000);
+  t.after(()=>fs.existsSync(locked)&&fs.chmodSync(locked,0o600));
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>kind==='check_runtime'?mechanical(payload):cite(assessment(payload))})
+    .handle({requestId:'ext-5',operation:'start'});
+  assert.equal(report.result.overall,'PASSED','an unreadable third-party extensionless file must not block: '+JSON.stringify(report.result));
+  // 二进制的 templates 标志只查漂移，不能冒充文本证据。
+  f=prepare();fs.writeFileSync(path.join(f.dir,'templates/cm-VERSION'),Buffer.from([0x39,0x0a,0x00,0xff,0x0a]));
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>kind==='check_runtime'?mechanical(payload):cite(assessment(payload))})
+    .handle({requestId:'ext-6',operation:'start'});
+  assert.equal(report.result.reason,'check_evidence_invalid','a binary marker cannot be cited as text');
+});
+
 test('not_applicable is refused outside the mode-scoped groups and when findings are missing',{timeout:5000},async t=>{
   for(const mutate of [
     value=>{const row=value.checks.find(check=>check.id===3);row.status='not_applicable';row.evidence=[];row.findings=['not a mode-scoped group'];},

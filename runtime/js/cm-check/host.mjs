@@ -17,6 +17,10 @@ function readOversize(file,size){
     const bytes=Buffer.alloc(size);need(fs.readSync(fd,bytes,0,size,0)===size,'check_source_changed');return bytes;
   }finally{fs.closeSync(fd);}
 }
+function isText(bytes){
+  if(bytes.includes(0))return false;
+  try{new TextDecoder('utf-8',{fatal:true}).decode(bytes);return true;}catch{return false;}
+}
 const optionalIds=['statusline','updater','subagents','isolated_review','external_browser'];
 // Groups 1 and 7 inspect the Codex plugin manifest, the root VERSION and the root README.
 // A Claude-compatible installation legitimately owns none of them, so only these two may be
@@ -41,18 +45,24 @@ function snapshot(root){
       // 超过 readCmInitSource 单文件上限（1MB）的文本（如非 CM 技能自带的 babel.min.js，约 3MB）不再走它，
       // 否则整次检查会以 init_draft_target_invalid 阻断（2026-11 反馈：~/.claude/skills/huashu-design）。
       // 仍要发现检查期间的改动：16MB 内的按内容算摘要，更大的只记大小与修改时间。
-      const text=/\.(?:md|mjs|js|json|ya?ml|py|sh|ps1|toml|txt|ts|css|html)$/.test(relative)||relative==='VERSION';
+      // CM 自己 templates/ 下无扩展名的标志（claude-compat 的 templates/cm-VERSION、钩子模板）也按内容摘要，
+      // 否则第 7 组唯一的版本标志无法作证据（2026-12 实跑 0.25.0：check_evidence_invalid）。
+      // 只认 templates/：skills/ 里第三方的无扩展名大文件或不可读文件不能拖垮整次检查；
+      // 点开头的文件（Finder 随时改写的 .DS_Store 等）不算，按内容摘要会在检查中途误报漂移。
+      const marker=relative.startsWith('templates/')&&!path.basename(relative).includes('.');
+      const text=/\.(?:md|mjs|js|json|ya?ml|py|sh|ps1|toml|txt|ts|css|html)$/.test(relative)||relative==='VERSION'||marker;
       if(text&&stat.size<=READ_LIMIT){
         bytes+=stat.size;need(bytes<=64*1024*1024,'check_inventory_limit');
         let data;
         try{data=readCmInitSource(root,relative);need(data!==null,'check_source_changed');}
         catch(error){if(error&&typeof error==='object')error.file=relative;throw error;}
-        files[relative]={digest:digest(data.toString('base64')),lines:data.toString('utf8').split('\n').length};
+        // 二进制标志只用来查漂移，不给行数，所以不能被当作文本证据引用。
+        files[relative]={digest:digest(data.toString('base64')),...(marker&&!isText(data)?{}:{lines:data.toString('utf8').split('\n').length})};
       }else if(text&&stat.size<=OVERSIZE_HASH_LIMIT){
         bytes+=stat.size;need(bytes<=64*1024*1024,'check_inventory_limit');
         let data;
         try{data=readOversize(target,stat.size);}catch(error){if(error&&typeof error==='object')error.file=relative;throw error;}
-        files[relative]={size:stat.size,mode:stat.mode&0o777,oversized:true,digest:digest(data.toString('base64')),lines:data.toString('utf8').split('\n').length};
+        files[relative]={size:stat.size,mode:stat.mode&0o777,oversized:true,digest:digest(data.toString('base64')),...(marker&&!isText(data)?{}:{lines:data.toString('utf8').split('\n').length})};
       }else files[relative]={size:stat.size,mode:stat.mode&0o777,...(text?{oversized:true,mtimeMs:stat.mtimeMs,ctimeMs:stat.ctimeMs}:{})};
     }
   }
