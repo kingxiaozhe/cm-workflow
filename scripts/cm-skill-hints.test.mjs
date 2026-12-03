@@ -429,6 +429,7 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
     [`node --no-warnings ${own} hook --host claude`,'unknown'],
     [`node --eval='require(1)' ${own} hook --host claude`,'unknown'],
     [`NODE_OPTIONS=--require=/tmp/x.js node ${own} hook --host claude`,'unknown'],
+    [`NODE_OPTIONS=--require=/opt/legacy/env node ${own} hook --host claude`,'unknown'],
     [`exec node ${own} hook --host claude`,null],
     // Review round 3: an option with its own value, or a relative script path, is not
     // read as plain, so it is reported rather than resolved against status's own cwd.

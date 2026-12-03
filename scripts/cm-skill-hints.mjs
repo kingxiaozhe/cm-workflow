@@ -492,7 +492,8 @@ function hintHookKind(command,env){
   const at=words.findIndex(word=>path.basename(word)===SCRIPT_NAME);
   if(at<0||words[at+1]!=='hook')return 'unknown';
   let first=0;
-  while(first<at&&PREFIX.test(path.basename(words[first])))first++;
+  // A prefix is a bare command word; `NODE_OPTIONS=…/env` is an assignment, not `env`.
+  while(first<at&&!words[first].includes('=')&&PREFIX.test(path.basename(words[first])))first++;
   // node must be followed directly by the script: a node option (--eval, --require,
   // --import …) or a variable such as NODE_OPTIONS can run other code first.
   if(first+1!==at||!NODE.test(path.basename(words[first])))return 'unknown';

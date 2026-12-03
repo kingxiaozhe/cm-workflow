@@ -474,7 +474,8 @@ running this directory's copy (`node <absolute path of this copy> hook …`): an
 directory's copy, and anything CM cannot read for sure (wrappers, variables, node options,
 globs,
 several commands, other subcommands, `echo`). Some of these are false alarms; remove the
-ones you do not want. Known gaps: a command that builds the file name piece by piece, and
+ones you do not want. Known gaps: a command that builds the file name piece by piece, a
+program named `node` that is really a wrapper running another copy, and
 hooks CM does not read (a project's own `.claude/settings.json`, another user's files),
 are not listed. Look for such entries yourself, or write `"judge": false` in
 `skill-hints.local.json` under every CM
