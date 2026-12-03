@@ -8,7 +8,7 @@ export function compactReviewData(raw){
   need(!Object.hasOwn(input,'presentation')&&!Object.hasOwn(input,'contents')&&input.reviewPackage?.packageDigest,'review_presentation_invalid');
   return compactInlineContent(input,input.reviewPackage.packageDigest);
 }
-function compactInlineContent(input,packageDigest,selected=null){
+function compactInlineContent(input,packageDigest,selected=null,preferSmallerEncoding=false){
   const contents={},keys=new Map();
   const visit=(value,route=[])=>{
     if(Array.isArray(value))return value.map((item,i)=>visit(item,[...route,String(i)]));
@@ -27,7 +27,10 @@ function compactInlineContent(input,packageDigest,selected=null){
       ref='content-'+(keys.size+1);keys.set(key,ref);
       let text;try{text=new TextDecoder('utf8',{fatal:true}).decode(bytes);}catch{}
       // Byte-exact decoding: BOM or invalid UTF-8 retains the original base64.
-      const utf8=text!==undefined&&Buffer.from(text,'utf8').equals(bytes);
+      // Existing review packages must keep their canonical representation on replay.
+      // For new baseline records, include JSON escaping in the storage cost.
+      const utf8=text!==undefined&&Buffer.from(text,'utf8').equals(bytes)
+        &&(!preferSmallerEncoding||sizeOf(['utf8',text])<=sizeOf(['base64',value.contentBase64]));
       contents[ref]={sha256:hash,size:bytes.length,encoding:utf8?'utf8':'base64',content:utf8?text:value.contentBase64};
     }
     delete out.contentBase64;out.contentRef=ref;return out;
@@ -83,7 +86,7 @@ function storageMaterial(value,{validate=true}={}){
       bindings.forEach(key=>hex(value[key]));
     }
     if(validate)readReviewBaseline(baseline);
-    return {paths:[wrapped?['baseline','files']:['files']],anchorDigest:baseline.baselineDigest};
+    return {paths:[wrapped?['baseline','files']:['files']],anchorDigest:baseline.baselineDigest,preferSmallerEncoding:true};
   }
   need(object(value),storageCode);let locations;
   if(value.kind==='cm-review-package')locations=[[]];
@@ -123,8 +126,8 @@ export function packFixJournalPayload(raw,{workflow}={}){
   // 只有 cm-fix 的审查包及冻结基线在超过 1 MiB 时压缩；其他运行原样存，大小由存储层的记录上限
   // （JOURNAL_PAYLOAD_LIMIT）把关——这里再按 1 MiB 拒绝，会让放大后的记录上限形同虚设
   if(logicalBytes<=PAYLOAD_LIMIT||workflow!==FIX_WORKFLOW){need(logicalBytes<=JOURNAL_PAYLOAD_LIMIT,'limit_exceeded');return value;}
-  const {paths,anchorDigest}=storageMaterial(value);
-  const data=compactInlineContent({payload:value},anchorDigest,paths.map(p=>['payload',...p]));
+  const {paths,anchorDigest,preferSmallerEncoding}=storageMaterial(value);
+  const data=compactInlineContent({payload:value},anchorDigest,paths.map(p=>['payload',...p]),preferSmallerEncoding);
   const packed={version:1,kind:PAYLOAD_KIND,logicalBytes,logicalDigest:digest(value),data};
   return json(packed,PAYLOAD_LIMIT);
 }

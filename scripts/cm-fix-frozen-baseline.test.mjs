@@ -34,3 +34,17 @@ test('frozen test-author and repair baselines round-trip across the 1 MiB journa
   stored.data.presentation.packageDigest=digest('wrong anchor');
   assert.throws(()=>unpackFixJournalPayload(stored,workflow));
 });
+
+test('frozen baselines use shared base64 when JSON escaping would overflow the record',t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-frozen-escaped-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const identity={repositoryId:'fixture',runId:'escaped',taskId:'T-FIX-escaped',attempt:1};
+  const scope=['first.bin','second.bin'];
+  for(const file of scope)fs.writeFileSync(path.join(root,file),Buffer.alloc(400*1024));
+  const baseline=captureReviewBaseline({root,identity,scope,requirements:scope});
+  const intent={baseline,redDigest:digest('red'),testBaselineDigest:digest('tests')};
+  assert.ok(size(intent)>MiB);
+  const stored=packFixJournalPayload(intent,workflow);
+  assert.ok(size(stored)<=MiB);
+  assert.deepEqual(unpackFixJournalPayload(stored,workflow),intent);
+});
