@@ -213,9 +213,13 @@ and again in the middle of the transaction:
 | `install-codex.sh` | After the old plugin directory is renamed aside | Exit 3: the old directory is moved back and the marketplace restored |
 
 The npm entry and `$cm-check` automatic upgrades only pass `--yes`. When the
-installer stops for local edits, `$cm-check` reports the upgrade as `blocked`
-(its CLI exits 1, not 3). Save your edits, then run the Bash installer yourself
-with `--overwrite-local-edits` if you want to discard them.
+installer stops with status 3 (local edits, an invalid manifest, or a path that
+changed type), `$cm-check` reports the upgrade as `blocked` (its CLI exits 1,
+not 3) and its reason names this way out. Save your edits, then run the Bash
+installer yourself with `--yes --overwrite-local-edits` if you want to discard
+them, from a CM Workflow checkout or from the unpacked npm package
+(`npm pack @aibyzero/cm-workflow@latest`, then `tar -xzf` the printed file and
+run `package/install.sh` or `package/install-codex.sh`).
 
 **Install lock.** One install per real target at a time. The lock is a
 directory next to the target named `.<target name>.cm-install.lock`:

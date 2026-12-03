@@ -172,6 +172,12 @@ export async function updateInstallation({skillDir, runtime}, {
       optionalRegularFile(marketplaceFile);
     }
     const installedResult = run('/bin/bash', [installer, '--yes'], {cwd: source, env: installEnv, stdio: ['ignore', 2, 2]});
+    // Status 3 is the installer refusing to overwrite: local edits, an invalid manifest or a path
+    // that changed type. cm-check never discards edits (see docs/installation.md, "No forced
+    // overwrite"); name the way out instead of a bare failure (2026-12 user report).
+    if (!installedResult.error && !installedResult.signal && installedResult.status === 3) {
+      throw new Error('Installer stopped with status 3 (its output above names the cause: locally edited CM files, an invalid install manifest, or a path that changed type) and tried to roll back what it wrote (its output reports whether that completed). cm-check never discards local edits: save the edits you need, then to discard them run the installer yourself from a CM Workflow checkout or npm package with --yes --overwrite-local-edits (docs/installation.md, "Local edits").');
+    }
     if (installedResult.error || installedResult.signal || installedResult.status !== 0) {
       throw new Error('Installer failed; inspect installer output and its rollback result');
     }
