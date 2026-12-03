@@ -22,7 +22,8 @@
 // start itself (`disable-model-invocation`) get a rule with `invoke`. When one fits, the
 // hook tells the model to read that skill's SKILL.md and follow it (mode "direct"), or to
 // ask the user first (mode "ask"), and shows the user one line saying so. Whether it fits
-// is judged by Jev when a TypeSafe key exists (cm-skill-judge.mjs: first 500 characters
+// is judged by the rule's keywords; only when the local file says "judge": true (off by
+// default since 2026-11-27) and a TypeSafe key exists does Jev judge (cm-skill-judge.mjs: first 500 characters
 // only, never a message that looks like it holds a secret, 3 seconds at most), else and
 // on any Jev failure by the rule's keywords. Only the pinned author version is started.
 import fs from 'node:fs';
@@ -149,7 +150,9 @@ export function loadRules({env=process.env,rulesFile=defaultRulesPath()}={}){
   const replaced=new Set(user.map(rule=>rule.id));
   const cm=(Array.isArray(defaults.value?.rules)?defaults.value.rules:[])
     .map(rule=>normalizeRule(rule,false)).filter(rule=>rule&&!disabled.has(rule.id)&&!replaced.has(rule.id));
-  return {enabled:true,rules:[...user,...cm],judge:settings.judge!==false,localError:null,defaultsError:defaults.error??(defaults.missing?'missing':null),
+  // Jev is opt-in (2026-11-27, maintainer): message text leaves the machine only after the
+  // user writes "judge": true, not merely because a TypeSafe key happens to be set.
+  return {enabled:true,rules:[...user,...cm],judge:settings.judge===true,judgeSet:typeof settings.judge==='boolean',localError:null,defaultsError:defaults.error??(defaults.missing?'missing':null),
     userCount:user.length,disabledCount:disabled.size,cmCount:cm.length};
 }
 
@@ -428,7 +431,9 @@ function isOurs(hook,env,host){
   const tail=' '+managedTail(env,host);
   if(!hook.command.endsWith(tail))return false;
   const word=hook.command.slice(0,-tail.length);
-  const interpreter=/^[^\s']+$/.test(word)?word:/^'[^']+'$/.test(word)?word.slice(1,-1):null;
+  // Exactly the forms shellWord writes: a plain word, or one '…' word. Anything sh would
+  // expand (`$(…)`, variables, globs) is not ours (review 2026-12-03).
+  const interpreter=/^[\w@%+=:,./-]+$/.test(word)?word:/^'[^']+'$/.test(word)?word.slice(1,-1):null;
   return Boolean(interpreter)&&/^node(?:\.exe)?$/i.test(path.basename(interpreter));
 }
 // A UserPromptSubmit that is not a list holds no hook of ours. A config of the wrong shape
@@ -442,6 +447,76 @@ export function shapeError(config){
   const list=promptHooks(config);
   return list!==undefined&&!Array.isArray(list)?'UserPromptSubmit 不是列表':null;
 }
+// Split one plain command line into words the way sh would. Only literal characters,
+// '…', "…" and backslash escapes (a backslash-newline is a continuation) are read;
+// anything sh would expand, redirect or run as another command (variables, globs, ~,
+// braces, ;, &, |, a bare line break …) returns null, and the caller reports the hook.
+function shellWords(command){
+  const words=[];let word=null,i=0;
+  const add=char=>{word=(word??'')+char;};
+  while(i<command.length){
+    const char=command[i];
+    if(char===' '||char==='\t'){if(word!==null){words.push(word);word=null;}i++;continue;}
+    if(char==="'"){const end=command.indexOf("'",i+1);if(end<0)return null;add(command.slice(i+1,end));i=end+1;continue;}
+    if(char==='"'){
+      let j=i+1,text='';
+      for(;j<command.length&&command[j]!=='"';j++){
+        if(command[j]==='$'||command[j]==='`')return null;
+        if(command[j]==='\\'&&command[j+1]==='\n'){j++;continue;}
+        if(command[j]==='\\'&&/["\\$`]/.test(command[j+1]??'')){text+=command[++j];continue;}
+        text+=command[j];
+      }
+      if(j>=command.length)return null;
+      add(text);i=j+1;continue;
+    }
+    if(char==='\\'){if(i+1>=command.length)return null;if(command[i+1]!=='\n')add(command[i+1]);i+=2;continue;}
+    if(!/[\w@%+=:,./-]/.test(char))return null;
+    add(char);i++;
+  }
+  if(word!==null)words.push(word);
+  return words;
+}
+const NODE=/^node(?:\.exe)?$/i;
+const PREFIX=/^(?:env|exec|command|nohup)(?:\.exe)?$/i;
+// 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Conservative on purpose
+// (review rounds 2–7, 2026-12-02/03): a command that names the script is ours only as
+// one plain line `[env|exec …] node <this copy, absolute> hook …`, and
+// foreign only as the same line naming another absolute copy. Everything else that names
+// the script (shells, wrappers, variables, globs, several commands, other subcommands)
+// is reported as unknown: a false alarm is fine, a missed old sender is not. A command
+// that builds the file name piece by piece is not recognised (documented gap).
+function hintHookKind(command,env){
+  if(!command.includes(SCRIPT_NAME))return null;
+  const words=shellWords(command);
+  if(!words||command.split(SCRIPT_NAME).length!==2)return 'unknown';
+  const at=words.findIndex(word=>path.basename(word)===SCRIPT_NAME);
+  if(at<0||words[at+1]!=='hook')return 'unknown';
+  let first=0;
+  // A prefix is a bare command word; `NODE_OPTIONS=…/env` is an assignment, not `env`.
+  while(first<at&&!words[first].includes('=')&&PREFIX.test(path.basename(words[first])))first++;
+  // node must be followed directly by the script: a node option (--eval, --require,
+  // --import …) or a variable such as NODE_OPTIONS can run other code first.
+  if(first+1!==at||!NODE.test(path.basename(words[first])))return 'unknown';
+  const script=words[at];
+  if(!path.isAbsolute(script))return 'unknown';
+  return path.resolve(script)===path.join(installDir(env),SCRIPT_NAME)?'ours':'foreign';
+}
+// Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME
+// changed after wiring). Their copy may be a version that sends to Jev with just a key
+// (review 2026-12-02), so status, refresh and install name them instead of staying quiet.
+// Only the file and position are printed: a command can carry a key (`KEY=… node …`).
+export function foreignHintHooks(env){
+  return HOSTS.flatMap(host=>{
+    let config;try{config=readJson(configFile(host,env)).value;}catch{return [];}
+    const list=promptHooks(config);
+    if(!Array.isArray(list))return [];
+    return list.flatMap((group,g)=>(Array.isArray(group?.hooks)?group.hooks:[]).map((hook,h)=>({hook,place:`UserPromptSubmit 第 ${g+1} 组第 ${h+1} 条`})))
+      .filter(({hook})=>hook?.type==='command'&&typeof hook.command==='string'&&!isOurs(hook,env,host))
+      .map(({hook,place})=>({host,file:configFile(host,env),place,kind:hintHookKind(hook.command,env)}))
+      .filter(item=>item.kind==='foreign'||item.kind==='unknown');
+  });
+}
+const FOREIGN_NOTE=found=>found.map(item=>`⚠ ${LABEL[item.host]} 的 ${item.file}（${item.place}）${item.kind==='foreign'?'是另一个 CM 目录的技能提醒钩子':'像是技能提醒钩子，但 CM 读不准它跑的是哪份副本'}：它跑的副本可能是旧版本，有 TypeSafe 密钥就会把消息前 500 字发给 Jev；不需要就删掉这一条`).join('\n');
 export const hasHintHook=(config,env,host)=>{
   const list=promptHooks(config);
   return Array.isArray(list)&&list.some(group=>Array.isArray(group?.hooks)&&group.hooks.some(hook=>isOurs(hook,env,host)));
@@ -496,10 +571,12 @@ const refreshCommand=()=>`node ${shellWord(fileURLToPath(import.meta.url))} refr
 // copied files are replaced; host configs, Codex trust, session state and logs are not
 // touched, and a user who never enabled hints gets nothing. Failure is a warning.
 export function refresh({env=process.env,write=text=>process.stdout.write(text)}={}){
+  const foreign=foreignHintHooks(env);
+  if(foreign.length)write(FOREIGN_NOTE(foreign)+'\n');
   if(!hintsInstalled(env))return 0;
   if(runningFromCopy(env)){write(`⚠ 这是运行副本本身（${installDir(env)}），拿不到已装版本，未刷新；请运行已装 CM 里的 cm-skill-hints.mjs refresh\n`);return 1;}
   try{copyInstall(env);}
-  catch(error){write(`⚠ 技能提醒运行副本未刷新（${installDir(env)}）：${error.message}；可稍后运行 ${refreshCommand()}\n`);return 1;}
+  catch(error){write(`⚠ 技能提醒运行副本未刷新（${installDir(env)}）：${error.message}；可稍后运行 ${refreshCommand()}。${OLD_COPY_NOTE(env)}\n`);return 1;}
   write(`技能提醒：运行副本已刷新（${installDir(env)}）。\n`);
   return 0;
 }
@@ -519,8 +596,10 @@ export async function enable({env=process.env,hosts=HOSTS,node=process.execPath,
     write(noted.warning);
     if(requireRecord)return 1;
   }
+  // A copy already there (another host's) keeps running when this copy fails.
+  const hadCopy=fs.existsSync(path.join(installDir(env),SCRIPT_NAME));
   try{copyFiles(env);}
-  catch(error){write(`✗ 复制提醒脚本到 ${installDir(env)} 失败：${error.message}\n`);return 1;}
+  catch(error){write(`✗ 复制提醒脚本到 ${installDir(env)} 失败：${error.message}${hadCopy?`。${OLD_COPY_NOTE(env)}`:''}\n`);return 1;}
   let failed=0;
   const done=[];
   for(const host of hosts){
@@ -617,7 +696,10 @@ async function noteRecord(env,add,{lockWaitMs,beforeReplace,lock}={}){
 }
 
 const OFF_NOTE=env=>`关掉提醒：在 ${localPath(env)} 写 {"enabled": false}`;
-const TYPESAFE_NOTE='有 TypeSafe 密钥时，handoff、wayfinder、improve-codebase-architecture 三个作者技能会把消息前 500 字发给 TypeSafe 判断。';
+// Versions before 2026-11-27 send to Jev with just a key and no "judge" field; every
+// version honours "judge": false, so that is the way to stop an old copy at once.
+const OLD_COPY_NOTE=env=>`旧副本可能仍在运行：旧版本只要有 TypeSafe 密钥就会把消息前 500 字发给 Jev；想立刻停止外发，在 ${localPath(env)} 写 "judge": false`;
+const TYPESAFE_NOTE='handoff、wayfinder、improve-codebase-architecture 三个作者技能默认只用本机关键词判断，不外发；在本地文件写 "judge": true 且有 TypeSafe 密钥时，才把消息前 500 字发给 TypeSafe 判断。';
 
 // Why an install must not add the hook now, or null. `optOut` is the user skipping this
 // run; `off` is "enabled": false; `pause` is a local file CM cannot use, so it does nothing.
@@ -672,6 +754,9 @@ export async function install({env=process.env,host,skip=false,node=process.exec
         +`（重装加 --no-skill-hints 只是不自动挂，不会摘掉已挂的钩子）。${TYPESAFE_NOTE}\n`);
       if(host==='codex')write(CODEX_TRUST);
     }
+    // Every other path above goes through refresh, which names these already.
+    const foreign=foreignHintHooks(env);
+    if(foreign.length)write(FOREIGN_NOTE(foreign)+'\n');
     return code;
   }catch(error){
     write(`⚠ 技能提醒钩子未处理：${error.message}\n`);
@@ -701,20 +786,31 @@ export function statusText({env=process.env,rulesFile=defaultRulesPath()}={}){
     :gate?.pause?`  安装时自动挂：暂停（${gate.pause}）`
     :settled.state==='invalid'?`  安装时自动挂：暂停（${autoPath(env)} 异常：${settled.reason}）`
     :`  安装时自动挂：开；已处理过：${settled.hosts.length?`${settled.hosts.map(host=>LABEL[host]).join('、')}（这些端不会再被自动挂上）`:'无'}`);
+  // Whether the copy the hook runs may be an older version than this one.
+  let unverified=false;
   if(!hintsInstalled(env))lines.push('  运行副本：未建（还没开启）');
-  else if(runningFromCopy(env))lines.push('  ⚠ 这是从运行副本本身查的，无法核验它与已装版本是否一致；请用已装 CM 里的 cm-skill-hints.mjs status');
-  else{
+  else if(runningFromCopy(env)){
+    unverified=true;
+    lines.push('  ⚠ 这是从运行副本本身查的，无法核验它与已装版本是否一致；请用已装 CM 里的 cm-skill-hints.mjs status');
+  }else{
     const kind=copyDirKind(env);
     const stale=kind==='dir'?staleCopies(env):[];
+    // Only the hook script decides whether to send; a differing rules table alone does not.
+    // A missing script cannot run, so it sends nothing either.
+    unverified=kind==='other'||(stale.includes(SCRIPT_NAME)&&fs.existsSync(path.join(installDir(env),SCRIPT_NAME)));
     lines.push(kind==='missing'?`  ⚠ 运行副本缺失（${installDir(env)}），钩子跑不起来；运行 ${refreshCommand()} 补上`
       :kind==='other'?`  ⚠ 运行副本目录不是普通目录（${installDir(env)}），CM 不会写进去；请移走后运行 ${refreshCommand()}`
       :stale.length?`  ⚠ 运行副本与已装版本不一致（${stale.join('、')}）；运行 ${refreshCommand()} 刷新`
       :'  运行副本：与已装版本一致');
   }
+  const foreign=foreignHintHooks(env);
+  if(foreign.length)lines.push(FOREIGN_NOTE(foreign).split('\n').map(line=>`  ${line}`).join('\n'));
   if(loaded.enabled){
     lines.push(`  对照表：CM 自带 ${loaded.defaultsError?`读取失败（${loaded.defaultsError}）`:`${loaded.cmCount} 条`}；用户自加 ${loaded.userCount} 条；关掉自带 ${loaded.disabledCount} 条`);
-    lines.push(loaded.judge?'  自动调用：有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词'
-      :`  自动调用：已关 Jev（${localPath(env)} 里 judge 为 false），只用关键词`);
+    // An unset judge means "off" only for this version; the old copy may still send.
+    lines.push(unverified&&!loaded.judgeSet?`  自动调用：运行副本未刷新，挂着的钩子可能按旧副本判断。${OLD_COPY_NOTE(env)}`
+      :loaded.judge?`  自动调用：已开 Jev（${localPath(env)} 里 judge 为 true），有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词`
+      :`  自动调用：${foreign.length?'本目录的钩子':''}只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）${foreign.length?'；上方 ⚠ 列出的钩子可能仍在外发':''}`);
   }
   return lines.join('\n')+'\n';
 }

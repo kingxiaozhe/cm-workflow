@@ -80,7 +80,9 @@ export async function runExam({exam=readExam(),fetchImpl,key='exam-key',keywords
   for(const item of exam.cases){
     const home=fs.mkdtempSync(path.join(os.tmpdir(),'cm-skill-exam-'));
     try{
-      if(keywordsOnly)fs.writeFileSync(path.join(home,'skill-hints.local.json'),JSON.stringify({judge:false}));
+      // Jev is off unless asked for, so the exam turns it on explicitly, and only with a
+      // transport the caller passed in: without one the judge would fall back to real fetch.
+      fs.writeFileSync(path.join(home,'skill-hints.local.json'),JSON.stringify({judge:!keywordsOnly&&Boolean(fetchImpl)}));
       const env={HOME:home,CM_WORKFLOW_HOME:home,CM_WORKFLOW_LOG_HOME:path.join(home,'logs')};
       const transport=fetchImpl&&(async(url,options)=>{
         const response=await fetchImpl(url,options);

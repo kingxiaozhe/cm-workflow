@@ -409,9 +409,11 @@ keyword table and, when a skill fits, shows you a one-line hint such as
 (`systemMessage`) and is not added to the model's context. For these hints,
 matching is local keyword and optional regex matching: nothing is sent anywhere
 and no tokens are spent on it. The three auto-started skills below are the
-exception: when a TypeSafe key is available, the first 500 characters of each
-message are sent to TypeSafe's Jev to judge them. Messages over 2000 characters and text inside ``` fences are
-skipped, at most two skills are hinted per message, and each skill at most once
+exception, and only when you opt in: by default they are judged by keywords too and
+nothing is sent. With `"judge": true` in your local file and a TypeSafe key available, the first 500 characters of each
+message are sent to TypeSafe's Jev to judge them, code blocks included. Messages over 2000 characters are
+skipped, text inside ``` fences is left out of the keyword matching (not out of what Jev is sent),
+at most two skills are hinted per message, and each skill at most once
 per session. Sessions that CM itself launches set `CM_SKILL_HINTS=off`.
 
 Three author skills that the model cannot start on its own (they are marked
@@ -425,10 +427,14 @@ version is installed for that host:
   first and to read the skill only after you agree
   (`🤖 技能自动调用：已让模型先问你要不要用 /wayfinder`).
 
-Whether one of them fits is judged by TypeSafe's Jev when a TypeSafe key is
+Whether one of them fits is judged by the keyword table unless you turn Jev on.
+Jev is off by default: write `"judge": true` in
+`~/.cm-workflow/skill-hints.local.json` (or in `skill-hints.local.json` under
+`$CM_WORKFLOW_HOME` when you set it; that directory then replaces `~/.cm-workflow` for
+this switch as for every other setting) to let TypeSafe's Jev judge when a TypeSafe key is
 available (`TYPESAFE_API_KEY`, or on macOS a keychain item named
 `TYPESAFE_API_KEY` for your user). Only the first 500 characters of the message
-are sent. A message is kept local, and the keyword table decides for it, when:
+are sent, code blocks included. A message is kept local, and the keyword table decides for it, when:
 
 - after folding it contains one of a fixed
   list of credential words: password, passwd, pwd, passcode, token, secret, API key,
@@ -449,13 +455,33 @@ no recognisable shape and no credential word; look-alike letters from other scri
 swapped or digit-for-letter characters (`passXword`, `t0ken`); escapes and encodings
 (`pass%77ord`); text reordered with bidirectional controls; other wording or languages. Jev gets at most 3
 seconds, with a second request when the first fails or has not answered within 1
-second. Without a key, on a credential-looking message, or when Jev fails, the
+second. With Jev off (the default), without a key, on a credential-looking message, or when Jev fails, the
 same keyword table decides. A message that opens with a command (`/handoff …`) is
-left to the host. `"judge": false` in your local file keeps it to keywords even
-with a key. The log records which skill was started and whether Jev or keywords
+left to the host. A key alone never turns Jev on. The log records which skill was started and whether Jev or keywords
 decided, never the message or the key.
 
-Installers turn it on by default. `install.sh` and `install.ps1` add the hook to
+Installers wire the hook by default (Jev stays off). If a later install cannot
+refresh the copy the hook runs, the old copy may keep running and, from a version before
+Jev went opt-in, still sends with just a key: the install and `status` warn you, and
+`"judge": false` stops it at once.
+
+If you changed `CM_WORKFLOW_HOME` after hints were wired, a hook running the old
+directory's copy may still be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and
+from a version before Jev went opt-in it still sends with just a key. `status` and the
+installers' refresh list, by file and position only (a command may carry a key), every
+command in those two files that names `cm-skill-hints.mjs` and is not one plain line
+running this directory's copy (`node <absolute path of this copy> hook …`): another
+directory's copy, and anything CM cannot read for sure (wrappers, variables, node options,
+globs,
+several commands, other subcommands, `echo`). Some of these are false alarms; remove the
+ones you do not want. Known gaps: a command that builds the file name piece by piece, a
+program named `node` that is really a wrapper running another copy while the command names
+this directory's copy, and
+hooks CM does not read (a project's own `.claude/settings.json`, another user's files),
+are not listed. When the path of `node` itself contains a single quote, CM does not
+recognise the hook it wrote, so running `enable` again adds a second one. Look for such entries yourself, or write `"judge": false` in
+`skill-hints.local.json` under every CM
+directory you use. `install.sh` and `install.ps1` add the hook to
 `~/.claude/settings.json`, and `install-codex.sh` adds it to `~/.codex/hooks.json`,
 once per host; the output says so in one line, with how to turn hints off and the
 TypeSafe note above. Codex asks you to trust the new hook the first time it runs;

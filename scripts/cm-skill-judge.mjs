@@ -3,7 +3,8 @@
 // skill (`invoke` in cm-skill-hints.json); keywords stay the fallback.
 //
 // Decided 2026-10-25 (方案-技能自动调用): only with a TypeSafe key (env or the macOS
-// keychain); only the first SEND_CHARS characters leave the machine, and a message
+// keychain), and since 2026-11-27 only when the hook's local file says "judge": true
+// (checked by the hook, which does not call this module otherwise); only the first SEND_CHARS characters leave the machine, and a message
 // that looks like it holds a secret is never sent. At most BUDGET_MS in all and at most
 // two requests: the second goes out at once when the first fails, or alongside it when
 // the first has not answered within HEDGE_MS. Measured 2026-10-25 from fresh processes

@@ -50,7 +50,7 @@ test('first install wires only its own host, records it and says how to turn it 
   assert.match(claude.out,/关掉提醒：在 .* 写 \{"enabled": false\}/);
   assert.match(claude.out,/--no-skill-hints 只是不自动挂，不会摘掉已挂的钩子/);
   assert.doesNotMatch(claude.out,/或重装时加 --no-skill-hints/);
-  assert.match(claude.out,/TypeSafe.*500/);
+  assert.match(claude.out,/默认只用本机关键词判断，不外发；在本地文件写 "judge": true 且有 TypeSafe 密钥时，才把消息前 500 字/);
   assert.doesNotMatch(claude.out,/信任/);
 
   const codex=await b.run('codex');

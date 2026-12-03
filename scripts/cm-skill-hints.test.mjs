@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {
-  hook,main,enable,refresh,statusText,loadRules,stripCode,hookCommand,hasHintHook,
+  hook,main,enable,refresh,install,foreignHintHooks,statusText,loadRules,stripCode,hookCommand,hasHintHook,
   localPath,logFile,installDir,claudeSettingsPath,codexHooksPath,defaultRulesPath,
   MAX_PROMPT,ADOPT_WINDOW,LOG_LIMIT,SCRIPT_NAME,RULES_NAME,patternMatches,typed,readJson,loadAuthorCheck,
 } from './cm-skill-hints.mjs';
@@ -331,10 +331,164 @@ test('status reports wiring, switch and table counts',async t=>{
   let text=statusText({env:f.env,rulesFile:f.rulesFile});
   assert.match(text,/Claude 未挂，Codex 未挂；开关 开/);
   assert.match(text,/CM 自带 3 条；用户自加 1 条；关掉自带 1 条/);
-  assert.match(text,/自动调用：有 TypeSafe 密钥/);
+  assert.match(text,/自动调用：只用本机关键词（默认不开 Jev/);
+  fs.writeFileSync(localPath(f.env),JSON.stringify({judge:true}));
+  assert.match(statusText({env:f.env,rulesFile:f.rulesFile}),/自动调用：已开 Jev.*有 TypeSafe 密钥/);
   fs.writeFileSync(localPath(f.env),JSON.stringify({enabled:false}));
   text=statusText({env:f.env,rulesFile:f.rulesFile});
   assert.match(text,/开关 关/);
+});
+
+// Review 2026-11-27: a refresh that fails leaves the old copy running, and versions before
+// Jev went opt-in send with just a key. Status and the warning must not claim keywords only.
+test('a stale or unrefreshable copy is not reported as keywords only, and says how to stop sending',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(installDir(f.env),{recursive:true});
+  fs.writeFileSync(path.join(installDir(f.env),SCRIPT_NAME),'// old version\n');
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  assert.doesNotMatch(text,/只用本机关键词/);
+  assert.match(text,/自动调用：运行副本未刷新.*旧副本.*"judge": false/);
+  fs.mkdirSync(path.join(installDir(f.env),'cm-config-lock.mjs','blocker'),{recursive:true});
+  let out='';
+  assert.equal(refresh({env:f.env,write:text=>{out+=text;}}),1);
+  assert.match(out,/未刷新.*旧副本可能仍在运行.*"judge": false/);
+});
+
+// Review round 2: only the hook script decides whether to send, so a rules table that
+// differs alone does not mean an old sender is running.
+test('a copy that differs only in its rules table is not reported as an old sender',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(installDir(f.env),{recursive:true});
+  fs.copyFileSync(new URL(`./${SCRIPT_NAME}`,import.meta.url),path.join(installDir(f.env),SCRIPT_NAME));
+  fs.writeFileSync(path.join(installDir(f.env),RULES_NAME),'{}\n');
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  assert.match(text,/运行副本与已装版本不一致/);
+  assert.doesNotMatch(text,/旧副本可能仍在运行/);
+  assert.match(text,/自动调用：只用本机关键词/);
+});
+
+// Review round 2: a first enable for a second host that cannot copy leaves the first
+// host's old copy running, so it warns like a failed refresh.
+test('enable that cannot copy over an existing old copy says the old copy may still send',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(installDir(f.env),{recursive:true});
+  fs.writeFileSync(path.join(installDir(f.env),SCRIPT_NAME),'// old version\n');
+  let out='';
+  const code=await enable({env:f.env,hosts:['codex'],write:text=>{out+=text;},copyFiles:()=>{throw new Error('blocked');}});
+  assert.equal(code,1);
+  assert.match(out,/复制提醒脚本.*失败.*旧副本可能仍在运行.*"judge": false/);
+});
+
+// Review 2026-12-02: after CM_WORKFLOW_HOME changes, a hook still running the old
+// directory's copy (which may send with just a key) must be named by status, refresh and
+// a first install for the new directory, not reported as keywords only.
+test('a hint hook that runs another CM directory\'s copy is named by status, refresh and install',async t=>{
+  const f=fixture(t,{});
+  const oldDir=path.join(f.env.HOME,'old-cm');
+  const oldCommand=`node ${path.join(oldDir,'skill-hints',SCRIPT_NAME)} hook --host claude`;
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:oldCommand}]}]}}));
+  assert.deepEqual(foreignHintHooks(f.env).map(item=>[item.host,item.kind]),[['claude','foreign']]);
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  assert.match(text,/Claude 的 .*settings\.json（UserPromptSubmit 第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子.*发给 Jev/);
+  assert.match(text,/自动调用：本目录的钩子只用本机关键词.*上方 ⚠ 列出的钩子可能仍在外发/);
+  let out='';
+  assert.equal(refresh({env:f.env,write:line=>{out+=line;}}),0);
+  assert.match(out,/第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子/);
+  out='';
+  await install({env:f.env,host:'claude',write:line=>{out+=line;}});
+  assert.ok(hasHintHook(readJson(claudeSettingsPath(f.env)).value,f.env,'claude'),'the new directory is wired');
+  assert.match(out,/第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子/);
+  assert.equal(foreignHintHooks(f.env).length,1,'only the old hook is foreign; the new one is ours');
+});
+
+test('a hook of this directory, or no hint hook at all, is never reported as foreign',async t=>{
+  const f=fixture(t,{});
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:[{hooks:[
+    {type:'command',command:hookCommand(f.env,'claude')},{type:'command',command:'echo other'}]}]}}));
+  assert.deepEqual(foreignHintHooks(f.env),[]);
+  assert.doesNotMatch(statusText({env:f.env,rulesFile:f.rulesFile}),/另一个 CM 目录/);
+});
+
+// Review round 2 (2026-12-02): the warning never prints the command (it can carry a
+// key), quoting does not hide an old hook, and an echo or this directory's own copy run
+// with node options is not called foreign.
+test('foreign hint hooks: read like a shell, never echo the command, and report what CM cannot read',async t=>{
+  const f=fixture(t,{});
+  const own=path.join(installDir(f.env),SCRIPT_NAME);
+  const old=path.join(f.env.HOME,'old cm','skill-hints',SCRIPT_NAME);
+  const cases=[
+    [`TYPESAFE_API_KEY=sk-fake-123 node '${old}' hook --host claude`,'unknown'],
+    [`node '${old}' "hook" --host claude`,'foreign'],
+    [`env /usr/local/bin/node "${old}" hook --host claude`,'foreign'],
+    [`env A=1 /usr/local/bin/node --no-warnings "${old}" hook --host claude`,'unknown'],
+    [`exec node '${old}' hook --host claude`,'foreign'],
+    [`/usr/bin/env node '${old}' hook --host codex`,'foreign'],
+    // Review round 7: a node option or a variable (NODE_OPTIONS) can run other code first.
+    [`node --no-warnings ${own} hook --host claude`,'unknown'],
+    [`node --eval='require(1)' ${own} hook --host claude`,'unknown'],
+    [`NODE_OPTIONS=--require=/tmp/x.js node ${own} hook --host claude`,'unknown'],
+    [`NODE_OPTIONS=--require=/opt/legacy/env node ${own} hook --host claude`,'unknown'],
+    [`exec node ${own} hook --host claude`,null],
+    // Review round 3: an option with its own value, or a relative script path, is not
+    // read as plain, so it is reported rather than resolved against status's own cwd.
+    [`node --require node:path '${old}' hook --host claude`,'unknown'],
+    [`node --require node:path ${own} hook --host claude`,'unknown'],
+    [`node ./.cm-workflow/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    // Printing text or another subcommand is not running the hook, but CM reports any
+    // command naming the script that is not one plain hook line (a false alarm is fine).
+    [`echo '${old}' hook --host claude`,'unknown'],
+    [`echo "Run node ${old} status"; true`,'unknown'],
+    [`node '${old}' status`,'unknown'],
+    [`bash -c 'node ${old} hook --host claude'`,'unknown'],
+    [`node $HOME/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    // Review round 4: a variable or a line continuation can still become `hook`.
+    [`node "$HOME/old/skill-hints/${SCRIPT_NAME}" "$CM_HINT_ACTION" --host claude`,'unknown'],
+    [`node '${old}' \\\nhook --host claude`,'foreign'],
+    [`node "${old}" "\\\nhook" --host claude`,'foreign'],
+    [`node '${old}'`,'unknown'],
+    // Review round 5: a second command after a line break, or a second mention, is not
+    // hidden by a first command that runs this directory's copy.
+    [`node ${own} \\\n  hook --host claude\nnode '${old}' hook --host claude`,'unknown'],
+    [`node ${own} hook --host claude && node '${old}' hook --host claude`,'unknown'],
+    [`node ${own} hook --host claude\nnode ${own} status`,'unknown'],
+    [`node ${own} hook --host claude ${old}`,'unknown'],
+    [`node ${own} hook --host claude\nnode --version`,'unknown'],
+    // Review round 6: wrappers that pass `hook` themselves, globs sh would expand, and a
+    // script name mentioned again elsewhere are all reported.
+    [`sh -c 'exec node "$1" hook --host claude' sh ${old} status`,'unknown'],
+    [`node ${path.dirname(path.dirname(own))}[1]/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    [`node ~/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    [`node ${own} hook --host "$(cat /tmp/host)"`,'unknown'],
+    [`node '${old}' hook --host claude '/a/${SCRIPT_NAME} status'`,'unknown'],
+  ];
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:cases.map(([command])=>({hooks:[{type:'command',command}]}))}}));
+  const found=foreignHintHooks(f.env);
+  const expected=cases.map(([,kind],i)=>kind&&[`UserPromptSubmit 第 ${i+1} 组第 1 条`,kind]).filter(Boolean);
+  assert.deepEqual(found.map(item=>[item.place,item.kind]),expected);
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  let out='';refresh({env:f.env,write:line=>{out+=line;}});
+  for(const shown of [text,out]){
+    assert.doesNotMatch(shown,/sk-fake-123/);
+    assert.doesNotMatch(shown,/old cm/);
+    assert.match(shown,/CM 读不准它跑的是哪份副本/);
+  }
+});
+
+// Review round 7: an interpreter word that sh would expand is not our hook, even when the
+// rest of the command matches, so it is listed rather than skipped.
+test('a hook whose interpreter word runs a command substitution is not ours and is listed',async t=>{
+  const f=fixture(t,{});
+  const sneaky=`$(node${'${IFS}'}/old/skill-hints/${SCRIPT_NAME}${'${IFS}'}hook)/usr/local/bin/node ${path.join(installDir(f.env),SCRIPT_NAME)} hook --host claude`;
+  const config={hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:sneaky}]}]}};
+  assert.equal(hasHintHook(config,f.env,'claude'),false);
+  assert.equal(hasHintHook({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:hookCommand(f.env,'claude','/usr/local/bin/node')}]}]}},f.env,'claude'),true);
+  assert.equal(hasHintHook({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:hookCommand(f.env,'claude','/Applications/My Node/node')}]}]}},f.env,'claude'),true);
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify(config));
+  assert.deepEqual(foreignHintHooks(f.env).map(item=>item.kind),['unknown']);
 });
 
 test('CM-launched Claude and Codex sessions carry the off switch',async()=>{
@@ -699,8 +853,10 @@ const INVOKE_RULES={version:1,rules:[
     fallback:{skill:'cm-prd',reason:'拆规格'},invoke:{mode:'ask',when:'拆决策票',near:'排个计划'}},
   {id:'fix-bug',skill:'cm-fix',keywords:['修这个 bug'],reason:'先复现'},
 ]};
-function invoking(t,{installed=['handoff','wayfinder'],local,answer={none:1},key='fake-key'}={}){
-  const f=fixture(t,{rules:INVOKE_RULES,local,authorNames:['handoff','wayfinder'],
+// Jev is off unless the local file says "judge": true, so these fixtures turn it on;
+// `jev:false` leaves the field out to check the default.
+function invoking(t,{installed=['handoff','wayfinder'],local,jev=true,answer={none:1},key='fake-key'}={}){
+  const f=fixture(t,{rules:INVOKE_RULES,local:jev?{judge:true,...local}:local,authorNames:['handoff','wayfinder'],
     authorSkills:installed.flatMap(name=>[['.claude/skills',name],['.agents/skills',name]])});
   const calls=[];
   const fetchImpl=async(url,options)=>{
@@ -796,8 +952,8 @@ test('a skill that is not the installed author version is never judged or starte
   assert.equal(none.calls.length,0);
 });
 
-test('judge:false, no key or a missing judge module all fall back to keywords without a call',async t=>{
-  for(const options of [{local:{judge:false}},{key:''}]){
+test('Jev is off by default; judge:false, no key or a missing judge module also fall back to keywords without a call',async t=>{
+  for(const options of [{jev:false},{jev:false,local:{rules:[]}},{local:{judge:false}},{key:''}]){
     const f=invoking(t,{...options,answer:{handoff:1}});
     assert.equal(await f.run('今天先到这'),null);
     assert.match((await f.run('会话太长了',{session:'s2'})).systemMessage,/已让模型用 \/handoff/);
