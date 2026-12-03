@@ -317,7 +317,10 @@ test('all system notices retain initialization, session, stage and terminal boun
   const [init,text,result]=transcript();
   for(const subtype of ['api_retry','hook_started','hook_response','commands_changed']){
     const notice=systemNotice(subtype);
-    assert.throws(()=>decode([notice,init,text,result]),{code:'missing_init'});
+    // Managed SessionStart hooks report before init (2026-12 user report); other notices still need init first.
+    if(['hook_started','hook_response'].includes(subtype))assert.deepEqual(decode([notice,init,text,result]),decode([init,text,result]));
+    else assert.throws(()=>decode([notice,init,text,result]),{code:'missing_init'});
+    assert.throws(()=>decode([{...notice,session_id:'other'},init,text,result]),{code:subtype.startsWith('hook_')?'session_mismatch':'missing_init'});
     assert.throws(()=>decode([init,{...notice,session_id:'other'},text,result]),{code:'session_mismatch'});
     assert.throws(()=>decode([init,{...notice,session_id:''},text,result]),{code:'invalid_session'});
     assert.throws(()=>decode([init,notice,result]),{code:'unexpected_result'});
