@@ -87,7 +87,8 @@ test('managed hook notices before init do not stop the reviewer and never forwar
     {type:'system',subtype:'hook_response',session_id:'fresh-review',stdout:'secret-ish',exit_code:0}];
   const actual=await runMessages([...hooks,...messages],n=>notices.push(n));
   assert.deepEqual(actual,await runMessages(messages));
-  assert.deepEqual(notices,[{kind:'claude_system_notice',subtype:'hook_started'},{kind:'claude_system_notice',subtype:'hook_response'}]);
+  // Same allowlisted summary as after init: hook name kept, hook output dropped.
+  assert.deepEqual(notices,[{kind:'claude_system_notice',subtype:'hook_started',hook_name:'SessionStart'},{kind:'claude_system_notice',subtype:'hook_response'}]);
   for(const [wire,code] of [[hooks,'incomplete_result'],[[hooks[0],...messages.slice(1)],'missing_init'],
     [Array.from({length:33},()=>hooks[0]),'unexpected_event']]){
     const failed=await runMessages(wire);

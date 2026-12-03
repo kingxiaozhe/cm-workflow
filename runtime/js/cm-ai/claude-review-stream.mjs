@@ -89,6 +89,15 @@ export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools 
     if (subtype === 'dev_intent') reportClaudeDevIntentNotice(onNotice);
     else try { if (typeof onNotice === 'function') onNotice({kind:'claude_system_notice', subtype:'ui_invalidate'}); } catch {}
   };
+  // CLI notifications carry no verdict; never forward hook output or command bodies.
+  const systemNotice = message => {
+    const notice = {kind:'claude_system_notice', subtype:message.subtype};
+    for (const key of ['attempt','max_retries','error_status']) {
+      if (typeof message[key] === 'number' && Number.isFinite(message[key])) notice[key] = message[key];
+    }
+    if (typeof message.hook_name === 'string') notice.hook_name = message.hook_name;
+    try { if (typeof onNotice === 'function') onNotice(notice); } catch {}
+  };
   return Object.freeze({
     accept(message) {
       current=message;
@@ -106,13 +115,13 @@ export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools 
           return;
         }
         // Managed SessionStart hooks report before init (2026-12 user report: company-wide
-        // hooks made every review fail with missing_init). Same counted notice as after init;
-        // hook output is never forwarded and never initializes the turn.
+        // hooks made every review fail with missing_init). Same counted, allowlisted summary
+        // as after init; hook output is never forwarded and never initializes the turn.
         if (message.type === 'system' && ['hook_started','hook_response'].includes(message.subtype)) {
           if (noticeCount >= 32) reject('unexpected_event',null,'notice_limit');
           noticeCount++;
           session = message.session_id;
-          try { if (typeof onNotice === 'function') onNotice({kind:'claude_system_notice', subtype:message.subtype}); } catch {}
+          systemNotice(message);
           return;
         }
         if (message.type !== 'system' || message.subtype !== 'init') reject('missing_init');
@@ -143,13 +152,7 @@ export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools 
           reject('unexpected_event',null,'unknown_system_subtype');
         if (noticeCount >= 32) reject('unexpected_event',null,'notice_limit');
         noticeCount++;
-        // CLI notifications carry no verdict; never forward hook output or command bodies.
-        const notice = {kind:'claude_system_notice', subtype:message.subtype};
-        for (const key of ['attempt','max_retries','error_status']) {
-          if (typeof message[key] === 'number' && Number.isFinite(message[key])) notice[key] = message[key];
-        }
-        if (typeof message.hook_name === 'string') notice.hook_name = message.hook_name;
-        try { if (typeof onNotice === 'function') onNotice(notice); } catch {}
+        systemNotice(message);
         return;
       }
       if (message.type === 'tool_progress') {
