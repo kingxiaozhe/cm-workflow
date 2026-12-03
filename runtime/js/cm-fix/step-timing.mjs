@@ -144,7 +144,9 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
       // Rows are checked against the name on disk, exactly as in the full listing: a
       // case-insensitive disk serves run-a.jsonl for Run-A.jsonl (a link is refused by readRows).
       // A link's own name is looked up in the listing (it is refused anyway); without listing permission it stays as asked.
-      const linkName=()=>{try{return fs.readdirSync(dir).find(entry=>entry.toLowerCase()===name.toLowerCase())??name;}catch{return name;}};
+      // An exact entry wins: on a case-sensitive disk run-a.jsonl and run-a.JSONL are two files.
+      const linkName=()=>{try{const entries=fs.readdirSync(dir);
+        return entries.includes(name)?name:entries.find(entry=>entry.toLowerCase()===name.toLowerCase())??name;}catch{return name;}};
       const onDisk=runIds===null?name:stat.isSymbolicLink()?linkName():path.basename(fs.realpathSync.native(path.join(dir,name)));
       // The full listing reads only *.jsonl, each file once; ids naming the same file are read once.
       if(!onDisk.endsWith('.jsonl')||seen.has(onDisk))continue;seen.add(onDisk);

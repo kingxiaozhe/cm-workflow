@@ -430,6 +430,10 @@ test('timing files are checked line by line: junk lines are counted, not kept, a
     // Also a link named *.JSONL: skipped as in the full listing, not counted unreadable.
     fs.symlinkSync(path.join(timingDir,'run-a.jsonl'),path.join(timingDir,'run-c.JSONL'));
     const link=byName(['run-c']);assert.deepEqual([link.steps.length,link.unreadable,link.invalid],[0,0,0]);fs.rmSync(path.join(timingDir,'run-c.JSONL'));
+    // A case-sensitive disk listing both names (the other first): the exact name is used, so the link is still read and reported.
+    fs.symlinkSync(path.join(timingDir,'run-a.jsonl'),path.join(timingDir,'run-c.jsonl'));
+    const readdir=fs.readdirSync;fs.readdirSync=(dirPath,...rest)=>dirPath===timingDir?['run-c.JSONL',...readdir(dirPath,...rest)]:readdir(dirPath,...rest);
+    try{const both=byName(['run-c']);assert.equal(both.invalid+both.unreadable,1);}finally{fs.readdirSync=readdir;fs.rmSync(path.join(timingDir,'run-c.jsonl'));}
   }
   const realpath=fs.realpathSync.native;
   fs.realpathSync.native=file=>{if(file.endsWith('run-a.jsonl'))throw Object.assign(Error('gone'),{code:'ENOENT'});return realpath(file);};
