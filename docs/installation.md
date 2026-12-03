@@ -475,9 +475,11 @@ directory's copy, and anything CM cannot read for sure (wrappers, variables, nod
 globs,
 several commands, other subcommands, `echo`). Some of these are false alarms; remove the
 ones you do not want. Known gaps: a command that builds the file name piece by piece, a
-program named `node` that is really a wrapper running another copy, and
+program named `node` that is really a wrapper running another copy while the command names
+this directory's copy, and
 hooks CM does not read (a project's own `.claude/settings.json`, another user's files),
-are not listed. Look for such entries yourself, or write `"judge": false` in
+are not listed. When the path of `node` itself contains a single quote, CM does not
+recognise the hook it wrote, so running `enable` again adds a second one. Look for such entries yourself, or write `"judge": false` in
 `skill-hints.local.json` under every CM
 directory you use. `install.sh` and `install.ps1` add the hook to
 `~/.claude/settings.json`, and `install-codex.sh` adds it to `~/.codex/hooks.json`,
