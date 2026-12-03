@@ -228,6 +228,13 @@ test('extensionless markers such as templates/cm-VERSION and hook templates are 
     const value=cite(assessment(payload));value.checks.find(check=>check.id===7).evidence=[{path:'templates/cm-VERSION',line:9}];return value;
   }}).handle({requestId:'ext-3',operation:'start'});
   assert.equal(report.result.reason,'check_evidence_invalid','a line past the end of the marker is still refused');
+  f=prepare();fs.writeFileSync(path.join(f.dir,'templates/.DS_Store'),'aaaa');
+  report=await createCmCheckHost(f.input,{call:async(kind,payload)=>{
+    if(kind==='check_runtime')return mechanical(payload);
+    fs.writeFileSync(path.join(f.dir,'templates/.DS_Store'),'bbbb');
+    return cite(assessment(payload));
+  }}).handle({requestId:'ext-4',operation:'start'});
+  assert.equal(report.result.overall,'PASSED','Finder rewriting a same-size dotfile mid-check is not drift: '+JSON.stringify(report.result));
 });
 
 test('not_applicable is refused outside the mode-scoped groups and when findings are missing',{timeout:5000},async t=>{

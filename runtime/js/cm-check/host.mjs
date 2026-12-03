@@ -43,7 +43,8 @@ function snapshot(root){
       // 仍要发现检查期间的改动：16MB 内的按内容算摘要，更大的只记大小与修改时间。
       // 无扩展名的文件（VERSION、claude-compat 的 templates/cm-VERSION、钩子模板）也按文本摘要，
       // 否则第 7 组唯一的版本标志无法作证据（2026-12 实跑 0.25.0：check_evidence_invalid）。
-      const text=/\.(?:md|mjs|js|json|ya?ml|py|sh|ps1|toml|txt|ts|css|html)$/.test(relative)||path.extname(relative)==='';
+      // 点开头的文件（Finder 随时改写的 .DS_Store 等）不算：按内容摘要会在检查中途误报漂移。
+      const text=/\.(?:md|mjs|js|json|ya?ml|py|sh|ps1|toml|txt|ts|css|html)$/.test(relative)||!path.basename(relative).includes('.');
       if(text&&stat.size<=READ_LIMIT){
         bytes+=stat.size;need(bytes<=64*1024*1024,'check_inventory_limit');
         let data;
