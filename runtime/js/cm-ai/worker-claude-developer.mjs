@@ -75,7 +75,9 @@ export function validateClaudeProposal(raw,{allowSymlinks=false}={}){
 const DEVELOPER_API_ERROR_CLASSES=Object.freeze({authentication_failed:'developer_auth_failed',
   billing_error:'developer_billing_error',rate_limit:'developer_rate_limited',
   server_error:'developer_server_error',model_not_found:'developer_model_not_found'});
-const STARTUP_NOTICES=new Set(['dev_intent','ui_invalidate']);
+// hook_started/hook_response come from managed SessionStart hooks, before or after init
+// (2026-12 user report: missing_init on every run). Counted notices; hook output is dropped.
+const STARTUP_NOTICES=new Set(['dev_intent','ui_invalidate','hook_started','hook_response']);
 function startupNotice(subtype,onNotice){
   if(subtype==='dev_intent')return reportClaudeDevIntentNotice(onNotice);
   if(typeof onNotice!=='function')return;

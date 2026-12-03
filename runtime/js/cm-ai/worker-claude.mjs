@@ -38,7 +38,11 @@ export function claudeReviewFingerprint({cwd,model,cli='claude',effort=null,veri
 }
 export function claudeEnvironment() {
   // CM_NOTIFY_OFF kept for the same reason as in cleanEnvironment (codex-config.mjs).
-  const allowed=['PATH','HOME','USER','LOGNAME','TMPDIR','LANG','LC_ALL','ANTHROPIC_API_KEY','CM_NOTIFY_OFF'];
+  // ANTHROPIC_BASE_URL reaches the reviewer and developer so users behind an API gateway are
+  // served (2026-12 user report; maintainer approved widening the boundary for this one variable).
+  // Other routing variables (proxies, Bedrock/Vertex switches, NODE_OPTIONS) stay out. The tool
+  // preflight still overrides it with its local probe address.
+  const allowed=['PATH','HOME','USER','LOGNAME','TMPDIR','LANG','LC_ALL','ANTHROPIC_API_KEY','ANTHROPIC_BASE_URL','CM_NOTIFY_OFF'];
   return {...Object.fromEntries(Object.entries(process.env).filter(([key])=>allowed.includes(key))),
     CLAUDE_CODE_MAX_RETRIES:'0',CLAUDE_CODE_RETRY_WATCHDOG:'0',
     // CM's own sessions are not a person typing: the skill-hints hook stays out of them.
