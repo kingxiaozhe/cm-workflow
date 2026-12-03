@@ -17,9 +17,10 @@
 
 ## 最近更新
 
-**未发布**
+**0.25.0**
 
-- **技能自动调用默认不再外发**：handoff、wayfinder、improve-codebase-architecture 三个技能默认只用本机关键词判断；要用 TypeSafe 的 Jev 判断，在 `~/.cm-workflow/skill-hints.local.json` 写 `"judge": true`。升级没换掉的旧钩子仍可能外发，`cm-check` 会提示，写 `"judge": false` 可立即停止；换过 `CM_WORKFLOW_HOME` 的，旧目录挂在用户级配置里的钩子 `cm-check` 会逐条列出，项目自己配置里的需要自己检查。详见[更新日志](CHANGELOG.md)。
+- **技能自动调用默认不再外发**：handoff、wayfinder、improve-codebase-architecture 三个技能默认只用本机关键词判断；要用 TypeSafe 的 Jev 判断，在 `~/.cm-workflow/skill-hints.local.json` 写 `"judge": true`。升级没换掉的旧钩子仍可能外发，`cm-check` 会提示；要立即停止，在旧钩子读取的 CM 目录（`CM_WORKFLOW_HOME`，默认 `~/.cm-workflow`）下的 `skill-hints.local.json` 写 `"judge": false`；换过 `CM_WORKFLOW_HOME` 的，旧目录挂在用户级配置里的钩子 `cm-check` 会逐条列出，项目自己配置里的需要自己检查。详见[更新日志](CHANGELOG.md)。
+- **cm-fix 更早拦住配置错误**：路径清单写错、缺走查配置在建运行时就报出具体哪项；步骤计时在磁盘卡住时最多等 10 秒、不再拖住会话，`cm-run-analysis` 逐行核对计时文件；冻结基线编码后能放进 1 MiB 的都能无损保存。详见[更新日志](CHANGELOG.md)。
 
 **0.22.0**
 
@@ -312,7 +313,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.22.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.25.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
