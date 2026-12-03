@@ -421,6 +421,16 @@ test('timing files are checked line by line: junk lines are counted, not kept, a
     const searchOnly=byName(['run-a']);fs.chmodSync(timingDir,0o700);
     assert.deepEqual([searchOnly.steps.length,searchOnly.unreadable],[1,0]);
   }
+  // Case aliases of one file are read once; a file found and then gone is counted, not taken as untimed.
+  if(insensitive){
+    assert.equal(byName(['run-a','RUN-A']).steps.length,1);
+    fs.renameSync(path.join(timingDir,'run-a.jsonl'),path.join(timingDir,'run-a.JSONL'));
+    assert.deepEqual([byName(['run-a']).steps.length,byName(['run-a']).unreadable],[0,0]); // as the full listing, which skips *.JSONL
+    fs.renameSync(path.join(timingDir,'run-a.JSONL'),path.join(timingDir,'run-a.jsonl'));
+  }
+  const realpath=fs.realpathSync.native;
+  fs.realpathSync.native=file=>{if(file.endsWith('run-a.jsonl'))throw Object.assign(Error('gone'),{code:'ENOENT'});return realpath(file);};
+  try{assert.equal(byName(['run-a']).unreadable,1);}finally{fs.realpathSync.native=realpath;}
   // More requested runs than the file cap: the excess is counted, never silently dropped.
   assert.equal(byName(['run-a','run-x','run-y'],{maxFiles:1}).unreadable,2);
 });

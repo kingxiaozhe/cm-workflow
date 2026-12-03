@@ -135,14 +135,19 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
   }catch{return {steps,invalid,unreadable:unreadable+1,present:true};}
   // One total budget across files, so many large files cannot exhaust memory:
   // files past it are counted unreadable, never read.
-  let budget=maxTotalBytes;
+  let budget=maxTotalBytes;const seen=new Set();
   for(const name of names){
+    let stat;
+    try{stat=fs.lstatSync(path.join(dir,name));}
+    catch(error){if(runIds===null||error?.code!=='ENOENT')unreadable++;continue;} // a run without a timing file is simply not timed
     try{
-      const stat=fs.lstatSync(path.join(dir,name)),size=stat.size;
-      if(size>budget){unreadable++;continue;}budget-=size;
       // Rows are checked against the name on disk, exactly as in the full listing: a
       // case-insensitive disk serves run-a.jsonl for Run-A.jsonl (a link is refused by readRows).
       const onDisk=runIds===null||stat.isSymbolicLink()?name:path.basename(fs.realpathSync.native(path.join(dir,name)));
+      // The full listing reads only *.jsonl, each file once; ids naming the same file are read once.
+      if(!onDisk.endsWith('.jsonl')||seen.has(onDisk))continue;seen.add(onDisk);
+      const size=stat.size;
+      if(size>budget){unreadable++;continue;}budget-=size;
       // A file that fails is dropped whole and uses none of the row budget.
       const fileRun=onDisk.slice(0,-'.jsonl'.length),kept=[];let bad=0,lines=0;
       readRows(path.join(dir,name),{maxBytes,select:row=>{
@@ -152,7 +157,7 @@ export function readFixStepTimingFiles(specsRoot,runIds=null,{maxFiles=2000,maxB
         return false;
       }});
       rowsRead+=lines;invalid+=bad;for(const step of kept)steps.push(step);
-    }catch(error){if(runIds!==null&&error?.code==='ENOENT')continue;unreadable++;} // a run without a timing file is simply not timed
+    }catch{unreadable++;}
   }
   return {steps,invalid,unreadable,present:true};
 }
