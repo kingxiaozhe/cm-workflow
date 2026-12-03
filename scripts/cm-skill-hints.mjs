@@ -460,13 +460,14 @@ function shellWords(command){
     if(char==='"'){
       let j=i+1,text='';
       for(;j<command.length&&command[j]!=='"';j++){
+        if(command[j]==='\\'&&command[j+1]==='\n'){j++;continue;}
         if(command[j]==='\\'&&/["\\]/.test(command[j+1]??'')){text+=command[++j];continue;}
         text+=command[j];
       }
       if(j>=command.length)return null;
       add(text);i=j+1;continue;
     }
-    if(char==='\\'){if(i+1>=command.length)return null;add(command[i+1]);i+=2;continue;}
+    if(char==='\\'){if(i+1>=command.length)return null;if(command[i+1]!=='\n')add(command[i+1]);i+=2;continue;}
     add(char);i++;
   }
   if(word!==null)words.push(word);
@@ -474,9 +475,12 @@ function shellWords(command){
 }
 const NODE=/^node(?:\.exe)?$/i;
 const PREFIX=/^(?:env|exec|command|nohup)(?:\.exe)?$/i;
-// Raw-text test for "runs cm-skill-hints.mjs hook", used whenever CM cannot read the
-// command as a plain `node … script hook` line.
-const RAW_HOOK=/cm-skill-hints\.mjs['"]?\s+\\?['"]?hook\b/;
+// Used whenever CM cannot read the command as words naming the script and `hook`: it
+// is a hint hook unless every mention of the script is followed by another subcommand
+// (review round 4: a variable or a line continuation can still turn into `hook`).
+const OTHER_COMMAND=/^['"]?\s+['"]?(?:status|refresh|enable|install)\b/;
+const rawKind=command=>[...command.matchAll(/cm-skill-hints\.mjs/g)]
+  .every(match=>OTHER_COMMAND.test(command.slice(match.index+match[0].length)))?null:'unknown';
 // 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Conservative on purpose
 // (review rounds 2–3, 2026-12-02): only a plain node line whose script is this
 // directory's copy by absolute path is ours, and only a plain node line running another
@@ -485,9 +489,9 @@ const RAW_HOOK=/cm-skill-hints\.mjs['"]?\s+\\?['"]?hook\b/;
 function hintHookKind(command,env){
   if(!/cm-skill-hints\.mjs/.test(command))return null;
   const words=shellWords(command);
-  if(!words)return RAW_HOOK.test(command)?'unknown':null;
+  if(!words)return rawKind(command);
   const at=words.findIndex((word,i)=>path.basename(word)===SCRIPT_NAME&&words[i+1]==='hook');
-  if(at<0)return RAW_HOOK.test(command)?'unknown':null;
+  if(at<0)return rawKind(command);
   let first=0;
   while(first<at&&(PREFIX.test(path.basename(words[first]))||/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[first])))first++;
   if(!NODE.test(path.basename(words[first]??'')))return 'unknown';

@@ -437,6 +437,11 @@ test('foreign hint hooks: read like a shell, never echo the command, and report 
     [`node '${old}' status`,null],
     [`bash -c 'node ${old} hook --host claude'`,'unknown'],
     [`node $HOME/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+    // Review round 4: a variable or a line continuation can still become `hook`.
+    [`node "$HOME/old/skill-hints/${SCRIPT_NAME}" "$CM_HINT_ACTION" --host claude`,'unknown'],
+    [`node '${old}' \\\nhook --host claude`,'foreign'],
+    [`node "${old}" "\\\nhook" --host claude`,'foreign'],
+    [`node '${old}'`,'unknown'],
   ];
   fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
   fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:cases.map(([command])=>({hooks:[{type:'command',command}]}))}}));
