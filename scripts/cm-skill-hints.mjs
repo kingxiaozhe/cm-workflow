@@ -448,18 +448,70 @@ export function shapeError(config){
 // Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME
 // changed after wiring). Their copy may be a version that sends to Jev with just a key
 // (review 2026-12-02), so status and refresh name them instead of staying quiet.
-const HINT_HOOK=/cm-skill-hints\.mjs['"]?\s+hook\b/;
+// Split a hook command into shell words the way sh would for plain words, '…', "…" and
+// backslashes. Expansions ($, `) and anything unbalanced return null: CM cannot tell what
+// runs, so the caller reports it as possibly foreign rather than guessing.
+function shellWords(command){
+  if(/[$`]/.test(command))return null;
+  const words=[];let word=null,i=0;
+  const add=char=>{word=(word??'')+char;};
+  while(i<command.length){
+    const char=command[i];
+    if(/\s/.test(char)){if(word!==null){words.push(word);word=null;}i++;continue;}
+    if(/[;&|<>()]/.test(char))return null;
+    if(char==="'"){const end=command.indexOf("'",i+1);if(end<0)return null;add(command.slice(i+1,end));i=end+1;continue;}
+    if(char==='"'){
+      let j=i+1,text='';
+      for(;j<command.length&&command[j]!=='"';j++){
+        if(command[j]==='\\'&&/["\\]/.test(command[j+1]??'')){text+=command[++j];continue;}
+        text+=command[j];
+      }
+      if(j>=command.length)return null;
+      add(text);i=j+1;continue;
+    }
+    if(char==='\\'){if(i+1>=command.length)return null;add(command[i+1]);i+=2;continue;}
+    add(char);i++;
+  }
+  if(word!==null)words.push(word);
+  return words;
+}
+const SHELLS=/^(?:sh|bash|zsh|dash|ksh|fish|cmd|powershell|pwsh)(?:\.exe)?$/i;
+const NODE=/^node(?:\.exe)?$/i;
+// 'ours' | 'foreign' | 'unknown' | null (not a hint hook). Foreign = node runs a
+// cm-skill-hints.mjs other than this directory's copy with the `hook` command; unknown =
+// a hint hook CM cannot read reliably (expansions, a shell running it, odd quoting).
+function hintHookKind(command,env){
+  if(!/cm-skill-hints\.mjs/.test(command))return null;
+  const words=shellWords(command);
+  if(!words)return 'unknown';
+  let at=0;
+  if(words[at]==='env')at++;
+  while(at<words.length&&/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at]))at++;
+  const program=path.basename(words[at]??'');
+  if(SHELLS.test(program))return 'unknown';
+  if(!NODE.test(program))return null;
+  at++;
+  while(at<words.length&&words[at].startsWith('-'))at++;
+  const script=words[at];
+  if(!script||path.basename(script)!==SCRIPT_NAME||words[at+1]!=='hook')return null;
+  return path.resolve(script)===path.join(installDir(env),SCRIPT_NAME)?'ours':'foreign';
+}
+// Hint hooks in a host config that run some other CM directory's copy (CM_WORKFLOW_HOME
+// changed after wiring). Their copy may be a version that sends to Jev with just a key
+// (review 2026-12-02), so status, refresh and install name them instead of staying quiet.
+// Only the file and position are printed: a command can carry a key (`KEY=… node …`).
 export function foreignHintHooks(env){
   return HOSTS.flatMap(host=>{
     let config;try{config=readJson(configFile(host,env)).value;}catch{return [];}
     const list=promptHooks(config);
     if(!Array.isArray(list))return [];
-    return list.flatMap(group=>Array.isArray(group?.hooks)?group.hooks:[])
-      .filter(hook=>hook?.type==='command'&&typeof hook.command==='string'&&HINT_HOOK.test(hook.command)&&!isOurs(hook,env,host))
-      .map(hook=>({host,file:configFile(host,env),command:hook.command}));
+    return list.flatMap((group,g)=>(Array.isArray(group?.hooks)?group.hooks:[]).map((hook,h)=>({hook,place:`UserPromptSubmit 第 ${g+1} 组第 ${h+1} 条`})))
+      .filter(({hook})=>hook?.type==='command'&&typeof hook.command==='string'&&!isOurs(hook,env,host))
+      .map(({hook,place})=>({host,file:configFile(host,env),place,kind:hintHookKind(hook.command,env)}))
+      .filter(item=>item.kind==='foreign'||item.kind==='unknown');
   });
 }
-const FOREIGN_NOTE=found=>found.map(item=>`⚠ ${LABEL[item.host]} 还挂着另一个 CM 目录的技能提醒钩子（${item.command}）：它跑的副本可能是旧版本，有 TypeSafe 密钥就会把消息前 500 字发给 Jev；不需要就从 ${item.file} 删掉这一条`).join('\n');
+const FOREIGN_NOTE=found=>found.map(item=>`⚠ ${LABEL[item.host]} 的 ${item.file}（${item.place}）${item.kind==='foreign'?'是另一个 CM 目录的技能提醒钩子':'像是技能提醒钩子，但 CM 读不准它跑的是哪份副本'}：它跑的副本可能是旧版本，有 TypeSafe 密钥就会把消息前 500 字发给 Jev；不需要就删掉这一条`).join('\n');
 export const hasHintHook=(config,env,host)=>{
   const list=promptHooks(config);
   return Array.isArray(list)&&list.some(group=>Array.isArray(group?.hooks)&&group.hooks.some(hook=>isOurs(hook,env,host)));
@@ -751,7 +803,7 @@ export function statusText({env=process.env,rulesFile=defaultRulesPath()}={}){
   if(loaded.enabled){
     lines.push(`  对照表：CM 自带 ${loaded.defaultsError?`读取失败（${loaded.defaultsError}）`:`${loaded.cmCount} 条`}；用户自加 ${loaded.userCount} 条；关掉自带 ${loaded.disabledCount} 条`);
     // An unset judge means "off" only for this version; the old copy may still send.
-    lines.push(unverified&&!loaded.judgeSet?`  自动调用：运行副本未刷新，实际按旧副本判断。${OLD_COPY_NOTE(env)}`
+    lines.push(unverified&&!loaded.judgeSet?`  自动调用：运行副本未刷新，挂着的钩子可能按旧副本判断。${OLD_COPY_NOTE(env)}`
       :loaded.judge?`  自动调用：已开 Jev（${localPath(env)} 里 judge 为 true），有 TypeSafe 密钥（TYPESAFE_API_KEY 或钥匙串）时由 Jev 判断，否则用关键词`
       :`  自动调用：${foreign.length?'本目录的钩子':''}只用本机关键词（默认不开 Jev；要开在 ${localPath(env)} 写 "judge": true）${foreign.length?'；另一个目录的钩子见上方 ⚠，它可能仍在外发':''}`);
   }

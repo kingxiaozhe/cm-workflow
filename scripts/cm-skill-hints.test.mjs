@@ -388,17 +388,17 @@ test('a hint hook that runs another CM directory\'s copy is named by status, ref
   const oldCommand=`node ${path.join(oldDir,'skill-hints',SCRIPT_NAME)} hook --host claude`;
   fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
   fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:oldCommand}]}]}}));
-  assert.deepEqual(foreignHintHooks(f.env).map(item=>[item.host,item.command]),[['claude',oldCommand]]);
+  assert.deepEqual(foreignHintHooks(f.env).map(item=>[item.host,item.kind]),[['claude','foreign']]);
   const text=statusText({env:f.env,rulesFile:f.rulesFile});
-  assert.match(text,/Claude 还挂着另一个 CM 目录的技能提醒钩子.*old-cm.*发给 Jev/);
+  assert.match(text,/Claude 的 .*settings\.json（UserPromptSubmit 第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子.*发给 Jev/);
   assert.match(text,/自动调用：本目录的钩子只用本机关键词.*另一个目录的钩子见上方/);
   let out='';
   assert.equal(refresh({env:f.env,write:line=>{out+=line;}}),0);
-  assert.match(out,/另一个 CM 目录的技能提醒钩子.*old-cm/);
+  assert.match(out,/第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子/);
   out='';
   await install({env:f.env,host:'claude',write:line=>{out+=line;}});
   assert.ok(hasHintHook(readJson(claudeSettingsPath(f.env)).value,f.env,'claude'),'the new directory is wired');
-  assert.match(out,/另一个 CM 目录的技能提醒钩子.*old-cm/);
+  assert.match(out,/第 1 组第 1 条）是另一个 CM 目录的技能提醒钩子/);
   assert.equal(foreignHintHooks(f.env).length,1,'only the old hook is foreign; the new one is ours');
 });
 
@@ -409,6 +409,38 @@ test('a hook of this directory, or no hint hook at all, is never reported as for
     {type:'command',command:hookCommand(f.env,'claude')},{type:'command',command:'echo other'}]}]}}));
   assert.deepEqual(foreignHintHooks(f.env),[]);
   assert.doesNotMatch(statusText({env:f.env,rulesFile:f.rulesFile}),/另一个 CM 目录/);
+});
+
+// Review round 2 (2026-12-02): the warning never prints the command (it can carry a
+// key), quoting does not hide an old hook, and an echo or this directory's own copy run
+// with node options is not called foreign.
+test('foreign hint hooks: read like a shell, never echo the command, and no false alarms',async t=>{
+  const f=fixture(t,{});
+  const own=path.join(installDir(f.env),SCRIPT_NAME);
+  const old=path.join(f.env.HOME,'old cm','skill-hints',SCRIPT_NAME);
+  const cases=[
+    [`TYPESAFE_API_KEY=sk-fake-123 node '${old}' hook --host claude`,'foreign'],
+    [`node '${old}' "hook" --host claude`,'foreign'],
+    [`env A=1 /usr/local/bin/node --no-warnings "${old}" hook --host claude`,'foreign'],
+    [`node --no-warnings ${own} hook --host claude`,null],
+    [`echo node ${old} hook`,null],
+    [`echo '${old}' hook --host claude`,null],
+    [`node ${old} status`,null],
+    [`bash -c 'node ${old} hook --host claude'`,'unknown'],
+    [`node $HOME/old/skill-hints/${SCRIPT_NAME} hook --host claude`,'unknown'],
+  ];
+  fs.mkdirSync(path.dirname(claudeSettingsPath(f.env)),{recursive:true});
+  fs.writeFileSync(claudeSettingsPath(f.env),JSON.stringify({hooks:{UserPromptSubmit:cases.map(([command])=>({hooks:[{type:'command',command}]}))}}));
+  const found=foreignHintHooks(f.env);
+  const expected=cases.map(([,kind],i)=>kind&&[`UserPromptSubmit 第 ${i+1} 组第 1 条`,kind]).filter(Boolean);
+  assert.deepEqual(found.map(item=>[item.place,item.kind]),expected);
+  const text=statusText({env:f.env,rulesFile:f.rulesFile});
+  let out='';refresh({env:f.env,write:line=>{out+=line;}});
+  for(const shown of [text,out]){
+    assert.doesNotMatch(shown,/sk-fake-123/);
+    assert.doesNotMatch(shown,/old cm/);
+    assert.match(shown,/CM 读不准它跑的是哪份副本/);
+  }
 });
 
 test('CM-launched Claude and Codex sessions carry the off switch',async()=>{

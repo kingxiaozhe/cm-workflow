@@ -461,7 +461,7 @@ left to the host. A key alone never turns Jev on. The log records which skill wa
 decided, never the message or the key.
 
 Installers wire the hook by default (Jev stays off). If a later install cannot
-refresh the copy the hook runs, the old copy keeps running and, from a version before
+refresh the copy the hook runs, the old copy may keep running and, from a version before
 Jev went opt-in, still sends with just a key: the install and `status` warn you, and
 `"judge": false` stops it at once.
 
@@ -469,7 +469,8 @@ If you changed `CM_WORKFLOW_HOME` after hints were wired, a hook running the old
 directory's copy may still be in `~/.claude/settings.json` or `~/.codex/hooks.json`, and
 from a version before Jev went opt-in it still sends with just a key. `status` and the
 installers' refresh list every hint hook in those two files that runs another
-directory's copy, with a warning; remove the ones you do not want. Known gap: hooks CM
+directory's copy, or that CM cannot read reliably (shell expansions, a shell running it),
+by file and position only (a command may carry a key); remove the ones you do not want. Known gap: hooks CM
 does not read (a project's own `.claude/settings.json`, another user's files) are not
 listed. Look for `skill-hints/cm-skill-hints.mjs hook` entries there yourself, or write
 `"judge": false` in `skill-hints.local.json` under every CM
