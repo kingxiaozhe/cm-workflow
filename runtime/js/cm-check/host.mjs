@@ -41,7 +41,9 @@ function snapshot(root){
       // 超过 readCmInitSource 单文件上限（1MB）的文本（如非 CM 技能自带的 babel.min.js，约 3MB）不再走它，
       // 否则整次检查会以 init_draft_target_invalid 阻断（2026-11 反馈：~/.claude/skills/huashu-design）。
       // 仍要发现检查期间的改动：16MB 内的按内容算摘要，更大的只记大小与修改时间。
-      const text=/\.(?:md|mjs|js|json|ya?ml|py|sh|ps1|toml|txt|ts|css|html)$/.test(relative)||relative==='VERSION';
+      // 无扩展名的文件（VERSION、claude-compat 的 templates/cm-VERSION、钩子模板）也按文本摘要，
+      // 否则第 7 组唯一的版本标志无法作证据（2026-12 实跑 0.25.0：check_evidence_invalid）。
+      const text=/\.(?:md|mjs|js|json|ya?ml|py|sh|ps1|toml|txt|ts|css|html)$/.test(relative)||path.extname(relative)==='';
       if(text&&stat.size<=READ_LIMIT){
         bytes+=stat.size;need(bytes<=64*1024*1024,'check_inventory_limit');
         let data;
