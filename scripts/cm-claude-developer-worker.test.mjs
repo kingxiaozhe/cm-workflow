@@ -54,7 +54,9 @@ function fakeWorker(cwd,{value=proposal,mode='normal',timeoutMs=3000,noticeEvent
     const schema=JSON.parse(args[index+1]);assert.equal(Object.hasOwn(schema,'$schema'),false);assert.equal(Object.hasOwn(schema,'$id'),false);
     assert.deepEqual(schema.properties.status.enum,['succeeded','failed']);
     assert.equal(args[args.indexOf('--permission-mode')+1],'dontAsk');
-    for(const key of ['NODE_OPTIONS','ANTHROPIC_BASE_URL','HTTP_PROXY','CLAUDE_CODE_USE_BEDROCK'])assert.equal(options.env[key],undefined);
+    for(const key of ['NODE_OPTIONS','HTTP_PROXY','HTTPS_PROXY','ANTHROPIC_AUTH_TOKEN','CLAUDE_CODE_USE_BEDROCK'])assert.equal(options.env[key],undefined);
+    // The gateway address alone is passed through (2026-12 maintainer decision).
+    assert.equal(options.env.ANTHROPIC_BASE_URL,process.env.ANTHROPIC_BASE_URL);
     return spawn(process.execPath,['-e',source],options);
   }});
 }
