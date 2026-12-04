@@ -224,9 +224,11 @@ manifest helper) with a `localEditsDigest`. Save your edits; if you then
 explicitly agree to discard exactly those files, `$cm-check` reruns the same
 update command once with `--overwrite-local-edits <localEditsDigest>`. Before
 passing the option to the installer it lists the edits again and stops, without
-installing, if the list changed, the manifest is malformed or the check fails.
-A file edited in the moment between that check and the installer run is not
-covered. It never adds the option on its own. You can also run the Bash installer yourself with
+installing, if the list changed, the manifest is missing or malformed, no
+edit is left, or the check fails. This binding ends when the installer starts:
+the installer's option is global, so an edit made, or a manifest damaged, after
+that last check and before the installer replaces the file can still be
+overwritten. Finish other CM sessions before agreeing. It never adds the option on its own. You can also run the Bash installer yourself with
 `--yes --overwrite-local-edits`, from a CM Workflow checkout or from the npm
 package unpacked in a new empty directory (`mkdir` a fresh directory and `cd` into it, run
 `npm pack @aibyzero/cm-workflow@latest`, `tar -xzf` the printed file, then run

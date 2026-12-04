@@ -201,20 +201,27 @@ export async function updateInstallation({skillDir, runtime, overwriteLocalEdits
     // Discarding locally edited CM files is never the default. The caller passes the digest of the
     // edit list it showed the user, and only after the user explicitly agreed to discard those files;
     // the flag reaches the installer only while the current list still has exactly that digest.
-    const edits = () => findEdits({helper: path.join(source, 'scripts/cm-install-manifest.sh'), target,
-      manifest: path.join(target, MANIFESTS[runtime])});
+    const edits = () => {
+      try {
+        return findEdits({helper: path.join(source, 'scripts/cm-install-manifest.sh'), target,
+          manifest: path.join(target, MANIFESTS[runtime])});
+      } catch { return {state: 'error', files: []}; }
+    };
     let overwrite = false;
     if (overwriteLocalEdits !== undefined) {
       const found = edits();
-      if (found.state === 'invalid' || found.state === 'error') {
-        return result('blocked', `Local-edit check ${found.state === 'invalid' ? 'found an invalid install manifest' : 'failed'}; --overwrite-local-edits only discards listed local edits and was not passed to the installer. Fix the manifest or path problem first (docs/installation.md, "Local edits").`,
+      // Only the exact approved list may proceed. A missing manifest makes the installer skip its own
+      // edit check, so "no manifest" or "no edits" here also stops instead of installing (2026-12 review).
+      if (found.state !== 'edits') {
+        const why = {invalid: 'found an invalid install manifest', error: 'failed', 'no-manifest': 'found no install manifest', none: 'found no local edits any more'}[found.state];
+        return result('blocked', `Local-edit check ${why}; nothing was installed or discarded and --overwrite-local-edits was not passed to the installer. Rerun the update without that option to see the current state (docs/installation.md, "Local edits").`,
           root, current, {localEditsState: found.state});
       }
-      if (found.state === 'edits' && editsDigest(found.files) !== overwriteLocalEdits) {
+      if (editsDigest(found.files) !== overwriteLocalEdits) {
         return result('blocked', 'The locally edited CM files changed since the user agreed; nothing was installed or discarded. Show the user this new list and ask again before passing its localEditsDigest.',
           root, current, {localEdits: found.files, localEditsDigest: editsDigest(found.files)});
       }
-      overwrite = found.state === 'edits';
+      overwrite = true;
     }
     const installerArgs = [installer, '--yes', ...(overwrite ? ['--overwrite-local-edits'] : [])];
     const installedResult = run('/bin/bash', installerArgs, {cwd: source, env: installEnv, stdio: ['ignore', 2, 2]});

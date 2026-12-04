@@ -261,9 +261,16 @@ for (const runtime of ['codex', 'claude']) test(`${runtime}: an approved digest 
     assert.equal(refused.status, 'blocked'); assert.equal(refused.localEditsState, state);
     assert.equal(h.calls.length, 1, `${state}: installer must not run`);
   }
-  const none = fixture(t, runtime); none.options.findEdits = editsStub({state: 'none', files: []});
-  assert.equal((await updateInstallation({...none.input, overwriteLocalEdits: digest}, none.options)).status, 'updated');
-  assert.deepEqual(none.calls[1].args.slice(1), ['--yes']);
+  for (const state of ['none', 'no-manifest']) {
+    const h = fixture(t, runtime); h.options.findEdits = editsStub({state, files: []});
+    const refused = await updateInstallation({...h.input, overwriteLocalEdits: digest}, h.options);
+    assert.equal(refused.status, 'blocked'); assert.equal(refused.localEditsState, state);
+    assert.equal(h.calls.length, 1, `${state}: installer must not run without its own edit check`);
+  }
+  const thrown = fixture(t, runtime); thrown.installerStatus = 3; thrown.writeVersion = false;
+  thrown.options.findEdits = () => { throw new Error('mkdtemp failed'); };
+  const kept = await updateInstallation(thrown.input, thrown.options);
+  assert.equal(kept.installerStatus, 3); assert.equal(kept.localEditsState, 'error');
 
   const stop = fixture(t, runtime); stop.installerStatus = 3; stop.writeVersion = false; stop.options.findEdits = editsStub(listed);
   const stopped = await updateInstallation({...stop.input, overwriteLocalEdits: digest}, stop.options);
