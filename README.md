@@ -20,7 +20,7 @@
 **0.25.1**
 
 - **只用 Claude 的用户能完成更多环节**：`claude-only` 预设下，规格独立审查接受 `claude-cli`；Claude 子进程带上 `ANTHROPIC_BASE_URL`，走网关的用户能审查和开发；公司下发的 SessionStart 钩子不再让 Claude 审查和开发报 `missing_init`。托管环境固定了接口地址时，Claude 工具预检照旧拦住，只是会说明可能的原因和出路。
-- **升级与自检更稳**：修复 Python 3.14 在 `FORCE_COLOR` 下安装自检失败回滚；修复 `cm-check-runtime.sh` 在 `pipefail` 下偶发误报；Claude 安装下 `cm-check` 可引用 `templates/cm-VERSION`。`/cm-check` 自动升级遇到本机改过的 CM 文件时会列出这些文件，你明确同意后按这份清单重跑覆盖；清单变了就停下。安装器启动后、替换完文件前新改的文件仍可能被覆盖，同意前先结束其他 CM 会话。详见[更新日志](CHANGELOG.md)。
+- **升级与自检更稳**：修复 Python 3.14 在 `FORCE_COLOR` 下安装自检失败回滚；修复 `cm-check-runtime.sh` 在 `pipefail` 下偶发误报；Claude 安装下 `cm-check` 可引用 `templates/cm-VERSION`。`/cm-check` 自动升级遇到本机改过的 CM 文件时会列出这些文件，你明确同意后按这份清单重跑覆盖；清单变了就停下。最后一次核对之后、安装器替换完文件之前新改的文件仍可能被覆盖，同意前先结束其他 CM 会话。详见[更新日志](CHANGELOG.md)。
 
 **0.25.0**
 
