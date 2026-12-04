@@ -556,7 +556,7 @@ grep -q "never satisfies N4" "$ROOT/runtime/external-expert.md" ||
   fail "external-expert can be mistaken for independent review"
 grep -Fq "Version 1 external-expert evidence never satisfies" "$ROOT/runtime/review.md" ||
   fail "independent review contract does not exclude external-expert evidence"
-review_flat="$(tr -d '\r' < "$ROOT/runtime/review.md" | tr '\n' ' ')"
+review_flat="$(tr -d '\r' < "$ROOT/runtime/review.md" | tr '\n' ' ')" || review_flat=""
 contains "$review_flat" "A conversation that contributed to the plan, diagnosis, tests, or patch is an authoring channel" ||
   fail "independent review contract does not preserve all external authoring categories"
 grep -Fq '{SPECS_DIR}/.external/' "$ROOT/runtime/external-expert.md" ||

@@ -12,22 +12,31 @@ import {fileURLToPath} from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SKIP = new Set(['.git', 'node_modules']);
 const READER = String.raw`(?:grep\b[^|;&)\]]*?(?:\s-[A-Za-z]*[qlLm][A-Za-z]*\b|\s--(?:quiet|silent|files-with(?:out)?-matches|max-count)\b)` +
-  String.raw`|head\b|awk\b[^|&]*?\bexit\b|sed\b[^|&]*?(?:^|[;{'\s])q\s*[;}'])`;
+  String.raw`|head\b|awk\b[^|&]*?\bexit\b|sed\b[^|&]*?(?:^|[;{'\s\d$/])q\s*(?:[;}'\d]|$))`;
 const EARLY_READER = new RegExp(String.raw`^\s*` + READER);
+const PIPEFAIL = /^\s*set\s+[^#\n]*?-[A-Za-z]*o\s+pipefail\b/m;
 
-// True when a pipe outside single quotes and before an unquoted comment feeds
-// an early reader. The reader text is tested raw, so `awk '{exit}'` counts.
-function hasEarlyExitPipe(command) {
-  let quoted = false;
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    if (ch === "'") quoted = !quoted;
-    else if (quoted) continue;
-    else if (ch === '#' && (i === 0 || /\s/.test(command[i - 1]))) return false;
-    else if (ch === '|' && command[i - 1] !== '|' && command[i + 1] !== '|' &&
-      EARLY_READER.test(command.slice(i + 1))) return true;
+// Scans one line of shell code: drops an unquoted comment and records pipes
+// that sit in code (not in '...' or "..." text; `$(...)` inside "..." is code).
+function scan(line) {
+  const stack = ['code'], pipes = [];
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i], top = stack.at(-1);
+    if (top === "'") { if (ch === "'") stack.pop(); continue; }
+    if (top === '"') {
+      if (ch === '\\') i++;
+      else if (ch === '"') stack.pop();
+      else if (ch === '$' && line[i + 1] === '(') { stack.push('subst'); i++; }
+      continue;
+    }
+    if (ch === '\\') i++;
+    else if (ch === "'" || ch === '"') stack.push(ch);
+    else if (ch === '#' && (i === 0 || /[\s;]/.test(line[i - 1]))) return {code: line.slice(0, i), pipes};
+    else if (ch === '$' && line[i + 1] === '(') { stack.push('subst'); i++; }
+    else if (ch === ')' && top === 'subst') stack.pop();
+    else if (ch === '|' && line[i - 1] !== '|' && line[i + 1] !== '|') pipes.push(i);
   }
-  return false;
+  return {code: line, pipes};
 }
 
 function shellFiles(dir) {
@@ -41,16 +50,18 @@ function shellFiles(dir) {
   return found;
 }
 
-// Lines continued by a trailing `|` or `\` are joined so the reader on the
-// next line is still seen; single-quoted text and comments are not code.
+// Lines continued by a trailing `|` or `\` (after any comment) are joined so a
+// reader on the next line is still seen. The reader text is tested raw, so
+// `awk '{exit}'` and `sed '1q'` count.
 export function earlyExitPipes(text) {
-  if (!/^\s*set\s+[^#\n]*\bpipefail\b/m.test(text)) return [];
+  if (!PIPEFAIL.test(text)) return [];
   const lines = text.split('\n'), offenders = [];
   for (let i = 0; i < lines.length; i++) {
     const start = i;
-    let command = lines[i];
-    while (/(?:\||\\)\s*$/.test(command) && i + 1 < lines.length) command = command.replace(/\\\s*$/, ' ') + ' ' + lines[++i];
-    if (hasEarlyExitPipe(command)) offenders.push(start + 1);
+    let command = scan(lines[i]).code;
+    while (/(?:\||\\)\s*$/.test(command) && i + 1 < lines.length)
+      command = command.replace(/\\\s*$/, ' ') + ' ' + scan(lines[++i]).code;
+    if (scan(command).pipes.some(at => EARLY_READER.test(command.slice(at + 1)))) offenders.push(start + 1);
   }
   return offenders;
 }
@@ -59,16 +70,21 @@ test('the guard recognizes the early-exit readers it is meant to stop', () => {
   const bad = [
     `printf '%s' "$x" | grep -Fq a`, 'foo | grep -q b', 'bar | head -n 1', 'a | grep --quiet b',
     'a | grep -l b', 'a | grep -m 1 b', "a | awk '/x/{print; exit}'", "a | sed -n '/x/{p;q;}'",
-    `x="$(a | head -1)"`,
+    `x="$(a | head -1)"`, "yes | sed -n '1q'", 'b="$(c | grep -q d)"',
   ];
   const good = [
     '# baz | head', 'qux | grep -Fc c', 'a || head -n 1 file', "echo 'a | head'", 'a | grep -c b',
     "a | sed -n '1,5p'", 'a | grep b >/dev/null', "x=1 # note: a | head", '[ "$(a | grep -c b)" -eq 1 ]',
+    'echo "yes | head"', 'a | grep -c x # not -q', "a | sed 's/q/x/'",
   ];
-  const script = ['set -euo pipefail', ...bad, ...good, 'printf x |', '  grep -Eq y ||', '  fail'].join('\n');
-  assert.deepEqual(earlyExitPipes(script), [...bad.map((_, i) => i + 2), bad.length + good.length + 2]);
+  const tail = ['printf x |', '  grep -Eq y ||', '  fail', 'yes | # keep going', '  head -n 1'];
+  const script = ['set -euo pipefail', ...bad, ...good, ...tail].join('\n');
+  const after = bad.length + good.length + 2;
+  assert.deepEqual(earlyExitPipes(script), [...bad.map((_, i) => i + 2), after, after + 3]);
   assert.deepEqual(earlyExitPipes(script.replace('set -euo pipefail', 'set -eu')), []);
   assert.deepEqual(earlyExitPipes('# uses pipefail elsewhere\nfoo | head\n'), []);
+  assert.deepEqual(earlyExitPipes('set -- pipefail\nfoo | head\n'), []);
+  assert.deepEqual(earlyExitPipes('set -o errexit -o pipefail\nfoo | head\n'), [2]);
 });
 
 test('pipefail shell scripts do not pipe into readers that exit early', () => {
