@@ -17,6 +17,11 @@
 
 ## 最近更新
 
+**0.25.1**
+
+- **只用 Claude 也能走完整流程**：`claude-only` 预设下规格审查接受 `claude-cli`；Claude 子进程带上 `ANTHROPIC_BASE_URL`，走网关的用户能审查和开发；公司下发的 SessionStart 钩子不再让 Claude 审查和开发报 `missing_init`。托管环境固定了接口地址时，Claude 工具预检照旧拦住，但会说清原因和出路。
+- **升级与自检更稳**：Python 3.14 下安装不再因自检失败回滚；`cm-check-runtime.sh` 不再偶发误报；`/cm-check` 自动升级遇到本机改过的 CM 文件时列出这些文件，你明确同意后可按这份清单覆盖。详见[更新日志](CHANGELOG.md)。
+
 **0.25.0**
 
 - **技能自动调用默认不再外发**：handoff、wayfinder、improve-codebase-architecture 三个技能默认只用本机关键词判断；要用 TypeSafe 的 Jev 判断，在 `~/.cm-workflow/skill-hints.local.json` 写 `"judge": true`。升级没换掉的旧钩子仍可能外发，`cm-check` 会提示；要立即停止，在旧钩子读取的 CM 目录（`CM_WORKFLOW_HOME`，默认 `~/.cm-workflow`）下的 `skill-hints.local.json` 写 `"judge": false`；换过 `CM_WORKFLOW_HOME` 的，旧目录挂在用户级配置里的钩子 `cm-check` 会逐条列出，项目自己配置里的需要自己检查。详见[更新日志](CHANGELOG.md)。
