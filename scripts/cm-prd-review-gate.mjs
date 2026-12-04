@@ -5,7 +5,6 @@ import path from 'node:path';
 import os from 'node:os';
 import {createHash,randomUUID} from 'node:crypto';
 import {TextDecoder} from 'node:util';
-import {fileURLToPath} from 'node:url';
 import {acceptsPrdSplitDesign} from '../runtime/js/cm-prd/split-design.mjs';
 import {inspectPrdFailedCorrection} from '../runtime/js/cm-prd/failed-correction.mjs';
 import {assertNarrowReceiptAllowed} from '../runtime/js/cm-prd/review-correction.mjs';
@@ -13,6 +12,7 @@ import {normalizeRuntimeMarks,normalizeRuntimeMarkBytes} from './cm-spec-manifes
 import {APPROVED_SPEC_FILES} from '../runtime/js/cm-ai/spec-amendment.mjs';
 import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {PRD_REVIEWER_SOURCES} from '../runtime/js/cm-prd/review-channels.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 // Messages stay byte-identical for the CLI and its Python oracle. Hosts get a stable
 // code, plus an operator reason made of named fields only: review file names and
@@ -356,4 +356,4 @@ export function main(argv=process.argv.slice(2)){
     process.stdout.write(JSON.stringify(result)+'\n');return 0;
   }catch(error){process.stderr.write(`cm-prd-review-gate: ${error.message}\n`);return 1;}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=main();
+if(isEntry(import.meta.url))process.exitCode=main();

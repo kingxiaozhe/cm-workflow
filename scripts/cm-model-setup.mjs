@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // External providers only. No role picker, model catalog or background discovery.
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import readline from 'node:readline/promises';
 import {externalModelsPath,externalSettingsRecord,externalPair,readExternalModels,saveExternalModels,describeExternalModels} from '../runtime/js/cm-ai/external-models.mjs';
 import {readModelJsonRecord} from '../runtime/js/cm-ai/model-configuration-file.mjs';
@@ -10,6 +9,7 @@ import {need} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {previewLegacyModelRun} from '../runtime/js/cm-ai/legacy-model-run-preview.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readRunnerHistory} from '../runtime/js/cm-ai/durable-runner-state.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 const usage=`cm-model-setup.mjs show
 cm-model-setup.mjs configure --provider codex|claude [--model ID] [--effort VALUE|default] [--yes]
 cm-model-setup.mjs legacy-preview --input OLD_SETTINGS [--task OLD_TASK] [--project OLD_PROJECT] [--global OLD_GLOBAL]
@@ -76,4 +76,4 @@ export async function main(argv,{input=process.stdin,output=process.stdout,error
   }catch(cause){error.write(JSON.stringify({error:{code:cause.code??cause.message}})+'\n');return 1;}
   finally{if(rl){rl.close();input.pause();input.unref?.();}}
 }
-if(process.argv[1]===fileURLToPath(import.meta.url))process.exitCode=await main(process.argv.slice(2));
+if(isEntry(import.meta.url))process.exitCode=await main(process.argv.slice(2));

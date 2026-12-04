@@ -2,8 +2,8 @@
 // Saved specification preview only: no approval, session creation or execution.
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {inspectAcceptancePreview,acceptancePreviewLines} from '../runtime/js/cm-prd/acceptance-preview.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 const usage='用法: cm-acceptance-preview.mjs --specs DIR [--feature NAME [--task T-ID]] [--task-grammar 1|2|3] [--json]\n只读；0 要求映射可预览，1 需澄清，2 输入/读取失败。不是批准或测试通过。\n';
 export function main(argv=process.argv.slice(2),{stdout=process.stdout,stderr=process.stderr}={}){
   if(argv.length===1&&['--help','-h'].includes(argv[0])){stdout.write(usage);return 0;}
@@ -23,4 +23,4 @@ export function main(argv=process.argv.slice(2),{stdout=process.stdout,stderr=pr
   }catch(error){const reason=error.code??error.message;
     stderr.write(`验收预览不可用：${/^[a-zA-Z][a-zA-Z0-9_]{0,95}$/.test(reason)?reason:'acceptance_preview_read_failed'}\n`);return 2;}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=main();
+if(isEntry(import.meta.url))process.exitCode=main();

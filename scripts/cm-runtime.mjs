@@ -11,6 +11,7 @@ import {ConfigError,findConfig,loadConfig,readConfigText,parseUserRuntimes,
 import {editRuntimeDeclaration} from './cm-runtime-edit.mjs';
 import {runtimeLanguage,runtimeText as t} from './cm-runtime-i18n.mjs';
 import {askRuntimePreset,askConfirm,runtimeQuestions,PromptCancelled} from './cm-runtime-install.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 export {askRuntimePreset} from './cm-runtime-install.mjs';
 import {probeRuntimes} from './cm-failover.mjs';
 
@@ -229,4 +230,4 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     throw new ConfigError(USAGE);
   }catch(error){console.error(`cm-runtime: ${error.message}`);return 1;}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();
+if(isEntry(import.meta.url))process.exitCode=await main();

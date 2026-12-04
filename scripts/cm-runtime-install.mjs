@@ -2,12 +2,12 @@
 // Shared post-install prompt. Skipped on --yes or redirected input/output.
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
 import {randomBytes} from 'node:crypto';
 import {userRuntimesPath,readConfigText,parseUserRuntimes} from './cm-workflow-config.mjs';
 import {writeUserRuntime,prepareRuntimePreview,formatRuntimePreview} from './cm-runtime.mjs';
 import {runtimeLanguage,runtimeText as t} from './cm-runtime-i18n.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 export class PromptCancelled extends Error {}
 // Queue lines so injected streams and pasted answers cannot lose later responses.
@@ -76,6 +76,6 @@ export async function promptRuntime(argv=process.argv.slice(2),input=process.std
   }catch(error){if(error instanceof PromptCancelled)output.write(t('cancelled',lang));else throw error;}
   finally{questions.close();}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(isEntry(import.meta.url)){
   try{await promptRuntime();}catch(error){console.error(t('failed',undefined,{error:error.message}));process.exitCode=1;}
 }

@@ -5,8 +5,8 @@
 // 遍历失败直接抛错、退出码非 0，由安装器停止安装，不当作“改写了 0 个”。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { SCOPE_FILE, makeBoundedReader, mapOutsideFences, replaceDocRefs, scopeText, stagedSkillMarkdown } from './cm-doc-links-shared.mjs';
+import { isEntry } from '../runtime/js/is-entry.mjs';
 
 export function rewriteText(text) {
   return mapOutsideFences(text, (part) => replaceDocRefs(part, (up, done, rest, whole) => (done ? whole : `${up}cm-workflow/${rest}`)));
@@ -27,7 +27,7 @@ export function rewriteTree(stageRoot) {
   return changed;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   const root = process.argv[2];
   if (!root) { console.error('用法: cm-rewrite-doc-links.mjs <暂存目录>'); process.exit(2); }
   console.log(`已改写 ${rewriteTree(root).length} 个文件的 docs 相对链接`);

@@ -2,7 +2,7 @@
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 function reject(code) {
   const error=new Error(code);
@@ -120,7 +120,7 @@ function parseCli(argv) {
   return input;
 }
 
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(isEntry(import.meta.url)){
   try {
     const result=runCmCheck(parseCli(process.argv.slice(2)));
     process.exitCode=result.exitCode;

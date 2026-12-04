@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 export const UNATTRIBUTED = '未归属（会话闲聊/人工操作）';
 export const STEP_KINDS = ['develop', 'review', 'qa', 'check', 'prd-analysis', 'fix-diagnose', 'other'];
@@ -492,6 +492,6 @@ export async function main(argv, io = {stdout: process.stdout, stderr: process.s
   } catch (e) { io.stderr.write(`错误: ${e.message}\n`); return 1; }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isEntry(import.meta.url)) {
   main(process.argv.slice(2)).then((c) => { process.exitCode = c; });
 }
