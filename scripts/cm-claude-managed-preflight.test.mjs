@@ -103,7 +103,7 @@ test('parallel member Claude preflight that never reaches the probe stops with t
     const child=spawn(process.execPath,[fileURLToPath(new URL('./cm-ai-batch-host.mjs',import.meta.url)),'serve','--config',config,
       '--host-context','current-batch-host','--allow-development','--review-config',review,'--allow-qa','--runtime','claude'],{env,stdio:['pipe','pipe','pipe']});
     const result=await new Promise((resolve,reject)=>{
-      let buffer='',stderr='',sessionId,reply;
+      let buffer='',stderr='',sessionId,reply;const calls=[];
       const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error(`batch host timeout: ${stderr}`));},60000);
       const send=value=>child.stdin.write(JSON.stringify(value)+'\n');
       child.stderr.on('data',part=>{stderr+=part;});child.once('error',reject);
@@ -113,12 +113,13 @@ test('parallel member Claude preflight that never reaches the probe stops with t
           const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);if(!line)continue;
           const row=JSON.parse(line);
           if(row.type==='host_ready'){sessionId=row.sessionId;send({operation:'advance',requestId:'advance'});}
-          else if(row.type==='host_request'){reply={unexpected:row.kind};send({type:'host_close',sessionId});}
+          else if(row.type==='host_request'){calls.push(row.kind);send({type:'host_close',sessionId});}
           else if(row.requestId==='advance'){reply=row.result??row;send({type:'host_close',sessionId});}
         }
       });
-      child.once('close',code=>{clearTimeout(timer);resolve({code,stderr,reply});});
+      child.once('close',code=>{clearTimeout(timer);resolve({code,stderr,reply,calls});});
     });
+    assert.deepEqual(result.calls,[],'review preflight must fail before any develop request');
     assert.equal(result.reply?.code,'review_preflight_failed',JSON.stringify(result));
     assert.match(result.reply.reason,/工具预检没有收到用于核对工具的消息请求/);assert.match(result.reply.reason,/不提供跳过开关/);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
