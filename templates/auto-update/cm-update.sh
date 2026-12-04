@@ -228,7 +228,7 @@ if [ "$local_sha" = "$remote_sha" ] && [ -f "$MANIFEST" ] && [ "$FORCE" = 0 ]; t
   log "$(echo "$drift" | sed 's|^|    |')"
 fi
 
-new_commits="$(git log --oneline "HEAD..origin/$BRANCH" 2>/dev/null | head -5)"
+new_commits="$(git log --oneline -n 5 "HEAD..origin/$BRANCH" 2>/dev/null)"
 
 # 缓存目录里不该有人工改动，但确实发生过。丢弃之前先存一份补丁并明确告警，
 # 不要让它无声消失。抢救失败不阻塞更新——缓存与远端一致才是这里的第一要务。
@@ -245,7 +245,7 @@ if [ -n "$dirty" ]; then
     git ls-files --others --exclude-standard 2>/dev/null | sed 's|^|#   |'
   } >"$patch" 2>/dev/null || patch=""
   log "⚠ repo/ 有 $dirty_n 处本地改动，将被更新丢弃："
-  log "$(printf '%s\n' "$dirty" | head -20 | sed 's|^|    |')"
+  log "$(printf '%s\n' "$dirty" | sed -n '1,20s|^|    |p')"
   [ -n "$patch" ] && log "  已存补丁：$patch"
   notify "CM Workflow 更新" "repo/ 的 $dirty_n 处本地改动已被丢弃，补丁见 discarded/"
 fi

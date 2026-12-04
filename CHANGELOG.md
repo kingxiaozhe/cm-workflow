@@ -5,6 +5,7 @@
 
 ## 未发布
 
+- **安装自检不再偶发误报**：`cm-check-runtime.sh` 在 `pipefail` 下用 `printf | grep -q` 查文本，`grep` 提前退出时前一个命令会被管道中断，检查偶尔报「cm-prd single-round reviews have no crash-safe disposition recovery gate」等失败，实际文字都在。改用 here-string 等不会中断的写法，测试脚本和自动更新脚本里同类写法一并改掉；新增 `scripts/shell-pipe-early-exit.test.mjs`，开了 `pipefail` 的脚本再出现这种写法就报错。
 - **托管环境下 Claude 工具预检过不了时，说清可能原因和出路**：预检要把 `ANTHROPIC_BASE_URL` 指向本机探测地址，核对审查时只开放了允许的工具。组织的托管设置固定了接口地址、或不许改这个变量时，Claude 命令行能启动，但用于核对工具的消息请求到不了，预检永远失败，以前只报 `passed:false`。现在命令行已启动、却没收到消息请求时，`cm-ai-host.mjs preflight`、`cm-fix-review-preflight.mjs` 会在 stderr 说明可能原因；单任务的 `tool_preflight_missing` 和批次的 `review_preflight_failed` 也带上同一段原因。出路是在不受托管限制的机器上对同一代码根预检和审查，或新建运行时按角色声明改由 Codex 审查；cm-fix 的隔离审查只支持 Claude，只给第一条出路。命令找不到、模型不认等已有原因的失败不显示这段说明。新预检回执多一个 `cli_started` 字段。CM 没有别的办法确认 Claude 审查时工具已被关掉，所以照旧拦住，不加跳过开关。
 - **只用 Claude 的用户也能完成规格独立审查**：`claude-only` 预设把审查方配成 `claude-cli`，但 `/cm-prd` 的答案检查、审查发布和证据回读只认两个 Codex 通道，规格审查走不下去。现在 `/cm-prd` 的原审查（r1）接受 `claude-cli`，按 Codex 通道同样的规则判定：只核对声明格式和前后一致，不证明审查真是独立做的；独立审查的会话不能是作者会话，原审查遇到未知通道照旧拒绝。`/cm-prd` 的通道清单与任务审查的清单由测试保持一致，以后任一方加减通道，都要先决定 `/cm-prd` 接不接。
 - **`/cm-check` 自动升级被安装器拦下时，说清原因和手动出口**：本机改过 CM 文件、安装清单无效或路径类型变了，安装器会以 3 停止；如已写入文件，会尝试回滚，结果见安装器输出。以前 `/cm-check` 只报「安装器失败」；现在会说明这几种可能，提醒阻断安装的路径异常或未完成的回滚要先按安装器输出处理，并指出怎样在新建的空目录里解包、手动运行安装器加 `--overwrite-local-edits` 丢弃改动。`/cm-check` 仍然不会替你覆盖本机改动。
