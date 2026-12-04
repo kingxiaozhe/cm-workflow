@@ -218,11 +218,15 @@ path that changed type), `$cm-check` reports the upgrade as `blocked` with
 `installerStatus: 3` (its CLI exits 1, not 3) and names the way out. If files
 were already written, the installer tried to roll them back; its output says
 whether that completed. First follow the installer output for any path problem
-that blocks the install or any unfinished rollback. `--overwrite-local-edits`
-only authorizes discarding the local edits the installer listed. Save your
-edits; if you then explicitly agree to discard them, `$cm-check` reruns the same
-update command once with `--overwrite-local-edits` appended. It never adds that
-option on its own. You can also run the Bash installer yourself with
+that blocks the install or any unfinished rollback. When the cause is local
+edits, the report lists them in `localEdits` (read with the installer's own
+manifest helper) with a `localEditsDigest`. Save your edits; if you then
+explicitly agree to discard exactly those files, `$cm-check` reruns the same
+update command once with `--overwrite-local-edits <localEditsDigest>`. Before
+passing the option to the installer it lists the edits again and stops, without
+installing, if the list changed, the manifest is malformed or the check fails.
+A file edited in the moment between that check and the installer run is not
+covered. It never adds the option on its own. You can also run the Bash installer yourself with
 `--yes --overwrite-local-edits`, from a CM Workflow checkout or from the npm
 package unpacked in a new empty directory (`mkdir` a fresh directory and `cd` into it, run
 `npm pack @aibyzero/cm-workflow@latest`, `tar -xzf` the printed file, then run

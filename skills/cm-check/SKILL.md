@@ -34,9 +34,9 @@ Claude Code 将 `--runtime` 改为 `claude`。默认发现 npm `latest` 稳定�
 - `unmanaged`：源码仓库、Pi/BYZ 或其他管理器安装仅报告本地/远程版本，不改其源码或
   改换安装方式；明确说明自动升级未执行，沿用当前根检查。
 - `blocked` / 非零退出 / 无有效结果：停止并报告原因，不绕过失败继续宣布通过。
-- `blocked` 且 `installerStatus: 3`：安装器什么都没丢弃。转述它列出的文件或原因；阻断安装的路径异常或
-  未完成的回滚，先按安装器输出处理。原因只是本机改动时，问用户是否丢弃这些改动；用户在本轮明确同意后，
-  才在同一更新命令末尾加 `--overwrite-local-edits` 重跑一次，没有明确同意就按 `blocked` 收口。
+- `blocked` 且带 `localEdits` / `localEditsDigest`：逐个转述 `localEdits` 列出的文件，安装器输出里的路径异常或
+  未完成的回滚先按输出处理。问用户是否丢弃这些文件的改动；用户在本轮明确同意后，才在同一更新命令末尾加
+  `--overwrite-local-edits {localEditsDigest}` 重跑一次。没有明确同意就按 `blocked` 收口；重跑返回新清单时重新问。
 
 当前自动安装支持 macOS Codex 的个人本地市场安装，以及 macOS/Linux Claude 安装。
 Windows 或其他安装方式有新版时，明确提示使用原平台安装器；不伪称已更新。
