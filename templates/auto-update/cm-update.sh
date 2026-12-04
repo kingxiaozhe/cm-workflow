@@ -228,7 +228,7 @@ if [ "$local_sha" = "$remote_sha" ] && [ -f "$MANIFEST" ] && [ "$FORCE" = 0 ]; t
   log "$(echo "$drift" | sed 's|^|    |')"
 fi
 
-new_commits="$(git log --oneline -n 5 "HEAD..origin/$BRANCH" 2>/dev/null)"
+new_commits="$(git log --oneline "HEAD..origin/$BRANCH" 2>/dev/null | sed -n '1,5p')"
 
 # 缓存目录里不该有人工改动，但确实发生过。丢弃之前先存一份补丁并明确告警，
 # 不要让它无声消失。抢救失败不阻塞更新——缓存与远端一致才是这里的第一要务。

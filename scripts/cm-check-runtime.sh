@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FAILURES=0
+# Substring test without a pipe or temp file: under pipefail, `printf | grep -q`
+# can fail with SIGPIPE, and bash 3.2 here-strings need a writable temp dir.
+contains() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 
 fail() {
   echo "FAIL: $*" >&2
@@ -553,8 +556,8 @@ grep -q "never satisfies N4" "$ROOT/runtime/external-expert.md" ||
   fail "external-expert can be mistaken for independent review"
 grep -Fq "Version 1 external-expert evidence never satisfies" "$ROOT/runtime/review.md" ||
   fail "independent review contract does not exclude external-expert evidence"
-tr -d '\r' < "$ROOT/runtime/review.md" | tr '\n' ' ' |
-  grep -Fq "A conversation that contributed to the plan, diagnosis, tests, or patch is an authoring channel" ||
+review_flat="$(tr -d '\r' < "$ROOT/runtime/review.md" | tr '\n' ' ')"
+contains "$review_flat" "A conversation that contributed to the plan, diagnosis, tests, or patch is an authoring channel" ||
   fail "independent review contract does not preserve all external authoring categories"
 grep -Fq '{SPECS_DIR}/.external/' "$ROOT/runtime/external-expert.md" ||
   fail "external-expert has no isolated evidence location"
@@ -759,14 +762,14 @@ prd_spec_review_section=$(sed -n '/^### Step 10\.6:/,/^### Step 11:/p' \
   "$ROOT/skills/cm-prd/SKILL.md")
 [ "$(printf '%s' "$prd_design_review_section" | grep -Fc 'ROUND_LIMIT=1')" -eq 1 ] &&
   [ "$(printf '%s' "$prd_spec_review_section" | grep -Fc 'ROUND_LIMIT=1')" -eq 1 ] &&
-  grep -Fq '后续 10.5 自检' <<<"$prd_design_review_section" &&
-  grep -Fq '重跑一次 10.5 自检' <<<"$prd_spec_review_section" &&
-  grep -Fq '禁止 review → 修正 → 再 review' <<<"$prd_design_review_section" &&
-  grep -Fq '禁止 review → 修正 → 再 review' <<<"$prd_spec_review_section" &&
-  grep -Fq '包括 `self-degraded`' <<<"$prd_design_review_section" &&
-  grep -Fq '包括 `self-degraded`' <<<"$prd_spec_review_section" &&
-  grep -Fq '不得生成 `design-r2.md`' <<<"$prd_design_review_section" &&
-  grep -Fq '不得生成 `split-r2.md`' <<<"$prd_spec_review_section" &&
+  contains "$prd_design_review_section" '后续 10.5 自检' &&
+  contains "$prd_spec_review_section" '重跑一次 10.5 自检' &&
+  contains "$prd_design_review_section" '禁止 review → 修正 → 再 review' &&
+  contains "$prd_spec_review_section" '禁止 review → 修正 → 再 review' &&
+  contains "$prd_design_review_section" '包括 `self-degraded`' &&
+  contains "$prd_spec_review_section" '包括 `self-degraded`' &&
+  contains "$prd_design_review_section" '不得生成 `design-r2.md`' &&
+  contains "$prd_spec_review_section" '不得生成 `split-r2.md`' &&
   grep -Fq 'cm-prd Step 9.5/10.6 固定为一次审查调用' \
     "$ROOT/runtime/review.md" &&
   grep -Fq 'The rules in this section apply to N4 reviews of implemented task diffs.' \
@@ -774,10 +777,10 @@ prd_spec_review_section=$(sed -n '/^### Step 10\.6:/,/^### Step 11:/p' \
   grep -Fq 'Maximum two review rounds per task.' "$ROOT/runtime/review.md" &&
   grep -Fq 'reviewer/independent/at/scope' "$ROOT/runtime/review.md" ||
   fail "cm-prd pre-implementation reviews are not mechanically limited to one round"
-grep -Fq 'cm-prd-review-gate.py inspect --stage design' <<<"$prd_design_review_section" &&
-  grep -Fq 'cm-prd-review-gate.py inspect --stage split' <<<"$prd_spec_review_section" &&
-  grep -Fq 'resume_disposition' <<<"$prd_design_review_section" &&
-  grep -Fq 'resume_disposition' <<<"$prd_spec_review_section" &&
+contains "$prd_design_review_section" 'cm-prd-review-gate.py inspect --stage design' &&
+  contains "$prd_spec_review_section" 'cm-prd-review-gate.py inspect --stage split' &&
+  contains "$prd_design_review_section" 'resume_disposition' &&
+  contains "$prd_spec_review_section" 'resume_disposition' &&
   grep -Fq 'r1 内容哈希漂移' "$ROOT/runtime/review.md" ||
   fail "cm-prd single-round reviews have no crash-safe disposition recovery gate"
 
@@ -1058,7 +1061,7 @@ done
 
 while IFS= read -r skill; do
   dir="$(basename "$(dirname "$skill")")"
-  declared="$(sed -n '/^name:/{s/^name:[[:space:]]*//;p;q;}' "$skill" | tr -d '\r\"')"
+  declared="$(sed -n 's/^name:[[:space:]]*//p' "$skill" | sed -n '1p' | tr -d '\r\"')"
   [ "$declared" = "$dir" ] || fail "skill name mismatch: ${skill#$ROOT/} declares '$declared'"
 done < <(find "$ROOT/skills" -mindepth 2 -maxdepth 2 -name SKILL.md -type f | sort)
 
