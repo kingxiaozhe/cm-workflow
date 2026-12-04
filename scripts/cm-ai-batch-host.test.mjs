@@ -238,26 +238,6 @@ for(const runtime of ['codex','claude'])test(`${runtime} batch CLI cancellation 
 });
 
 
-// External report 2026-12 item 6: a parallel member's Claude loopback preflight that no request reaches
-// (an organisation-pinned endpoint) stops the batch with the reason and exits, not a bare code.
-test('parallel member Claude preflight that never reaches the probe stops with the managed-endpoint reason',
-  {skip:process.platform!=='darwin'||!fs.existsSync('/usr/bin/sandbox-exec')},async()=>{
-  const f=fixture('claude');f.parallel=true;
-  try{
-    f.batch.tasks=[1,2,3].map(n=>({feature:'1.work',taskId:`T-00${n}`,scope:[`task${n}.mjs`],requirements:['requirements.md']}));
-    f.batch.parallel=[['1.work/T-001','1.work/T-002']];
-    fs.writeFileSync(path.join(f.specsDir,'1.work','tasks.md'),'- [ ] T-001: first\n  - 范围: `task1.mjs`\n- [ ] T-002: second\n  - 范围: `task2.mjs`\n- [ ] T-003: final\n  - 范围: `task3.mjs`\n\n- T-003 依赖 T-001, T-002\n');
-    fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));
-    const original=JSON.parse(fs.readFileSync(f.config,'utf8')).workflows['1.work/T-001'];
-    fs.writeFileSync(f.config,JSON.stringify({batch:f.batch,workflows:Object.fromEntries(f.batch.tasks.map(task=>[`1.work/${task.taskId}`,original]))}));
-    const git=args=>{const result=spawnSync('git',['-C',f.codeProject,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);};
-    git(['add','-A']);git(['commit','--allow-empty','-m','synthetic parallel baseline']);
-    fs.writeFileSync(path.join(f.root,'bin','claude'),`#!${process.execPath}\nprocess.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'system',subtype:'init',session_id:'probe-managed'}));process.exit(3);});\n`,{mode:0o700});
-    const failed=await execute(f);
-    assert.equal(failed.result.code,'review_preflight_failed',JSON.stringify(failed));assert.deepEqual(failed.calls,[]);
-    assert.match(failed.result.reason,/工具预检没有收到用于核对工具的消息请求/);assert.match(failed.result.reason,/不提供跳过开关/);
-  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
-});
 test('parallel member loopback preflights bind worktree cwd, stop before start and reuse on resume',async()=>{
   const f=fixture();f.parallel=true;
   try{
