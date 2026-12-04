@@ -14,28 +14,40 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 // 守卫只拦“拿 argv[1] 原路径去比”的写法（这些写法经软链接路径运行时静默判成不是入口）；
 // 先 realpathSync(process.argv[1]) 再比的旧写法、和字符串字面量或 undefined 比的参数判断不拦。
+// 逐行查，并把每行与下一行拼起来再查一次，拦住在 === 前后换行的写法。
 const FRAGILE = [
   /\bresolve\(\s*process\.argv\[1\]\s*\)\s*[!=]==/,
   /[!=]==\s*(?:path\.)?resolve\(\s*process\.argv\[1\]\s*\)/,
   /pathToFileURL\(\s*(?:(?:path\.)?resolve\(\s*)?process\.argv\[1\]/,
   /process\.argv\[1\]\s*[!=]==\s*(?!undefined\b|['"`])[\w$(]/,
-  /[\w$)\]]\s*[!=]==\s*process\.argv\[1\]/,
 ];
+function fragile(text) {
+  if (FRAGILE.some((re) => re.test(text))) return true;
+  for (const m of text.matchAll(/([\w$]+|[)\]])\s*[!=]==\s*process\.argv\[1\]/g)) if (m[1] !== 'undefined') return true;
+  return false;
+}
+function scan(source) {
+  const isComment = (line) => /^\s*(\/\/|\*)/.test(line);
+  const lines = source.split('\n'), bad = [];
+  lines.forEach((line, i) => {
+    if (isComment(line)) return;
+    const next = lines[i + 1] !== undefined && !isComment(lines[i + 1]) ? `${line.trimEnd()} ${lines[i + 1].trim()}` : line;
+    if (fragile(line) || fragile(next)) bad.push(i + 1);
+  });
+  return bad;
+}
 
 test('guard: no entry check compares the raw process.argv[1] path (use isEntry from runtime/js/is-entry.mjs)', () => {
   const files = execFileSync('git', ['ls-files', '*.mjs', '*.js', '*.cjs'], {cwd: ROOT, encoding: 'utf8'}).split('\n').filter(Boolean);
   const bad = [];
   for (const file of files) {
     if (file === 'scripts/cm-entry-realpath.test.mjs' || !fs.existsSync(path.join(ROOT, file))) continue;
-    fs.readFileSync(path.join(ROOT, file), 'utf8').split('\n').forEach((line, i) => {
-      if (/^\s*(\/\/|\*)/.test(line)) return;
-      if (FRAGILE.some((re) => re.test(line))) bad.push(`${file}:${i + 1}: ${line.trim()}`);
-    });
+    for (const n of scan(fs.readFileSync(path.join(ROOT, file), 'utf8'))) bad.push(`${file}:${n}`);
   }
   assert.deepEqual(bad, [], `这些入口判断直接比较 argv[1] 原路径，经软链接路径运行时会静默不执行。改成 \`if (isEntry(import.meta.url))\`，从 runtime/js/is-entry.mjs 导入：\n${bad.join('\n')}`);
 });
 
-test('guard patterns catch the fragile forms and leave real-path and literal checks alone', () => {
+test('guard catches the fragile forms (also split across lines) and leaves real-path and literal checks alone', () => {
   const caught = [
     "if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {",
     "if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href)x();",
@@ -43,15 +55,19 @@ test('guard patterns catch the fragile forms and leave real-path and literal che
     "if(process.argv[1]&&path.resolve(process.argv[1])===SELF&&process.argv[2]===MARK){",
     "if(process.argv[1]===fileURLToPath(import.meta.url))x();",
     "if(SELF===process.argv[1])x();",
+    "if(process.argv[1]&&path.resolve(process.argv[1])\n  ===SELF)x();",
+    "if(SELF\n  ===process.argv[1])x();",
   ];
   const allowed = [
     "if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))x();",
     "const invoked=process.argv[1]!==undefined",
+    "if(undefined!==process.argv[1])x();",
     "if(process.argv[1]==='hang'){",
     "if(isEntry(import.meta.url))x();",
+    "// if(process.argv[1]===fileURLToPath(import.meta.url))",
   ];
-  for (const line of caught) assert.ok(FRAGILE.some((re) => re.test(line)), `应拦住：${line}`);
-  for (const line of allowed) assert.ok(!FRAGILE.some((re) => re.test(line)), `不应拦：${line}`);
+  for (const source of caught) assert.notDeepEqual(scan(source), [], `应拦住：${source}`);
+  for (const source of allowed) assert.deepEqual(scan(source), [], `不应拦：${source}`);
 });
 
 test('isEntry: no argv[1], missing path and another file are not the entry', (t) => {

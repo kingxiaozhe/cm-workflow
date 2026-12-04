@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .omx/
+
+# 测试运行中临时生成的变异脚本（cm-refactor-drive / cm-test-drive 测试），不得提交
+scripts/.cm-*-mutant-*.mjs

@@ -185,7 +185,7 @@ function writeInChild(input,{timeoutMs,writer}){
     child.stdin.end(JSON.stringify(input));
   });
 }
-if(isEntry(import.meta.url)&&process.argv[2]===WRITER_MARK){
+if(process.argv[2]===WRITER_MARK&&isEntry(import.meta.url)){
   let input='';process.stdin.setEncoding('utf8');
   process.stdin.on('data',chunk=>{input+=chunk;if(input.length>1024*1024)process.exit(1);});
   process.stdin.on('end',()=>{

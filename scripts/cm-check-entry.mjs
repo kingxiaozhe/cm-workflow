@@ -2,7 +2,7 @@
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import {isEntry} from '../runtime/js/is-entry.mjs';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 
 function reject(code) {
   const error=new Error(code);
@@ -120,6 +120,15 @@ function parseCli(argv) {
   return input;
 }
 
+// 入口判断与 runtime/js/is-entry.mjs 的 isEntry 同一规则（两边取真实路径、都转 file: 地址再比）；
+// 本文件需能单独拷出运行（不依赖其他本地文件），所以就地写一份。
+function isEntry(metaUrl){
+  const argv1=process.argv[1];
+  if(!argv1)return false;
+  let invoked;
+  try{invoked=fs.realpathSync(argv1);}catch{return false;}
+  return pathToFileURL(invoked).href===pathToFileURL(fs.realpathSync(fileURLToPath(metaUrl))).href;
+}
 if(isEntry(import.meta.url)){
   try {
     const result=runCmCheck(parseCli(process.argv.slice(2)));
