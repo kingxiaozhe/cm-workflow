@@ -17,6 +17,10 @@
 
 ## 最近更新
 
+**0.25.2**
+
+- **macOS 上用 `/cm-check` 自动升级 Claude 端不再失败回滚**：0.25.1 升级时，改写文档链接的脚本在系统临时目录下被误判为“没在运行”，什么都没改，装完自检报链接断开并整体回滚（回滚后仍是原版本，可正常使用）。现在入口判断按真实路径比较，同类写法一并改掉。停在旧版本的用户再运行一次 `/cm-check` 即可升级到本版。详见[更新日志](CHANGELOG.md)。
+
 **0.25.1**
 
 - **只用 Claude 的用户能完成更多环节**：`claude-only` 预设下，规格独立审查接受 `claude-cli`；Claude 子进程带上 `ANTHROPIC_BASE_URL`，走网关的用户能审查和开发；公司下发的 SessionStart 钩子不再让 Claude 审查和开发报 `missing_init`。托管环境固定了接口地址时，Claude 工具预检照旧拦住，只是会说明可能的原因和出路。
@@ -318,7 +322,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.25.1 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.25.2 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
