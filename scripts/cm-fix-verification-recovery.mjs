@@ -2,11 +2,11 @@
 // Read-only inspection: no writer, provider, installation, or source writes.
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {inspectFixVerificationRecovery} from '../runtime/js/cm-fix/execution.mjs';
 import {inspectVerificationDiagnostic} from '../runtime/js/cm-fix/review-verification-diagnostic.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {digest,need} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 export async function main(argv=process.argv.slice(2),{output=process.stdout,error=process.stderr}={}){
  let configuration,reviewPackage;
  try{
@@ -30,4 +30,4 @@ export async function main(argv=process.argv.slice(2),{output=process.stdout,err
   error.write(JSON.stringify({eligible:false,code,...(diagnostic?{verificationDiagnostic:diagnostic}:{})})+'\n');return 1;
  }
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();
+if(isEntry(import.meta.url))process.exitCode=await main();

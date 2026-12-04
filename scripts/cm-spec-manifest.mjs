@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
 import {TextDecoder} from 'node:util';
 import {resetTaskMarks,resetTaskMarkBytes} from '../runtime/js/spec-task-line.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const required=['requirements.md','design.md','tasks.md'];
 const feature=/^\p{Decimal_Number}+\.[^\n]+$(?![\s\S])/u;
@@ -122,4 +122,4 @@ export function main(argv=process.argv.slice(2),{stdout=process.stdout,stderr=pr
     stdout.write(JSON.stringify({schema_version:1,...(status!==undefined?{status:'matched'}:{}),specFiles})+'\n');return 0;
   }catch(error){stderr.write(`cm-spec-manifest: ${error.message}\n`);return 1;}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=main();
+if(isEntry(import.meta.url))process.exitCode=main();

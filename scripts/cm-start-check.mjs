@@ -5,7 +5,6 @@
 // It never writes a file, never starts a host and never runs a check command.
 import fs from 'node:fs';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {protectedScopePaths, validateDeveloperScope} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {planCheckTimeout} from '../runtime/js/cm-ai/drive-core.mjs';
 import {isXcodebuild, isTestAction, advisoryRunsTest as runsTest, mandatoryCheckCoverage} from '../runtime/js/check-coverage.mjs';
@@ -19,6 +18,7 @@ import {codeProjectPaths,resolveCodeProjects} from '../runtime/js/cm-ai/code-pro
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {acceptanceCoverage} from '../runtime/js/cm-ai/acceptance-contract.mjs';
 import {featureHasBrowserCases,readBrowserCapability} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 // The whole check step of a current-session run is one host call with this deadline
 // (runtime/js/cm-ai/host-conversation-execution.mjs, outerTimeoutMs; default unless --call-timeout-minutes). The test
@@ -445,4 +445,4 @@ export function main(argv = process.argv.slice(2), out = process.stdout, err = p
   return errors > 0 || (argv.includes('--strict') && warns > 0) ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = main();
+if (isEntry(import.meta.url)) process.exitCode = main();

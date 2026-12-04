@@ -29,6 +29,7 @@ import {JOURNAL_PAYLOAD_LIMIT,boundedReason,shape,hex} from '../runtime/js/cm-ai
 import {protectedScopePaths} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {closeoutPolicyCandidates} from '../runtime/js/cm-ai/knowledge-closeout.mjs';
 import {EXECUTOR_REASON_CODES,assertResumable} from '../runtime/js/executor-version.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const usage='cm-ai-run.mjs inspect-history --config RUN_DEFINITION.json (validated read-only history; no owner lock or provider dispatch)\ncm-ai-run.mjs serve --config RUN_DEFINITION.json --mode create|resume (no provider dispatch)\nNew runs bind approved specification material from specsDir; requirements may be [] or supplemental code-project files. Manifest drift blocks as spec_drift; legacy journals retain their original format.';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
@@ -713,4 +714,4 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     error.write(JSON.stringify({error:{code,...(reason?{reason}:{})}})+'\n');return 1;
   }finally{run?.close();}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();
+if(isEntry(import.meta.url))process.exitCode=await main();

@@ -3,10 +3,10 @@
 // commander's own registry under the CM home; nothing here writes tasks.md or a
 // journal, starts a run, or grants anything.
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {buildLedger} from '../runtime/js/commander/ledger.mjs';
 import {addDispatch,finishDispatch,readRegistry,openDispatches,registryProblem} from '../runtime/js/commander/dispatch-registry.mjs';
 import {commanderPreflight} from './cm-commander-preflight.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const USAGE=`用法:
   node scripts/cm-commander.mjs ledger --specs {dir} --code-project {dir} [--json] [--now ISO时间]
@@ -110,7 +110,7 @@ export function main(argv){
     +(job.resources.length?`，占用 ${job.resources.join('、')}`:'')).join('\n'):'没有未结束的登记'};
 }
 
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(isEntry(import.meta.url)){
   try{const {code,text}=main(process.argv.slice(2));(code===0?process.stdout:process.stderr).write(text+'\n');process.exitCode=code;}
   catch(error){process.stderr.write(`cm-commander: ${error.code??error.message}\n`);process.exitCode=1;}
 }

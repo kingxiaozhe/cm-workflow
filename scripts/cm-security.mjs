@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {scan} from '../runtime/js/cm-security/scan.mjs';
 import {finalize} from '../runtime/js/cm-security/finalize.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 export function main(argv){
   let project=process.cwd();const options={};const seen=new Set();
@@ -28,7 +28,7 @@ export function main(argv){
   if(options.scanFile||options.reviewFile)throw new Error('finalize_mode_required');
   return scan(fs.realpathSync(project),options);
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(isEntry(import.meta.url)){
   try{
     const result=main(process.argv.slice(2));console.log(JSON.stringify(result,null,2));
     process.exitCode=result.help?0:result.result==='BLOCKED'?2:(result.findingsCount||result.findings?.length)?1:result.result==='NO_CHANGES'?0:3;

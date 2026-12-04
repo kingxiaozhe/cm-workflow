@@ -53,6 +53,7 @@ import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHo
 import {cmFixSessionBoundary} from '../runtime/js/session-boundary.mjs';
 import {printHandoff} from '../runtime/js/session-handoff.mjs';
 import {recordFixStepTiming,fixTimingSpecsRoot} from '../runtime/js/cm-fix/step-timing.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const HOST=path.join(here,'cm-fix-host.mjs');
@@ -271,4 +272,4 @@ function main(){
     onStepTiming:timing=>recordFixStepTiming({config,specsRoot:timingRoot,planCwd:plan.cwd,timing,stderr})});
 }
 
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))main();
+if(isEntry(import.meta.url))main();

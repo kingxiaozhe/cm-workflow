@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {createInterface} from 'node:readline/promises';
 import {need} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {previewDelivery,recordDelivery,deliveryCandidate,deliveryProjection,deliveryLines,readDeliveryRecords} from '../runtime/js/cm-ai/delivery-evidence.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const usage=`Usage: cm-delivery-evidence.mjs preview|record|status|history --specs DIR
   preview/record/status: --repository ID --run ID --feature NAME --artifact FILE
@@ -56,4 +56,4 @@ export async function deliveryMain(argv,{input=process.stdin,output=process.stdo
   }catch(e){const code=typeof e?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(e.code)?e.code:'delivery_evidence_unavailable';
     error.write(JSON.stringify({error:{code}})+'\n');return 2;}
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href)process.exitCode=await deliveryMain(process.argv.slice(2));
+if(isEntry(import.meta.url))process.exitCode=await deliveryMain(process.argv.slice(2));

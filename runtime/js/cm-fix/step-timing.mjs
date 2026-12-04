@@ -16,6 +16,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {fixArchiveRoot} from './layout.mjs';
+import {isEntry} from '../is-entry.mjs';
 
 const TOKEN=/^[a-z0-9_]{1,80}$/;
 export const FIX_RUN_ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -184,7 +185,7 @@ function writeInChild(input,{timeoutMs,writer}){
     child.stdin.end(JSON.stringify(input));
   });
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===SELF&&process.argv[2]===WRITER_MARK){
+if(process.argv[2]===WRITER_MARK&&isEntry(import.meta.url)){
   let input='';process.stdin.setEncoding('utf8');
   process.stdin.on('data',chunk=>{input+=chunk;if(input.length>1024*1024)process.exit(1);});
   process.stdin.on('end',()=>{

@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 
 export const UNATTRIBUTED = '未归属（会话闲聊/人工操作）';
 export const STEP_KINDS = ['develop', 'review', 'qa', 'check', 'prd-analysis', 'fix-diagnose', 'other'];
@@ -492,6 +492,15 @@ export async function main(argv, io = {stdout: process.stdout, stderr: process.s
   } catch (e) { io.stderr.write(`错误: ${e.message}\n`); return 1; }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// 入口判断与 runtime/js/is-entry.mjs 的 isEntry 同一规则（两边取真实路径、都转 file: 地址再比）；
+// 本文件需能单独拷出运行（不依赖其他本地文件），所以就地写一份。
+function isEntry(metaUrl){
+  const argv1=process.argv[1];
+  if(!argv1)return false;
+  let invoked;
+  try{invoked=fs.realpathSync(argv1);}catch{return false;}
+  return pathToFileURL(invoked).href===pathToFileURL(fs.realpathSync(fileURLToPath(metaUrl))).href;
+}
+if (isEntry(import.meta.url)) {
   main(process.argv.slice(2)).then((c) => { process.exitCode = c; });
 }

@@ -5,7 +5,7 @@
 
 ## 未发布
 
-（暂无）
+- **macOS 上经 cm-check 升级 Claude 端不再失败回滚**：0.25.1 自动升级时，安装包解压在系统临时目录 `/var`（`/private/var` 的软链接）下。改写文档链接的脚本把软链接路径和真实路径直接比较，判成“不是被直接运行”，什么都没改就以 0 退出，装完自检报「skills docs links do not resolve」并整体回滚。现在入口判断两边都取真实路径，再都转成 `file:` 地址比较（`runtime/js/is-entry.mjs`），Windows 网络共享路径主机名大小写不同也能判对。同样直接比原路径的另外 22 个脚本和 cm-fix 计时写入子进程一并改掉，经软链接路径运行时不再静默什么都不做。可单独拷出运行的 `cm-check-entry.mjs`、`cm-token-report.mjs` 就地写同一判断，不新增对其他文件的依赖。新增 `scripts/cm-entry-realpath.test.mjs`：拦住直接比较 `process.argv[1]` 原路径的几种常见写法（含经 `path.resolve`、`pathToFileURL` 后再比，以及在 `===` 前后换行），并从软链接路径实跑一次文档链接改写。
 
 ## 0.25.1 — 2026-12-03
 

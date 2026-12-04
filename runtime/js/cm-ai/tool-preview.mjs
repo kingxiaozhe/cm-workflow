@@ -3,9 +3,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { gunzipSync, zstdDecompressSync } from 'node:zlib';
 import { commonArgs, cleanEnvironment, configFingerprint } from './codex-config.mjs';
+import { isEntry } from '../is-entry.mjs';
 
 export function previewPromptTransport(promptTransport, prompt) {
   if (!['argument', 'stdin'].includes(promptTransport)) throw new Error('invalid prompt transport');
@@ -212,4 +212,4 @@ export async function main() {
   console.log(JSON.stringify(result, null, 2));
   if (!result.passed) process.exitCode = 1;
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (isEntry(import.meta.url)) await main();

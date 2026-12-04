@@ -2,9 +2,9 @@
 // Qualification only: no writer, source edits, command execution or provider.
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {inspectFixTestTypeCorrection} from '../runtime/js/cm-fix/execution.mjs';
 import {need} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {isEntry} from '../runtime/js/is-entry.mjs';
 export function main(argv=process.argv.slice(2),{output=process.stdout,error=process.stderr}={}){
  try{
   need(argv.length===4&&argv[0]==='--config'&&argv[2]==='--declaration','invalid_arguments');
@@ -15,4 +15,4 @@ export function main(argv=process.argv.slice(2),{output=process.stdout,error=pro
   output.write(JSON.stringify({eligible:true,expected})+'\n');return 0;
  }catch(e){const code=/^[a-z_]{1,64}$/.test(e?.code??'')?e.code:'fix_test_type_correction_unavailable';error.write(JSON.stringify({eligible:false,code})+'\n');return 1;}
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=main();
+if(isEntry(import.meta.url))process.exitCode=main();

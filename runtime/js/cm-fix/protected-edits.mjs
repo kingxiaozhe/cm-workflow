@@ -8,6 +8,7 @@ import {createHostCheck} from '../cm-ai/host-check.mjs';
 import {validateDeveloperScope} from '../cm-ai/developer-adapter.mjs';
 import {json,need,shape} from '../cm-ai/effect-contract.mjs';
 import {assertDisjointEditPaths,assertRealParents,lstatOrMissing,readSymlinkRecord,resolveSymlinkTarget,validateProtectedEdit} from '../cm-ai/symlink-material.mjs';
+import {isEntry} from '../is-entry.mjs';
 
 function snapshot(cwd,file,allowSymlinks){
   assertRealParents(cwd,file);
@@ -128,7 +129,7 @@ export function protectedFixBridge({bridge,cwd,specsRoot,timeoutMs}){
   }};
 }
 
-if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+if(isEntry(import.meta.url)){
   try{applyProtectedEdits(json(JSON.parse(fs.readFileSync(process.argv[2],'utf8'))));}
   catch{process.exitCode=1;}
 }
