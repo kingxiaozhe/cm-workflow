@@ -19,8 +19,8 @@
 
 **0.25.1**
 
-- **只用 Claude 也能走完整流程**：`claude-only` 预设下规格审查接受 `claude-cli`；Claude 子进程带上 `ANTHROPIC_BASE_URL`，走网关的用户能审查和开发；公司下发的 SessionStart 钩子不再让 Claude 审查和开发报 `missing_init`。托管环境固定了接口地址时，Claude 工具预检照旧拦住，但会说清原因和出路。
-- **升级与自检更稳**：Python 3.14 下安装不再因自检失败回滚；`cm-check-runtime.sh` 不再偶发误报；`/cm-check` 自动升级遇到本机改过的 CM 文件时列出这些文件，你明确同意后可按这份清单覆盖。详见[更新日志](CHANGELOG.md)。
+- **只用 Claude 的用户能完成更多环节**：`claude-only` 预设下，规格独立审查接受 `claude-cli`；Claude 子进程带上 `ANTHROPIC_BASE_URL`，走网关的用户能审查和开发；公司下发的 SessionStart 钩子不再让 Claude 审查和开发报 `missing_init`。托管环境固定了接口地址时，Claude 工具预检照旧拦住，只是会说明可能的原因和出路。
+- **升级与自检更稳**：修复 Python 3.14 在 `FORCE_COLOR` 下安装自检失败回滚；修复 `cm-check-runtime.sh` 在 `pipefail` 下偶发误报；Claude 安装下 `cm-check` 可引用 `templates/cm-VERSION`。`/cm-check` 自动升级遇到本机改过的 CM 文件时会列出这些文件，你明确同意后按这份清单重跑覆盖；清单变了就停下。安装器启动后、替换完文件前新改的文件仍可能被覆盖，同意前先结束其他 CM 会话。详见[更新日志](CHANGELOG.md)。
 
 **0.25.0**
 
@@ -318,7 +318,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.25.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.25.1 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
