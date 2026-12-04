@@ -341,3 +341,20 @@ test('an old change_design session with an accepted requirement lacking a versio
     testCasesReason:'no_observable_behavior',documents:[{path:'tasks.md',content:`${docs['tasks.md']}${row}`}]}]});
   const tasked=f.drive('advance');assert.equal(tasked.status,0,tasked.stderr);assert.equal(tasked.json.result.stage,'change_check');
 });
+
+// External report 2026-12 item 3: the claude-only preset declares reviewer claude-cli. The driver's
+// review.json preflight accepts it as a channel (it then stops on the package check, not the format),
+// while an unknown channel still stops on the format check before the host starts.
+test('final_review preflight accepts the claude-cli channel and still refuses unknown channels',t=>{
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);f.plan.session=start.json.result.runId;
+  const attempt=reviewer=>{
+    f.write('review.json',{reviewer,contextId:'reviewer',independent:true,at:'2026-09-08T00:00:00.000Z',
+      result:{verdict:'approved',packageDigest:'a'.repeat(64),examinedPaths:[],findings:[],summary:'Synthetic'}});
+    return f.drive('final_review',{hostContext:'author',permissions:['--allow-review-write'],
+      request:{stage:'split',feature:'1.guide',mode:'independent'}});
+  };
+  const accepted=attempt('claude-cli');assert.equal(accepted.status,2);
+  assert.doesNotMatch(accepted.stderr,/答案格式错误/);assert.match(accepted.stderr,/review\.json 与当前原审查包不匹配/);
+  const refused=attempt('claude-api');assert.equal(refused.status,2);assert.match(refused.stderr,/答案格式错误: review\.json/);
+});

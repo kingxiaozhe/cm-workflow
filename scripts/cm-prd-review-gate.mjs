@@ -12,6 +12,7 @@ import {assertNarrowReceiptAllowed} from '../runtime/js/cm-prd/review-correction
 import {normalizeRuntimeMarks,normalizeRuntimeMarkBytes} from './cm-spec-manifest.mjs';
 import {APPROVED_SPEC_FILES} from '../runtime/js/cm-ai/spec-amendment.mjs';
 import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
+import {PRD_REVIEWER_SOURCES} from '../runtime/js/cm-prd/review-channels.mjs';
 
 // Messages stay byte-identical for the CLI and its Python oracle. Hosts get a stable
 // code, plus an operator reason made of named fields only: review file names and
@@ -118,7 +119,7 @@ function evidenceHeader(file){
   }
   for(const key of ['at','reviewer','independent','scope'])need(fields.has(key),`PRD review evidence is missing ${key}`,'prd_review_evidence_invalid',where(key));
   const reviewer=fields.get('reviewer');
-  need(['codex-subagent','codex-cli','self-degraded'].includes(reviewer),'PRD review evidence reviewer is not a supported channel','prd_review_evidence_invalid',where('reviewer'));
+  need(PRD_REVIEWER_SOURCES.includes(reviewer),'PRD review evidence reviewer is not a supported channel','prd_review_evidence_invalid',where('reviewer'));
   need(reviewer==='self-degraded'?fields.get('independent')==='false'&&Boolean(fields.get('degraded_reason'))
     :fields.get('independent')==='true','PRD review independence evidence invalid','prd_review_evidence_invalid',where('independent'));
   need(!fields.get('scope')&&scope.length>0&&scope.every(Boolean),'PRD review evidence scope must be a non-empty list','prd_review_evidence_invalid',where('scope'));
