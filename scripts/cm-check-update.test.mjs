@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {compareVersions, updateInstallation} from './cm-check-update.mjs';
 
 function fixture(t, runtime = 'codex') {
@@ -207,18 +209,53 @@ for (const mode of ['failure', 'false-success', 'download-failure', 'wrong-packa
 }
 
 // 回归点：安装器以 3 停止（本机改动、清单无效或路径变化）时，原来只报通用失败，用户不知道出口（2026-12 用户反馈）。
-// cm-check 仍不代用户覆盖：只传 --yes，并在原因里指向手动加 --overwrite-local-edits 的办法。
-for (const runtime of ['codex', 'claude']) test(`${runtime}: installer status 3 names the manual way out and never overwrites`, async t => {
+// 默认仍不覆盖：只传 --yes，原因里说明用户明确同意后才带 --overwrite-local-edits 重跑同一命令。
+for (const runtime of ['codex', 'claude']) test(`${runtime}: installer status 3 never overwrites by default and names the opt-in rerun`, async t => {
   const f = fixture(t, runtime);
   f.installerStatus = 3; f.writeVersion = false;
   const report = await updateInstallation(f.input, f.options);
   assert.equal(report.status, 'blocked');
+  assert.equal(report.installerStatus, 3);
   assert.deepEqual(f.calls[1].args.slice(1), ['--yes']);
-  assert.match(report.reason, /status 3/);
-  assert.match(report.reason, /--overwrite-local-edits/);
-  assert.match(report.reason, /never discards local edits/);
+  assert.match(report.reason, /status 3 without discarding anything/);
+  assert.match(report.reason, /explicitly agrees/);
+  assert.match(report.reason, /rerun this same update command with --overwrite-local-edits/);
   assert.match(report.reason, /path problem that blocks the install or any unfinished rollback/);
-  assert.match(report.reason, /new empty directory/);
+  assert.equal(fs.readFileSync(path.join(f.root, runtime === 'codex' ? 'VERSION' : 'templates/cm-VERSION'), 'utf8').trim(), '0.10.6');
+  assert.equal(fs.existsSync(`${f.root}.cm-check-update.lock`), false);
   const g = fixture(t, runtime); g.installerStatus = 1; g.writeVersion = false;
-  assert.doesNotMatch((await updateInstallation(g.input, g.options)).reason, /overwrite-local-edits/);
+  const other = await updateInstallation(g.input, g.options);
+  assert.doesNotMatch(other.reason, /overwrite-local-edits/);
+  assert.equal(other.installerStatus, undefined);
+});
+
+// 回归点：用户明确同意丢弃本机改动后，自动更新要能把 --overwrite-local-edits 原样交给安装器（2026-12 用户反馈）。
+for (const runtime of ['codex', 'claude']) test(`${runtime}: an explicit overwrite passes exactly one installer flag`, async t => {
+  const f = fixture(t, runtime);
+  const report = await updateInstallation({...f.input, overwriteLocalEdits: true}, f.options);
+  assert.equal(report.status, 'updated');
+  assert.deepEqual(f.calls[1].args.slice(1), ['--yes', '--overwrite-local-edits']);
+  for (const value of ['yes', 1, 'true']) {
+    const g = fixture(t, runtime);
+    await updateInstallation({...g.input, overwriteLocalEdits: value}, g.options);
+    assert.deepEqual(g.calls[1].args.slice(1), ['--yes'], `non-boolean ${JSON.stringify(value)} must not opt in`);
+  }
+  const h = fixture(t, runtime); h.installerStatus = 3; h.writeVersion = false;
+  const stopped = await updateInstallation({...h.input, overwriteLocalEdits: true}, h.options);
+  assert.equal(stopped.status, 'blocked');
+  assert.match(stopped.reason, /even with --overwrite-local-edits/);
+  assert.match(stopped.reason, /does not override/);
+  assert.doesNotMatch(stopped.reason, /rerun this same update command/);
+});
+
+test('the CLI accepts only --overwrite-local-edits as an optional fifth argument', () => {
+  const script = fileURLToPath(new URL('./cm-check-update.mjs', import.meta.url));
+  const skillDir = path.resolve(path.dirname(script), '../skills/cm-check');
+  for (const extra of ['--force', '--overwrite-local-edits=yes', '--yes']) {
+    const run = spawnSync(process.execPath, [script, '--skill-dir', skillDir, '--runtime', 'claude', extra], {encoding: 'utf8'});
+    assert.equal(run.status, 2, extra);
+    assert.match(run.stderr, /\[--overwrite-local-edits\]/);
+  }
+  const twice = spawnSync(process.execPath, [script, '--skill-dir', skillDir, '--runtime', 'claude', '--overwrite-local-edits', '--overwrite-local-edits'], {encoding: 'utf8'});
+  assert.equal(twice.status, 2);
 });

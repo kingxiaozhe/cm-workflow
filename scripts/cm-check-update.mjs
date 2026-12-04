@@ -79,12 +79,12 @@ function ownedDirectory(dir, home, allowMissing = false) {
   }
 }
 
-export async function updateInstallation({skillDir, runtime}, {
+export async function updateInstallation({skillDir, runtime, overwriteLocalEdits = false}, {
   env = process.env, platform = process.platform, query = latestVersion, run = spawnSync,
 } = {}) {
   let root, current, latest, lock, temporary;
-  const result = (status, reason, workflowRoot = root, installed = current) =>
-    ({status, reason, current, latest, installed, workflowRoot});
+  const result = (status, reason, workflowRoot = root, installed = current, extra = {}) =>
+    ({status, reason, current, latest, installed, workflowRoot, ...extra});
   try {
     if (!['codex', 'claude'].includes(runtime) || !path.isAbsolute(skillDir)) throw new Error('Invalid invocation');
     root = fs.realpathSync(path.resolve(skillDir, '../..'));
@@ -171,12 +171,19 @@ export async function updateInstallation({skillDir, runtime}, {
       ownedDirectory(path.dirname(marketplaceFile), home, true);
       optionalRegularFile(marketplaceFile);
     }
-    const installedResult = run('/bin/bash', [installer, '--yes'], {cwd: source, env: installEnv, stdio: ['ignore', 2, 2]});
+    // Discarding locally edited CM files is never the default: the caller adds it only after the user
+    // explicitly agreed to discard the edits the installer listed (2026-12 user report: patched installs
+    // had no way to upgrade from cm-check).
+    const installerArgs = [installer, '--yes', ...(overwriteLocalEdits === true ? ['--overwrite-local-edits'] : [])];
+    const installedResult = run('/bin/bash', installerArgs, {cwd: source, env: installEnv, stdio: ['ignore', 2, 2]});
     // Status 3 is the installer refusing to overwrite: local edits, an invalid manifest or a path
-    // that changed type. cm-check never discards edits (see docs/installation.md, "No forced
-    // overwrite"); name the way out instead of a bare failure (2026-12 user report).
+    // that changed type. Name the way out instead of a bare failure.
     if (!installedResult.error && !installedResult.signal && installedResult.status === 3) {
-      throw new Error('Installer stopped with status 3 (its output above names the cause: locally edited CM files, an invalid install manifest, or a path that changed type) If it had already written files it tried to roll them back; its output reports whether that completed. First follow its output for any path problem that blocks the install or any unfinished rollback; --overwrite-local-edits only authorizes discarding the local edits it listed. cm-check never discards local edits: save the edits you need, then to discard them run the installer yourself from a CM Workflow checkout, or from the npm package unpacked in a new empty directory, with --yes --overwrite-local-edits (docs/installation.md, "Local edits").');
+      if (overwriteLocalEdits === true) {
+        throw new Error('Installer stopped with status 3 even with --overwrite-local-edits: its output above names an invalid install manifest or a path that changed type, which that option does not override. If it had already written files it tried to roll them back; its output reports whether that completed. Fix that path problem or unfinished rollback first (docs/installation.md, "Local edits").');
+      }
+      return result('blocked', 'Installer stopped with status 3 without discarding anything (its output above names the cause: locally edited CM files, an invalid install manifest, or a path that changed type). If it had already written files it tried to roll them back; its output reports whether that completed. First follow its output for any path problem that blocks the install or any unfinished rollback. If the cause is only the local edits it listed: save the edits you need; only after the user explicitly agrees to discard them, rerun this same update command with --overwrite-local-edits appended (docs/installation.md, "Local edits").',
+        root, current, {installerStatus: 3});
     }
     if (installedResult.error || installedResult.signal || installedResult.status !== 0) {
       throw new Error('Installer failed; inspect installer output and its rollback result');
@@ -197,12 +204,13 @@ export async function updateInstallation({skillDir, runtime}, {
 const ownFile = fileURLToPath(import.meta.url);
 if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
-  if (args.length !== 4 || args[0] !== '--skill-dir' || args[2] !== '--runtime' ||
+  const overwriteLocalEdits = args.length === 5 && args[4] === '--overwrite-local-edits';
+  if ((args.length !== 4 && !overwriteLocalEdits) || args[0] !== '--skill-dir' || args[2] !== '--runtime' ||
       path.resolve(args[1], '../../scripts/cm-check-update.mjs') !== ownFile) {
-    console.error('Usage: node cm-check-update.mjs --skill-dir ABS --runtime codex|claude (from that installation)');
+    console.error('Usage: node cm-check-update.mjs --skill-dir ABS --runtime codex|claude [--overwrite-local-edits] (from that installation)');
     process.exitCode = 2;
   } else {
-    const report = await updateInstallation({skillDir: args[1], runtime: args[3]});
+    const report = await updateInstallation({skillDir: args[1], runtime: args[3], overwriteLocalEdits});
     console.log(JSON.stringify(report));
     process.exitCode = report.status === 'blocked' ? 1 : 0;
   }
