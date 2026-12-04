@@ -212,17 +212,25 @@ and again in the middle of the transaction:
 | `install.sh` | Right before each file is copied (content, file type and parent path) | Exit 3 after files were already written: the installer tries to roll back the files written so far and reports whether that completed; the changed file is untouched |
 | `install-codex.sh` | After the old plugin directory is renamed aside | Exit 3: the installer tries to move the old directory back and restore the marketplace, and reports whether that completed |
 
-The npm entry and `$cm-check` automatic upgrades only pass `--yes`. When the
-installer stops with status 3 (local edits, an invalid manifest, or a path that
-changed type), `$cm-check` reports the upgrade as `blocked` (its CLI exits 1,
-not 3) and its reason names this way out. If files were already written, the
-installer tried to roll them back; its output says whether that completed.
-First follow the installer output for any path problem that blocks the install
-or any unfinished rollback. `--overwrite-local-edits` only authorizes
-discarding the local edits the installer listed. Save your edits, then run the
-Bash installer yourself with `--yes --overwrite-local-edits` if you want to
-discard them, from a CM Workflow checkout or from the npm package unpacked in a
-new empty directory (`mkdir` a fresh directory and `cd` into it, run
+The npm entry and `$cm-check` automatic upgrades pass only `--yes` by default.
+When the installer stops with status 3 (local edits, an invalid manifest, or a
+path that changed type), `$cm-check` reports the upgrade as `blocked` with
+`installerStatus: 3` (its CLI exits 1, not 3) and names the way out. If files
+were already written, the installer tried to roll them back; its output says
+whether that completed. First follow the installer output for any path problem
+that blocks the install or any unfinished rollback. When the cause is local
+edits, the report lists them in `localEdits` (read with the installer's own
+manifest helper) with a `localEditsDigest`. Save your edits; if you then
+explicitly agree to discard exactly those files, `$cm-check` reruns the same
+update command once with `--overwrite-local-edits <localEditsDigest>`. Before
+passing the option to the installer it lists the edits again and stops, without
+installing, if the list changed, the manifest is missing or malformed, no
+edit is left, or the check fails. This binding ends when the installer starts:
+the installer's option is global, so an edit made, or a manifest damaged, after
+that last check and before the installer replaces the file can still be
+overwritten. Finish other CM sessions before agreeing. It never adds the option on its own. You can also run the Bash installer yourself with
+`--yes --overwrite-local-edits`, from a CM Workflow checkout or from the npm
+package unpacked in a new empty directory (`mkdir` a fresh directory and `cd` into it, run
 `npm pack @aibyzero/cm-workflow@latest`, `tar -xzf` the printed file, then run
 `package/install.sh` or `package/install-codex.sh`). Unpacking over an earlier
 `package/` directory would silently replace any edits made there.
@@ -285,7 +293,7 @@ Known limitations:
 | SIGKILL, power loss, kernel or storage failure | The exit trap cannot run and there is no persistent recovery journal. The lock and the backup directory may remain; recover by hand using them. |
 | No manifest yet; deleted and unrecorded files | Without a manifest nothing can be judged. A deleted recorded file is not an edit. Codex replaces the whole directory, so unrecorded files you added there are removed; Claude leaves files it does not install in place. |
 | Windows and the optional updater | `install.ps1` has none of this protection. `~/.cm-workflow/cm-update.sh` and `cm-announce.sh` are not in the manifest. |
-| No forced overwrite from npm or `$cm-check` | Intentional: they stop on local edits; run the Bash installer yourself to discard edits. |
+| No forced overwrite by default from npm or `$cm-check` | Intentional: they stop on local edits. `$cm-check` discards them only after you explicitly agree; otherwise run the Bash installer yourself. |
 | `~/.cm-workflow/cm-update.sh` deletes first | The optional auto-updater uses its own lock and older path list and deletes files removed upstream before it runs `install.sh`, outside this lock and check. It can delete a file and then stop on a local edit. |
 | Other marketplace writers and Codex internal state | The lock only coordinates CM installers. Do not manage other Codex plugins while CM installs: a rollback restores the whole previous `marketplace.json`. Cleanup does not undo Codex cache or registration side effects of `codex plugin add`. |
 | Directories replaced while an install runs | Out of scope (see the boundary above). Partial checks remain: the marketplace structure is re-checked before its directory is first created, before it is written and before a rollback writes it; the Codex local-edit checks stop with status 2 when `~/plugins` is no longer the physical directory resolved at start, and then the lock is not deleted through the replaced path (remove it by hand). Other write points are not re-checked. |

@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {compareVersions, updateInstallation} from './cm-check-update.mjs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {compareVersions, editsDigest, findLocalEdits, updateInstallation} from './cm-check-update.mjs';
+import {createHash} from 'node:crypto';
 
 function fixture(t, runtime = 'codex') {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-update-test-')));
@@ -207,18 +210,111 @@ for (const mode of ['failure', 'false-success', 'download-failure', 'wrong-packa
 }
 
 // 回归点：安装器以 3 停止（本机改动、清单无效或路径变化）时，原来只报通用失败，用户不知道出口（2026-12 用户反馈）。
-// cm-check 仍不代用户覆盖：只传 --yes，并在原因里指向手动加 --overwrite-local-edits 的办法。
-for (const runtime of ['codex', 'claude']) test(`${runtime}: installer status 3 names the manual way out and never overwrites`, async t => {
+// 默认仍不覆盖：只传 --yes，并列出本机改动及其摘要，用户明确同意后才带摘要重跑。
+const editsStub = (...results) => { const calls = []; const fn = input => { calls.push(input); return results[Math.min(calls.length, results.length) - 1]; }; fn.calls = calls; return fn; };
+const listed = {state: 'edits', files: ['skills/a/SKILL.md']};
+
+for (const runtime of ['codex', 'claude']) test(`${runtime}: installer status 3 never overwrites by default and lists the edits to approve`, async t => {
   const f = fixture(t, runtime);
-  f.installerStatus = 3; f.writeVersion = false;
+  f.installerStatus = 3; f.writeVersion = false; f.options.findEdits = editsStub(listed);
   const report = await updateInstallation(f.input, f.options);
   assert.equal(report.status, 'blocked');
+  assert.equal(report.installerStatus, 3);
+  assert.deepEqual(report.localEdits, listed.files);
+  assert.equal(report.localEditsDigest, editsDigest(listed.files));
   assert.deepEqual(f.calls[1].args.slice(1), ['--yes']);
-  assert.match(report.reason, /status 3/);
-  assert.match(report.reason, /--overwrite-local-edits/);
-  assert.match(report.reason, /never discards local edits/);
-  assert.match(report.reason, /path problem that blocks the install or any unfinished rollback/);
-  assert.match(report.reason, /new empty directory/);
-  const g = fixture(t, runtime); g.installerStatus = 1; g.writeVersion = false;
-  assert.doesNotMatch((await updateInstallation(g.input, g.options)).reason, /overwrite-local-edits/);
+  assert.equal(f.options.findEdits.calls.length, 1, 'the edit list is read only after the installer stopped');
+  assert.match(f.options.findEdits.calls[0].helper, /scripts\/cm-install-manifest\.sh$/);
+  assert.equal(f.options.findEdits.calls[0].manifest, path.join(f.root, runtime === 'codex' ? '.cm-install-manifest.sha256' : 'cm-workflow/install-manifest.sha256'));
+  assert.match(report.reason, /explicitly agrees to discard exactly these files/);
+  assert.match(report.reason, /--overwrite-local-edits <localEditsDigest>/);
+  assert.match(report.reason, /reports whether that completed/);
+  assert.doesNotMatch(report.reason, /without discarding/);
+  const g = fixture(t, runtime); g.installerStatus = 3; g.writeVersion = false; g.options.findEdits = editsStub({state: 'invalid', files: []});
+  const invalid = await updateInstallation(g.input, g.options);
+  assert.equal(invalid.localEditsDigest, undefined);
+  assert.match(invalid.reason, /does not apply/);
+  const h = fixture(t, runtime); h.installerStatus = 1; h.writeVersion = false;
+  const other = await updateInstallation(h.input, h.options);
+  assert.doesNotMatch(other.reason, /overwrite-local-edits/);
+  assert.equal(other.installerStatus, undefined);
+});
+
+// 回归点：同意必须绑定到用户看过的那份清单；期间多出的改动或损坏的清单都不能被一并覆盖（2026-12 审查）。
+for (const runtime of ['codex', 'claude']) test(`${runtime}: an approved digest passes the flag only for the same edit list`, async t => {
+  const digest = editsDigest(listed.files);
+  const f = fixture(t, runtime); f.options.findEdits = editsStub(listed);
+  assert.equal((await updateInstallation({...f.input, overwriteLocalEdits: digest}, f.options)).status, 'updated');
+  assert.deepEqual(f.calls[1].args.slice(1), ['--yes', '--overwrite-local-edits']);
+
+  const grown = {state: 'edits', files: ['skills/a/SKILL.md', 'skills/b/SKILL.md']};
+  const g = fixture(t, runtime); g.options.findEdits = editsStub(grown);
+  const changed = await updateInstallation({...g.input, overwriteLocalEdits: digest}, g.options);
+  assert.equal(changed.status, 'blocked');
+  assert.equal(g.calls.length, 1, 'installer must not run when the list changed');
+  assert.deepEqual(changed.localEdits, grown.files);
+  assert.equal(changed.localEditsDigest, editsDigest(grown.files));
+
+  for (const state of ['invalid', 'error']) {
+    const h = fixture(t, runtime); h.options.findEdits = editsStub({state, files: []});
+    const refused = await updateInstallation({...h.input, overwriteLocalEdits: digest}, h.options);
+    assert.equal(refused.status, 'blocked'); assert.equal(refused.localEditsState, state);
+    assert.equal(h.calls.length, 1, `${state}: installer must not run`);
+  }
+  for (const state of ['none', 'no-manifest']) {
+    const h = fixture(t, runtime); h.options.findEdits = editsStub({state, files: []});
+    const refused = await updateInstallation({...h.input, overwriteLocalEdits: digest}, h.options);
+    assert.equal(refused.status, 'blocked'); assert.equal(refused.localEditsState, state);
+    assert.equal(h.calls.length, 1, `${state}: installer must not run without its own edit check`);
+    if (state === 'no-manifest') {
+      assert.match(refused.reason, /back up any CM files you changed/);
+      assert.doesNotMatch(refused.reason, /Rerun the update without/);
+    }
+  }
+  const thrown = fixture(t, runtime); thrown.installerStatus = 3; thrown.writeVersion = false;
+  thrown.options.findEdits = () => { throw new Error('mkdtemp failed'); };
+  const kept = await updateInstallation(thrown.input, thrown.options);
+  assert.equal(kept.installerStatus, 3); assert.equal(kept.localEditsState, 'error');
+
+  const stop = fixture(t, runtime); stop.installerStatus = 3; stop.writeVersion = false; stop.options.findEdits = editsStub(listed);
+  const stopped = await updateInstallation({...stop.input, overwriteLocalEdits: digest}, stop.options);
+  assert.equal(stopped.status, 'blocked'); assert.equal(stopped.installerStatus, 3);
+  assert.match(stopped.reason, /even with --overwrite-local-edits/);
+
+  for (const value of [true, 'yes', digest.toUpperCase(), digest.slice(1)]) {
+    const bad = fixture(t, runtime);
+    const report = await updateInstallation({...bad.input, overwriteLocalEdits: value}, bad.options);
+    assert.equal(report.status, 'blocked', String(value)); assert.equal(bad.calls.length, 0);
+  }
+});
+
+test('the edit list comes from the installer manifest helper', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-edits-test-')));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const helper = fileURLToPath(new URL('./cm-install-manifest.sh', import.meta.url));
+  const manifest = path.join(root, 'manifest');
+  const files = {'a.md': 'a\n', 'dir/b.md': 'b\n'};
+  for (const [file, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, file)), {recursive: true}); fs.writeFileSync(path.join(root, file), body); }
+  assert.deepEqual(findLocalEdits({helper, target: root, manifest}), {state: 'no-manifest', files: []});
+  const hash = body => createHash('sha256').update(body).digest('hex');
+  fs.writeFileSync(manifest, ['# cm-workflow install manifest v1', ...Object.entries(files).map(([f, b]) => `${hash(b)}  ${f}`)].join('\n') + '\n');
+  assert.deepEqual(findLocalEdits({helper, target: root, manifest}), {state: 'none', files: []});
+  fs.writeFileSync(path.join(root, 'dir/b.md'), 'edited\n');
+  assert.deepEqual(findLocalEdits({helper, target: root, manifest}), {state: 'edits', files: ['dir/b.md']});
+  fs.writeFileSync(manifest, '# not a manifest\n');
+  assert.deepEqual(findLocalEdits({helper, target: root, manifest}), {state: 'invalid', files: []});
+});
+
+test('the CLI accepts only --overwrite-local-edits DIGEST as an optional tail and passes it on', () => {
+  const script = fileURLToPath(new URL('./cm-check-update.mjs', import.meta.url));
+  const skillDir = path.resolve(path.dirname(script), '../skills/cm-check');
+  const base = [script, '--skill-dir', skillDir, '--runtime', 'claude'];
+  for (const extra of [['--force'], ['--overwrite-local-edits'], ['--yes', 'x'], ['--overwrite-local-edits', 'a', 'b']]) {
+    const run = spawnSync(process.execPath, [...base, ...extra], {encoding: 'utf8'});
+    assert.equal(run.status, 2, extra.join(' '));
+    assert.match(run.stderr, /\[--overwrite-local-edits DIGEST\]/);
+  }
+  const passed = spawnSync(process.execPath, [...base, '--overwrite-local-edits', 'not-a-digest'], {encoding: 'utf8'});
+  assert.equal(passed.status, 1);
+  assert.match(JSON.parse(passed.stdout).reason, /needs the localEditsDigest/);
 });

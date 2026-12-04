@@ -5,9 +5,33 @@ import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const PACKAGE = '@aibyzero/cm-workflow';
+const MANIFESTS = {claude: 'cm-workflow/install-manifest.sha256', codex: '.cm-install-manifest.sha256'};
+const DIGEST = /^[0-9a-f]{64}$/;
+const FIND_EDITS = '. "$1" && cm_manifest_select_hasher || exit 4; ' +
+  'cm_manifest_find_edits "$2" "$3" "$4/edits" "$4"; status=$?; [ "$status" -eq 0 ] && cat "$4/edits"; exit "$status"';
+
+// Lists the locally edited CM files with the installer's own manifest helper, so an approval can be
+// bound to exactly these files (2026-12 review: a global overwrite also took edits made after the
+// user agreed, and let a malformed manifest through).
+export function findLocalEdits({helper, target, manifest}, {run = spawnSync} = {}) {
+  const lexists = file => { try { fs.lstatSync(file); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
+  if (!lexists(manifest)) return {state: 'no-manifest', files: []};
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-check-edits-'));
+  try {
+    const found = run('/bin/bash', ['-c', FIND_EDITS, 'cm-find-edits', helper, target, manifest, work],
+      {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024});
+    if (found.error || found.signal) return {state: 'error', files: []};
+    if (found.status === 3) return {state: 'invalid', files: []};
+    if (found.status !== 0) return {state: 'error', files: []};
+    const files = found.stdout.split('\n').filter(Boolean);
+    return {state: files.length ? 'edits' : 'none', files};
+  } finally { fs.rmSync(work, {recursive: true, force: true}); }
+}
+export const editsDigest = files => createHash('sha256').update(files.join('\n')).digest('hex');
 const REGISTRY = 'https://registry.npmjs.org/';
 const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?![\s\S])/;
 export function compareVersions(a, b) {
@@ -79,14 +103,17 @@ function ownedDirectory(dir, home, allowMissing = false) {
   }
 }
 
-export async function updateInstallation({skillDir, runtime}, {
-  env = process.env, platform = process.platform, query = latestVersion, run = spawnSync,
+export async function updateInstallation({skillDir, runtime, overwriteLocalEdits}, {
+  env = process.env, platform = process.platform, query = latestVersion, run = spawnSync, findEdits = findLocalEdits,
 } = {}) {
   let root, current, latest, lock, temporary;
-  const result = (status, reason, workflowRoot = root, installed = current) =>
-    ({status, reason, current, latest, installed, workflowRoot});
+  const result = (status, reason, workflowRoot = root, installed = current, extra = {}) =>
+    ({status, reason, current, latest, installed, workflowRoot, ...extra});
   try {
     if (!['codex', 'claude'].includes(runtime) || !path.isAbsolute(skillDir)) throw new Error('Invalid invocation');
+    if (overwriteLocalEdits !== undefined && (typeof overwriteLocalEdits !== 'string' || !DIGEST.test(overwriteLocalEdits))) {
+      throw new Error('--overwrite-local-edits needs the localEditsDigest from the blocked report');
+    }
     root = fs.realpathSync(path.resolve(skillDir, '../..'));
     if (fs.realpathSync(skillDir) !== path.join(root, 'skills/cm-check')) throw new Error('Invalid Skill root');
     regularFile(path.join(root, 'skills/cm-check/SKILL.md'));
@@ -171,12 +198,53 @@ export async function updateInstallation({skillDir, runtime}, {
       ownedDirectory(path.dirname(marketplaceFile), home, true);
       optionalRegularFile(marketplaceFile);
     }
-    const installedResult = run('/bin/bash', [installer, '--yes'], {cwd: source, env: installEnv, stdio: ['ignore', 2, 2]});
+    // Discarding locally edited CM files is never the default. The caller passes the digest of the
+    // edit list it showed the user, and only after the user explicitly agreed to discard those files;
+    // the flag reaches the installer only while the current list still has exactly that digest.
+    const edits = () => {
+      try {
+        return findEdits({helper: path.join(source, 'scripts/cm-install-manifest.sh'), target,
+          manifest: path.join(target, MANIFESTS[runtime])});
+      } catch { return {state: 'error', files: []}; }
+    };
+    let overwrite = false;
+    if (overwriteLocalEdits !== undefined) {
+      const found = edits();
+      // Only the exact approved list may proceed. A missing manifest makes the installer skip its own
+      // edit check, so "no manifest" or "no edits" here also stops instead of installing (2026-12 review).
+      if (found.state !== 'edits') {
+        const why = {invalid: 'found an invalid install manifest', error: 'failed', 'no-manifest': 'found no install manifest', none: 'found no local edits any more'}[found.state];
+        // Without its manifest the installer cannot detect edits at all, so never point to a plain rerun.
+        const next = found.state === 'no-manifest'
+          ? 'Without the manifest the installer cannot detect local edits, so a plain update could overwrite them too: back up any CM files you changed (or restore the manifest) before updating again.'
+          : found.state === 'none' ? 'Rerun the update without that option.' : 'Fix the manifest or path problem first.';
+        return result('blocked', `Local-edit check ${why}; nothing was installed or discarded and --overwrite-local-edits was not passed to the installer. ${next} (docs/installation.md, "Local edits").`,
+          root, current, {localEditsState: found.state});
+      }
+      if (editsDigest(found.files) !== overwriteLocalEdits) {
+        return result('blocked', 'The locally edited CM files changed since the user agreed; nothing was installed or discarded. Show the user this new list and ask again before passing its localEditsDigest.',
+          root, current, {localEdits: found.files, localEditsDigest: editsDigest(found.files)});
+      }
+      overwrite = true;
+    }
+    const installerArgs = [installer, '--yes', ...(overwrite ? ['--overwrite-local-edits'] : [])];
+    const installedResult = run('/bin/bash', installerArgs, {cwd: source, env: installEnv, stdio: ['ignore', 2, 2]});
     // Status 3 is the installer refusing to overwrite: local edits, an invalid manifest or a path
-    // that changed type. cm-check never discards edits (see docs/installation.md, "No forced
-    // overwrite"); name the way out instead of a bare failure (2026-12 user report).
+    // that changed type. Name the way out instead of a bare failure (2026-12 user report).
     if (!installedResult.error && !installedResult.signal && installedResult.status === 3) {
-      throw new Error('Installer stopped with status 3 (its output above names the cause: locally edited CM files, an invalid install manifest, or a path that changed type) If it had already written files it tried to roll them back; its output reports whether that completed. First follow its output for any path problem that blocks the install or any unfinished rollback; --overwrite-local-edits only authorizes discarding the local edits it listed. cm-check never discards local edits: save the edits you need, then to discard them run the installer yourself from a CM Workflow checkout, or from the npm package unpacked in a new empty directory, with --yes --overwrite-local-edits (docs/installation.md, "Local edits").');
+      const rollback = 'If it had already written files it tried to roll them back; its output above reports whether that completed.';
+      if (overwrite) {
+        return result('blocked', `Installer stopped with status 3 even with --overwrite-local-edits: its output above names the cause (for example a path that changed type during the install). ${rollback} Fix that problem first (docs/installation.md, "Local edits").`,
+          root, current, {installerStatus: 3});
+      }
+      const found = edits();
+      const extra = {installerStatus: 3, localEditsState: found.state,
+        ...(found.state === 'edits' ? {localEdits: found.files, localEditsDigest: editsDigest(found.files)} : {})};
+      return result('blocked', `Installer stopped with status 3 (its output above names the cause: locally edited CM files, an invalid install manifest, or a path that changed type). ${rollback} First follow its output for any path problem or unfinished rollback. ` +
+        (found.state === 'edits'
+          ? 'If the cause is only the files in localEdits: save the edits you need; only after the user explicitly agrees to discard exactly these files, rerun this same update command with --overwrite-local-edits <localEditsDigest> appended.'
+          : 'No listed local edit can be discarded here; --overwrite-local-edits does not apply (docs/installation.md, "Local edits").'),
+        root, current, extra);
     }
     if (installedResult.error || installedResult.signal || installedResult.status !== 0) {
       throw new Error('Installer failed; inspect installer output and its rollback result');
@@ -197,12 +265,13 @@ export async function updateInstallation({skillDir, runtime}, {
 const ownFile = fileURLToPath(import.meta.url);
 if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
-  if (args.length !== 4 || args[0] !== '--skill-dir' || args[2] !== '--runtime' ||
+  const overwriteLocalEdits = args.length === 6 && args[4] === '--overwrite-local-edits' ? args[5] : undefined;
+  if ((args.length !== 4 && overwriteLocalEdits === undefined) || args[0] !== '--skill-dir' || args[2] !== '--runtime' ||
       path.resolve(args[1], '../../scripts/cm-check-update.mjs') !== ownFile) {
-    console.error('Usage: node cm-check-update.mjs --skill-dir ABS --runtime codex|claude (from that installation)');
+    console.error('Usage: node cm-check-update.mjs --skill-dir ABS --runtime codex|claude [--overwrite-local-edits DIGEST] (from that installation)');
     process.exitCode = 2;
   } else {
-    const report = await updateInstallation({skillDir: args[1], runtime: args[3]});
+    const report = await updateInstallation({skillDir: args[1], runtime: args[3], overwriteLocalEdits});
     console.log(JSON.stringify(report));
     process.exitCode = report.status === 'blocked' ? 1 : 0;
   }
