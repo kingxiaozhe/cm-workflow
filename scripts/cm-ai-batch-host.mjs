@@ -12,6 +12,7 @@ import {assertCreatableScope} from './cm-ai-run.mjs';
 import {createConversationExecution,readConversationReviewConfiguration,readConversationReviewConfigurationValue,readConversationProtection,runReviewPreflight} from './cm-ai-host.mjs';
 import {loadConfig,resolveProtectedRuntimes} from './cm-workflow-config.mjs';
 import {preflightMatches} from '../runtime/js/cm-ai/worker-codex.mjs';
+import {claudeProbeDiagnosis} from '../runtime/js/cm-ai/claude-probe-diagnosis.mjs';
 import {claudePreflightMatches} from '../runtime/js/cm-ai/worker-claude.mjs';
 import {createHostToolBridge,HOST_ANSWER_BACKSTOP_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost,parseHostInputLimit,inputLimitReason} from '../runtime/js/cm-ai/host-session.mjs';
@@ -24,7 +25,7 @@ import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 const usage='cm-ai-batch-host.mjs serve --config PATH --host-context ID --allow-development --review-config PATH (required for a new batch; later launches pass the same file) [--execution-optimizations] [--external-models [--external-models-config PATH]] [--runtime codex|claude] [--review-runtime codex|claude] [--input-limit BYTES] [--allow-qa] [--rerun-unknown-qa | --rerun-blocked-qa [--qa-environment-failure REASON]] [--allow-develop-redo FEATURE/TASK]... [--allow-abandon-effect FEATURE/TASK]... [--allow-abandon-review FEATURE/TASK]... [--allow-bootstrap-review-recovery FEATURE/TASK]... [--verification-precheck] [--browser-qa available|unavailable] [--protected-conversation-config PATH | --protected-config PATH] [--allow-provider-development FEATURE/TASK:1|2]... [--hold-revision FEATURE/TASK]...';
 const safeCode=error=>typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(error.code)?error.code:'batch_host_failed';
 // Operator-facing reasons the batch owner writes itself (R4); others stay redacted.
-const REASONED=new Set(['batch_resources_open','tool_preflight_missing','legacy_preflight_cache_invalid','batch_qa_cadence_changed','batch_member_store_unreadable',...EXECUTOR_REASON_CODES]);
+const REASONED=new Set(['batch_resources_open','tool_preflight_missing','review_preflight_failed','legacy_preflight_cache_invalid','batch_qa_cadence_changed','batch_member_store_unreadable',...EXECUTOR_REASON_CODES]);
 const boundedReason=error=>REASONED.has(error?.code)&&typeof error.reason==='string'&&Buffer.byteLength(error.reason,'utf8')<=8192&&!/[\r\n\0]/.test(error.reason)?error.reason:null;
 const actionFlags=new Map(Object.entries(BATCH_MEMBER_ACTIONS).map(([name,{flag}])=>[flag,name]));
 // Single-task recovery inputs a batch cannot take: each member's fingerprint binds
@@ -163,12 +164,18 @@ async function memberReviewConfiguration(batch,definition,review,runtime,pair=nu
     }
     need(allowPreflight,'review_preflight_missing');
     const config=await runReviewPreflight(definition,{model:review.model,...(pair?{effort:pair.effort}:{}),runtime,disabledSkills:review.disabledSkills});
-    need(matches(config),'review_preflight_failed');
+    if(!matches(config)){
+      const reason=runtime==='claude'?claudeProbeDiagnosis(config):null;
+      throw Object.assign(new Error('review_preflight_failed'),{code:'review_preflight_failed',...(reason?{reason}:{})});
+    }
     const temporary=`${file}.${process.pid}.tmp`;
     fs.writeFileSync(temporary,JSON.stringify(config)+'\n',{flag:'wx',mode:0o600});
     try{fs.renameSync(temporary,file);}finally{if(fs.existsSync(temporary))fs.unlinkSync(temporary);}
     return withTimeout(config);
-  }catch{need(false,'review_preflight_failed');}
+  }catch(error){
+    if(error?.code==='review_preflight_failed'&&typeof error.reason==='string')throw error;
+    need(false,'review_preflight_failed');
+  }
 }
 
 export async function main(argv=process.argv.slice(2),{input=process.stdin,output=process.stdout,error=process.stderr}={}){

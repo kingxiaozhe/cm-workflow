@@ -268,6 +268,7 @@ let input='';process.stdin.on('data',part=>input+=part);process.stdin.on('end',(
     const failed=await execute(f);
     assert.equal(failed.result.code,'review_preflight_failed',JSON.stringify(failed));
     assert.equal(failed.result.currentTask,'1.work/T-002');assert.deepEqual(failed.calls,[]);
+    assert.equal(failed.result.reason,undefined,'a Codex preflight failure carries no Claude managed-endpoint reason');
     assert.equal(probes().length,2);
     fs.unlinkSync(fail);
     const held=requestFirstRevision(f,['T-001','T-002'],processFixture);

@@ -11,6 +11,7 @@ import {buildManifest} from './cm-spec-manifest.mjs';
 import {ownerGuardSource} from './fixtures/process-cleanup.mjs';
 import {previewClaudeTools,claudeProbeSandbox,createClaudeModelMarkerDetector} from '../runtime/js/cm-ai/claude-tool-preview.mjs';
 import {previewPromptTransport,writePreviewPrompt} from '../runtime/js/cm-ai/tool-preview.mjs';
+import {claudeProbeDiagnosis} from '../runtime/js/cm-ai/claude-probe-diagnosis.mjs';
 
 for(const sendMessage of [true,false])test(`UI invalidation before init ${sendMessage?'permits a validated POST':'cannot make startup-only preflight pass'}`,
   {skip:process.platform!=='darwin'},async()=>{
@@ -36,6 +37,10 @@ for(const sendMessage of [true,false])test(`UI invalidation before init ${sendMe
     assert.equal(preflight.stopped_by_probe,sendMessage);
     assert.equal(preflight.listener_closed,true);
     if(sendMessage)assert.equal(preflight.request_checks[1].synthetic_auth,true);
+    // External report 2026-12 item 6: a real failed receipt with no message request gets the managed-endpoint explanation.
+    const diagnosis=claudeProbeDiagnosis({preflight});
+    assert.equal(preflight.cli_started,true);
+    if(sendMessage)assert.equal(diagnosis,null);else assert.match(diagnosis,/没有收到用于核对工具的消息请求.*退出码 1/);
   });
 
 test('tool preview argument transport preserves a long Unicode argv prompt without stdin',()=>{

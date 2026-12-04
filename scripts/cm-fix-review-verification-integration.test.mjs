@@ -79,3 +79,22 @@ test('one snapshot refuses a second MCP server before it can reset evidence',{sk
   assert.equal(second.status,1);assert.match(second.stderr,/review_verification_server_already_started/);assert.equal(second.stdout,'');
  }finally{await s.close();fs.rmSync(root,{recursive:true,force:true});}
 });
+
+// External report 2026-12 item 6: when the Claude CLI starts but no message request reaches the loopback
+// probe (an organisation-pinned endpoint), the cm-fix preflight still fails and explains why on stderr.
+// Its exits stay inside cm-fix: the isolated review is Claude-only, so it never suggests Codex.
+test('cm-fix preflight explains an unreached probe with Claude-only exits',{skip:process.platform!=='darwin'||!fs.existsSync('/usr/bin/sandbox-exec'),timeout:30000},()=>{
+ const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fix-tools-managed-')));
+ try{
+  const cwd=path.join(root,'code'),bin=path.join(root,'bin');fs.mkdirSync(cwd);fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(cwd,'value.mjs'),'export const value=1;');fs.writeFileSync(path.join(cwd,'value.test.mjs'),'');
+  fs.writeFileSync(path.join(bin,'claude'),`#!${process.execPath}\nprocess.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'system',subtype:'init',session_id:'probe-managed'}));process.exit(3);});\n`,{mode:0o700});
+  const config=path.join(root,'run.json');fs.writeFileSync(config,JSON.stringify({reproduction:{cwd},reviewVerification:verification}));
+  const run=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-fix-review-preflight.mjs',import.meta.url)),'--config',config,'--model','synthetic'],
+   {encoding:'utf8',env:{...process.env,PATH:bin+path.delimiter+process.env.PATH},timeout:25000});
+  assert.equal(run.status,1,run.stderr);
+  const receipt=JSON.parse(run.stdout);assert.equal(receipt.preflight.passed,false);assert.equal(receipt.preflight.cli_started,true);
+  assert.match(run.stderr,/工具预检没有收到用于核对工具的消息请求/);assert.match(run.stderr,/只支持 Claude，不能改由 Codex/);
+  assert.doesNotMatch(run.stderr,/cm-runtime/);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
