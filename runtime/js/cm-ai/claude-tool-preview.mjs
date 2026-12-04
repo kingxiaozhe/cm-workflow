@@ -56,7 +56,7 @@ export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnPro
   const fingerprint=claudeReviewFingerprint({cwd,model,effort,cli,verification});
   const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-claude-probe-')));
   const observations=[];
-  const controller=new AbortController();let stoppedByProbe=false,modelMarker=null;
+  const controller=new AbortController();let stoppedByProbe=false,modelMarker=null,cliStarted=false;
   const server=http.createServer((request,response)=>{
     const index=observations.length;
     if(index<8)observations.push({valid:false});else observations[0]={valid:false};
@@ -132,6 +132,8 @@ export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnPro
     result=await worker({prompt:'Return JSON for synthetic diagnostic task CM-PROBE-001.'},
       {signal:controller.signal,onEvent:event=>{
         if(event.event==='process_closed')closeEvidence=event;
+        // The CLI's init event: it started, so a missing message request is not a launch failure.
+        if(event.event==='thread.started')cliStarted=true;
       }});
   } finally {
     server.closeAllConnections();
@@ -143,7 +145,7 @@ export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnPro
     config_fingerprint:fingerprint,passed:modelMarker===null&&messages.length>=1&&messages.length<=2&&messages.every(message=>message.valid)
       &&stoppedByProbe&&result?.status==='cancelled'&&closeEvidence!==null&&!closeEvidence.timed_out,
     local_requests:observations.length,message_requests:messages.length,message_requests_expected:'1-2',
-    listener_closed:closed,isolation:'macos-loopback-sandbox',
+    listener_closed:closed,isolation:'macos-loopback-sandbox',cli_started:cliStarted,
     process_code:result?.code??'unknown',stopped_by_probe:stoppedByProbe,exit_code:closeEvidence?.exit_code??null,
     request_checks:[...observations.map(item=>item.startup?{startup:true}:item.checks??{complete:false}),
       ...(modelMarker?[{model_recognized:false,...modelMarker}]:[])]}};

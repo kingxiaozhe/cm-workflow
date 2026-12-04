@@ -18,6 +18,7 @@ import {createDeveloperRun,validateDeveloperValue} from './developer-adapter.mjs
 import {createCodexReviewRun} from './codex-review-adapter.mjs';
 import {createClaudeReviewRun} from './claude-review-adapter.mjs';
 import {claudeWorker,claudePreflightMatches} from './worker-claude.mjs';
+import {claudeProbeDiagnosis} from './claude-probe-diagnosis.mjs';
 import {codexWorker,preflightMatches} from './worker-codex.mjs';
 import {createHostWorkflowCapabilities,createImplicitQaDecision} from './host-workflow-capabilities.mjs';
 import {resolveHostRole} from './host-role-routing.mjs';
@@ -441,7 +442,12 @@ export function preflightMissingReason(reviewerRuntime,{preflight,model,effort})
     ?`--external-provider ${reviewerRuntime} --external-models-config {写着这组值的配置文件}（预检读的是这份文件里 ${reviewerRuntime} 的模型与强度，必须等于本运行冻结的模型 ${model}、强度 ${effort}；`
       +'创建时用的那份文件没改过就直接用它，用户默认配置后来改过就另写一份，否则恢复时以 external_model_configuration_conflict 拒绝）'
     :`--review-model ${model==='unconfigured'?'{审查模型}':model} --runtime ${reviewerRuntime}`;
-  return `审查端是 ${reviewerRuntime}，${why}。用同一代码根的单任务运行定义重新预检：`
+  const base=`审查端是 ${reviewerRuntime}，${why}。用同一代码根的单任务运行定义重新预检：`
     +`cm-ai-host.mjs preflight --config {单任务运行定义.json} ${command}，`
     +'把输出原样存为 review-config 后重新启动；另一端的预检不能复用，也不要手改 passed 或指纹';
+  // Only append when the whole stays well inside the 8192-byte reason bound (a batch adds its own note),
+  // so an unusually long model name never makes the original reason disappear.
+  const diagnosis=reviewerRuntime==='claude'?claudeProbeDiagnosis({preflight}):null;
+  const combined=diagnosis?`${base}。${diagnosis}`:base;
+  return Buffer.byteLength(combined,'utf8')<=7000?combined:base;
 }

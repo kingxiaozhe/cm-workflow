@@ -47,7 +47,7 @@ Claude 原生 Bash、Edit 等工具仍关闭。仅允许 `cm_review.read_file`�
 
 - 没有 `reviewVerification` 的旧运行继续原无工具 worker、预检和回放。不能在已有运行上补、删或改此字段；原指纹拒绝该变更，不迁移 journal，不重置轮次。
 - 新模式缺少有效证据时不得接受成功审查；原 V3 失败/unknown 恢复规则仍适用。不把旧无工具 reconciliation 回执用于补齐新模式执行证据，不重新解释历史 approved。
-- `review_verification_provider`：所选 reviewer 不是 Claude。`tool_preflight_missing`：配置与诊断不匹配。`review_verification_isolation_unavailable`：当前平台无受支持隔离。先修正新运行输入或环境，不改历史来绕过。
+- `review_verification_provider`：所选 reviewer 不是 Claude。`tool_preflight_missing`：配置与诊断不匹配。`review_verification_isolation_unavailable`：当前平台无受支持隔离。先修正新运行输入或环境，不改历史来绕过。Claude 命令行已启动、但预检没收到用于核对工具的消息请求时（例如托管设置固定接口地址），`cm-fix-review-preflight.mjs` 在 stderr 说明可能原因；隔离审查只支持 Claude，出路是在不受托管限制的机器上对同一代码根和运行配置预检并审查。照旧不通过。
 - `review_verification_package_binding`、`*_source_drift`、`*_copy_drift`：包与材料不一致。`*_baseline_failed`、`*_evidence`：实际检查或恢复没有满足合同。保留原结果，按原审查恢复入口处理，不能人工填成功。
 - 当前只验证了 macOS 上的自包含命令。Linux/Windows 不降为直接执行。副本禁止 node_modules 和凭证目录；依赖下载、Xcode/模拟器服务、数据库或外部网络测试不在已验证支持范围。所需工具链/依赖不可访问会真实失败，不能据此声称 Wue 真机或 iOS 验收通过。
 - 有界清理覆盖所拥有的进程组与登记中的命令组；不声称能找回任意敌对代码自行创建新 session、关闭全部管道的后代。**已知限制**：这样的后代在命令返回后可能仍然存活，命令结果照常返回，不会因此报失败。它仍受同一沙箱约束：不能读取未获允许的副本外文件，不能经上述接口读其他进程的环境，也写不到副本外；但它可以继续改动副本，登记文件被改会在下一次检查前后以副本漂移拒绝，未登记产物每条命令前后清除。命令组清理未知时拒绝本会话后续工具调用与成功证据，保留原进程登记，不允许新命令覆盖。清理未知不会记作成功；保留私有副本并输出 `review_verification_cleanup_unknown` 与保留路径，使用日志仍记录失败收尾。一个派发只允许一个 MCP 服务实例；重启或并行实例明确拒绝，不能清空或混用证据。

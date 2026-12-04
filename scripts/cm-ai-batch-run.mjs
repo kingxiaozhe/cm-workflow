@@ -882,8 +882,9 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     for(const key of group.filter(key=>membership.has(key)&&!initial.done.has(key))){
       try{await executionForKey(key);}catch(cause){
         if(cause.code!=='review_preflight_failed')throw cause;
+        // The batch host only attaches a one-line reason it wrote itself (managed-endpoint diagnosis).
         return {outcome:'blocked',state:'blocked',code:'review_preflight_failed',batchId:config.batchId,
-          currentTask:key,identity:plans.get(key).identity};
+          currentTask:key,identity:plans.get(key).identity,...(typeof cause.reason==='string'?{reason:cause.reason}:{})};
       }
     }
     need(!cancelled,'cancelled');

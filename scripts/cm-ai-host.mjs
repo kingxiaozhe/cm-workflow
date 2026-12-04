@@ -26,6 +26,7 @@ import {readControlPolicyFile,withControlPolicyHost,readControlTarget} from '../
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {parseModelJson} from '../runtime/js/cm-ai/model-configuration-file.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
+import {claudeProbeDiagnosis} from '../runtime/js/cm-ai/claude-probe-diagnosis.mjs';
 export {executionFor as createConversationExecution,reviewConfiguration as readConversationReviewConfiguration,reviewConfigurationValue as readConversationReviewConfigurationValue};
 export function readScopeRevisionFile(file){
   const before=fs.lstatSync(file);
@@ -208,7 +209,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       if([5,7].includes(argv.length)&&argv[1]==='--config'&&argv[3]==='--external-provider'){
         need(argv.length===5||argv[5]==='--external-models-config','invalid_arguments');
         const runtime=argv[4],pair=loadExternalModels(argv[6]).providers[runtime];need(pair,'external_model_setup_required');
-        const config=await runReviewPreflight(readRunDefinition(argv[2]),{...pair,runtime});output.write(JSON.stringify({...config,timeoutMs:900000})+'\n');return config.preflight.passed?0:1;
+        const config=await runReviewPreflight(readRunDefinition(argv[2]),{...pair,runtime});output.write(JSON.stringify({...config,timeoutMs:900000})+'\n');
+        const diagnosis=claudeProbeDiagnosis(config);if(diagnosis)error.write(diagnosis+'\n');return config.preflight.passed?0:1;
       }
       need((argv.length===5||argv.length===7)&&argv[1]==='--config'&&argv[3]==='--review-model','invalid_arguments');
       const runtime=argv.length===5?'codex':argv[6];
@@ -219,6 +221,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       output.write(JSON.stringify({...config,timeoutMs:900000})+'\n');
       if(runtime==='claude'){
         const hint=formatClaudeModelHint(config,claudeCliVersion());if(hint)error.write(hint+'\n');
+        const diagnosis=claudeProbeDiagnosis(config);if(diagnosis)error.write(diagnosis+'\n');
       }
       return config.preflight.passed?0:1;
     }

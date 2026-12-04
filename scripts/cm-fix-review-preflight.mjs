@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {previewClaudeTools} from '../runtime/js/cm-ai/claude-tool-preview.mjs';
+import {claudeProbeDiagnosis} from '../runtime/js/cm-ai/claude-probe-diagnosis.mjs';
 import {createReviewVerificationSession} from '../runtime/js/cm-fix/review-verification.mjs';
 import {readReviewVerification} from '../runtime/js/cm-fix/review-verification-contract.mjs';
 import {need} from '../runtime/js/cm-ai/effect-contract.mjs';
@@ -20,5 +21,6 @@ if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta
   const run=JSON.parse(fs.readFileSync(a[1],'utf8'));
   const result=await previewFixReviewVerification({codeProject:run.reproduction.cwd,configuration:run.reviewVerification,model:a[3],...(a[5]?{effort:a[5]}:{})});
   process.stdout.write(JSON.stringify(result)+'\n');process.exitCode=result.preflight.passed?0:1;
+  const diagnosis=claudeProbeDiagnosis(result,{flow:'fix'});if(diagnosis)process.stderr.write(diagnosis+'\n');
  }catch(e){process.stderr.write(JSON.stringify({code:/^[a-z_]+$/.test(e.code??'')?e.code:'review_verification_preflight_failed'})+'\n');process.exitCode=1;}
 }

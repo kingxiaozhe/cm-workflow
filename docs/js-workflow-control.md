@@ -769,6 +769,7 @@ feature。恢复对应运行让 QA 通过后，再次 `advance` 本运行即可�
 # 探测按字面比对，别名会以 request_checks 里的 model_matches:false 判失败，
 # 而回执只给布尔值、不给期望值，仅看输出无法推断该填什么。
 # Claude CLI 报 unrecognized_model 时 preflight 也会失败；stderr 指明被拒 id 和家族别名示例（如 CLI 2.1.x 的 claude-opus-5），可快速读取时还会显示 CLI 版本。示例不是完整模型清单。
+# Claude 命令行已启动、但预检没收到用于核对工具的消息请求时（例如组织托管设置固定了接口地址、不许改 ANTHROPIC_BASE_URL），stderr、tool_preflight_missing 和批次 review_preflight_failed 的 reason 都会说明可能原因与出路；预检照旧拦住，没有跳过开关。
 node scripts/cm-ai-host.mjs preflight --config /absolute/run.json --review-model model-name
 # create 必须带 --review-config，开发和检查完成后直接派发 fresh 审查：
 # 审查配置写进运行指纹，resume 时无法补加；不带时宿主以 review_configuration_required 拒绝并说明。

@@ -30,6 +30,8 @@ jobs:
         env:
           CM_REQUIRE_NATIVE_PROBE: "1"
         run: node --test scripts/cm-fix-review-verification-command.test.mjs
+      - name: Run the darwin-only managed-endpoint preflight explanations (skipped on Linux shards)
+        run: node --test --test-name-pattern="Claude preflight with|never reaches the probe|unreached probe with Claude-only" scripts/cm-ai-host.test.mjs scripts/cm-ai-batch-host.test.mjs scripts/cm-fix-review-verification-integration.test.mjs
 
   node18-authorities:
     runs-on: ubuntu-latest
