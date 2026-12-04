@@ -114,7 +114,7 @@ def validate_evidence(path: Path) -> None:
         if field not in fields:
             raise GateError(f"PRD review evidence is missing {field}")
     reviewer = fields["reviewer"]
-    if reviewer not in {"codex-subagent", "codex-cli", "self-degraded"}:
+    if reviewer not in {"codex-subagent", "codex-cli", "claude-cli", "self-degraded"}:
         raise GateError("PRD review evidence reviewer is not a supported channel")
     if reviewer == "self-degraded":
         if fields["independent"] != "false" or not fields.get("degraded_reason", ""):

@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {publishPrdReview} from '../runtime/js/cm-prd/review-publication.mjs';
 import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {claimPrdReview,inspectPrdReview} from './cm-prd-review-gate.mjs';
+import {REVIEWER_SOURCES} from '../runtime/js/review-findings.mjs';
+import {PRD_REVIEWER_SOURCES,PRD_INDEPENDENT_REVIEWERS} from '../runtime/js/cm-prd/review-channels.mjs';
 function fixture(t){
   const specs=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-r1-')));
   t.after(()=>fs.rmSync(specs,{recursive:true,force:true}));fs.mkdirSync(path.join(specs,'.reviews'));
@@ -63,6 +66,37 @@ test('invalid identities and canonical IDs from other channels cannot publish',t
   assert.throws(publish,/prd_review_independence_invalid/);
   response.independent=true;response.reviewer='codex-cli';assert.throws(publish,/invalid_input/);
   assert.equal(inspectPrdReview(prepared.paths).outcome,'dispatch_unknown');
+});
+// External report 2026-12 item 3: the claude-only preset declares reviewer claude-cli, and cm-prd
+// refused it while task review accepted it. Every independent channel in the shared list publishes.
+for(const reviewer of PRD_INDEPENDENT_REVIEWERS)
+  test(`independent ${reviewer} declaration publishes r1 under the same checks`,t=>{
+    const {prepared,response,claim,publish}=fixture(t);claim();response.reviewer=reviewer;
+    const result=publish();assert.equal(result.independent,true);assert.equal(result.completionAuthorized,false);
+    assert.match(fs.readFileSync(prepared.paths.evidence,'utf8'),new RegExp(`reviewer: ${reviewer}\\n`));
+  });
+// Guard: cm-prd validators read one cm-prd list instead of their own copies. That list must equal the
+// task review channels and the Python oracle, so adding or removing a channel anywhere fails here
+// until a maintainer decides whether cm-prd accepts it (review r1: no silent widening).
+test('cm-prd reviewer channels are one list, matched to task review and the Python oracle',()=>{
+  const repo=fileURLToPath(new URL('..',import.meta.url));
+  assert.deepEqual([...PRD_REVIEWER_SOURCES],[...REVIEWER_SOURCES],
+    'reviewer channels changed: decide whether cm-prd accepts it, then update runtime/js/cm-prd/review-channels.mjs and the Python oracle');
+  const oracle=fs.readFileSync(path.join(repo,'scripts/fixtures/prd-review-gate-python-oracle.py'),'utf8');
+  const literal=/if reviewer not in \{([^}]*)\}:/.exec(oracle);assert.ok(literal,'oracle reviewer check not found');
+  assert.deepEqual(literal[1].split(',').map(item=>item.trim().replace(/^"|"$/g,'')).sort(),[...PRD_REVIEWER_SOURCES].sort());
+  for(const file of ['runtime/js/cm-prd/review-publication.mjs','scripts/cm-prd-drive.mjs','scripts/cm-prd-review-gate.mjs']){
+    const source=fs.readFileSync(path.join(repo,file),'utf8');
+    assert.doesNotMatch(source,/\[\s*(['"`])(?:codex-subagent|codex-cli|claude-cli|self-degraded)\1\s*,/,`${file}: use runtime/js/cm-prd/review-channels.mjs`);
+    assert.match(source,/PRD_(?:INDEPENDENT_)?REVIEWER/,file);
+  }
+});
+test('claude-cli keeps the independence rules and unknown channels stay refused',t=>{
+  const {prepared,response,claim,publish}=fixture(t);claim();response.reviewer='claude-cli';
+  response.contextId='author-context';assert.throws(publish,/prd_review_independence_invalid/);
+  response.contextId='reviewer-context';response.independent=false;assert.throws(publish,/prd_review_independence_invalid/);
+  response.independent=true;response.reviewer='claude-api';assert.throws(publish,/prd_review_independence_invalid/);
+  assert.equal(fs.existsSync(prepared.paths.evidence),false);
 });
 test('changes and explicit self-degradation stay findings, not completion or independent approval',t=>{
   const {prepared,response,claim,publish}=fixture(t);claim();

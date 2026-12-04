@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import {readPrdRepairBinding,recoverPrdResponse} from '../runtime/js/cm-prd/response-recovery.mjs';
 import {inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
+import {PRD_REVIEWER_SOURCES} from '../runtime/js/cm-prd/review-channels.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -312,7 +313,7 @@ function validate(kind,value,ctx){
     }
   }else if(kind==='prd_review'){
     exact(value,['reviewer','contextId','independent','at','result','degradedReason'],'review.json');
-    check(['codex-subagent','codex-cli','self-degraded'].includes(value.reviewer)&&nonempty(value.contextId)
+    check(PRD_REVIEWER_SOURCES.includes(value.reviewer)&&nonempty(value.contextId)
       &&typeof value.independent==='boolean'&&Number.isFinite(Date.parse(value.at))&&object(value.result),'review.json');
     check(ctx.request.mode==='self-degraded'?value.reviewer==='self-degraded'&&value.independent===false
       &&value.contextId===ctx.hostContext&&nonempty(value.degradedReason):

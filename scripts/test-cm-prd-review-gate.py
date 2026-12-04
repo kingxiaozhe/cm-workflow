@@ -177,6 +177,36 @@ def main() -> int:
         )
         assert degraded["outcome"] == "resume_disposition"
 
+        # External report 2026-12 item 3: claude-only presets declare claude-cli; the gate,
+        # its CLI and the Python oracle all read it like the other independent channels.
+        oracle = ROOT / "scripts" / "fixtures" / "prd-review-gate-python-oracle.py"
+        for reviewer, expected_exit in (("claude-cli", 0), ("claude-api", 1)):
+            channel_evidence = reviews / f"prd-4.{reviewer}-design-r1.md"
+            channel_evidence.write_text(
+                "---\n"
+                "at: 2026-08-04T12:00:00-07:00\n"
+                f"reviewer: {reviewer}\n"
+                "independent: true\n"
+                "scope:\n"
+                "  - design.md\n"
+                "---\n\n"
+                "独立审查零发现。\n",
+                encoding="utf-8",
+            )
+            channel_args = ["inspect", "--stage", "design", "--feature", f"4.{reviewer}",
+                            "--evidence", str(channel_evidence),
+                            "--receipt", str(reviews / f"prd-4.{reviewer}-design-disposition.json")]
+            channel = invoke(*channel_args, expected_exit=expected_exit)
+            if expected_exit == 0:
+                assert channel["outcome"] == "resume_disposition", channel
+            checked = subprocess.run([sys.executable, str(oracle), *channel_args], cwd=ROOT, text=True,
+                                     encoding="utf-8", capture_output=True, check=False)
+            assert checked.returncode == expected_exit, checked.stderr
+            if expected_exit == 0:
+                assert json.loads(checked.stdout)["outcome"] == "resume_disposition"
+            else:
+                assert "not a supported channel" in checked.stderr, checked.stderr
+
         evidence_body = (
             "---\n"
             "at: 2026-08-04T12:00:00-07:00\n"
