@@ -409,17 +409,19 @@ roles:
     source: subscription
 ROUTE_YML
 
+contains() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
+
 route_line() {
   grep "^runtime declaration \[both\] $2:" "$1" || true
 }
 
 env -u CM_RUNTIME "$ROOT/scripts/cm-check-runtime.sh" --project "$ROUTE_PROJECT" \
   >"$TMP_ROOT/route-unset.out" 2>&1 || true
-if ! route_line "$TMP_ROOT/route-unset.out" coder | grep -q '未判定'; then
+if ! contains "$(route_line "$TMP_ROOT/route-unset.out" coder)" '未判定'; then
   cat "$TMP_ROOT/route-unset.out" >&2
   fail "an unnamed runtime must report 未判定 instead of guessing one"
 fi
-if route_line "$TMP_ROOT/route-unset.out" reviewer | grep -q '已声明未派发'; then
+if contains "$(route_line "$TMP_ROOT/route-unset.out" reviewer)" '已声明未派发'; then
   cat "$TMP_ROOT/route-unset.out" >&2
   fail "an unnamed runtime must not claim the reviewer was never dispatched"
 fi
@@ -428,11 +430,11 @@ for rt in codex claude; do
   env -u CM_RUNTIME "$ROOT/scripts/cm-check-runtime.sh" --project "$ROUTE_PROJECT" --runtime "$rt" \
     >"$TMP_ROOT/route-$rt.out" 2>&1 || true
   if [ "$rt" = codex ]; then own=coder; other=reviewer; else own=reviewer; other=coder; fi
-  if ! route_line "$TMP_ROOT/route-$rt.out" "$own" | grep -q 'route_state=current-runtime'; then
+  if ! contains "$(route_line "$TMP_ROOT/route-$rt.out" "$own")" 'route_state=current-runtime'; then
     cat "$TMP_ROOT/route-$rt.out" >&2
     fail "--runtime $rt must label $own as the current runtime"
   fi
-  if ! route_line "$TMP_ROOT/route-$rt.out" "$other" | grep -q '已声明未派发'; then
+  if ! contains "$(route_line "$TMP_ROOT/route-$rt.out" "$other")" '已声明未派发'; then
     cat "$TMP_ROOT/route-$rt.out" >&2
     fail "--runtime $rt must label $other as declared but not dispatched"
   fi
@@ -440,7 +442,7 @@ done
 
 CM_RUNTIME=claude "$ROOT/scripts/cm-check-runtime.sh" --project "$ROUTE_PROJECT" \
   >"$TMP_ROOT/route-env.out" 2>&1 || true
-if ! route_line "$TMP_ROOT/route-env.out" reviewer | grep -q 'route_state=current-runtime'; then
+if ! contains "$(route_line "$TMP_ROOT/route-env.out" reviewer)" 'route_state=current-runtime'; then
   cat "$TMP_ROOT/route-env.out" >&2
   fail "CM_RUNTIME must still name the current runtime when no flag is passed"
 fi

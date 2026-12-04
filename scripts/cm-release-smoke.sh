@@ -69,8 +69,9 @@ HOME="$TEMP_HOME" CODEX_HOME="$TEMP_CODEX_HOME" \
 
 PLUGIN_LIST="$(HOME="$TEMP_HOME" CODEX_HOME="$TEMP_CODEX_HOME" codex plugin list)"
 printf '%s\n' "$PLUGIN_LIST"
-printf '%s\n' "$PLUGIN_LIST" |
-  grep -Eq '^cm-workflow@personal[[:space:]]+installed, enabled' ||
+# grep -c reads all input; grep -q could close the pipe early and fail under pipefail.
+plugin_enabled="$(printf '%s\n' "$PLUGIN_LIST" | grep -Ec '^cm-workflow@personal[[:space:]]+installed, enabled' || true)"
+[ "$plugin_enabled" -gt 0 ] ||
   fail "Codex did not report cm-workflow@personal as installed and enabled"
 
 HOME="$TEMP_HOME" CODEX_HOME="$TEMP_CODEX_HOME" \
