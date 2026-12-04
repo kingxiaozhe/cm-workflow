@@ -214,7 +214,11 @@ export async function updateInstallation({skillDir, runtime, overwriteLocalEdits
       // edit check, so "no manifest" or "no edits" here also stops instead of installing (2026-12 review).
       if (found.state !== 'edits') {
         const why = {invalid: 'found an invalid install manifest', error: 'failed', 'no-manifest': 'found no install manifest', none: 'found no local edits any more'}[found.state];
-        return result('blocked', `Local-edit check ${why}; nothing was installed or discarded and --overwrite-local-edits was not passed to the installer. Rerun the update without that option to see the current state (docs/installation.md, "Local edits").`,
+        // Without its manifest the installer cannot detect edits at all, so never point to a plain rerun.
+        const next = found.state === 'no-manifest'
+          ? 'Without the manifest the installer cannot detect local edits, so a plain update could overwrite them too: back up any CM files you changed (or restore the manifest) before updating again.'
+          : found.state === 'none' ? 'Rerun the update without that option.' : 'Fix the manifest or path problem first.';
+        return result('blocked', `Local-edit check ${why}; nothing was installed or discarded and --overwrite-local-edits was not passed to the installer. ${next} (docs/installation.md, "Local edits").`,
           root, current, {localEditsState: found.state});
       }
       if (editsDigest(found.files) !== overwriteLocalEdits) {

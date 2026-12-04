@@ -266,6 +266,10 @@ for (const runtime of ['codex', 'claude']) test(`${runtime}: an approved digest 
     const refused = await updateInstallation({...h.input, overwriteLocalEdits: digest}, h.options);
     assert.equal(refused.status, 'blocked'); assert.equal(refused.localEditsState, state);
     assert.equal(h.calls.length, 1, `${state}: installer must not run without its own edit check`);
+    if (state === 'no-manifest') {
+      assert.match(refused.reason, /back up any CM files you changed/);
+      assert.doesNotMatch(refused.reason, /Rerun the update without/);
+    }
   }
   const thrown = fixture(t, runtime); thrown.installerStatus = 3; thrown.writeVersion = false;
   thrown.options.findEdits = () => { throw new Error('mkdtemp failed'); };
