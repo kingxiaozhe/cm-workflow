@@ -9,6 +9,8 @@ import {readReviewPackage} from './review-package.mjs';
 import {reviewPaths} from './review-runner.mjs';
 import {readFixCausePackage,causeReviewPaths} from '../cm-fix/cause-package.mjs';
 import {readCarriedReview} from './reviewed-evidence-supersession-record.mjs';
+import {reviewAccountingEnabled} from './review-accounting.mjs';
+import {REVIEW_ACCOUNTING_INSTRUCTIONS} from './review-accounting-schema.mjs';
 
 const REQUEST_LIMIT=10*1024*1024,PROMPT_LIMIT=11*1024*1024;
 // Codex rejects native input above 1,048,576 characters. Bound UTF-8 bytes
@@ -46,8 +48,10 @@ function readReviewerRequest(raw,provider,cause=false) {
   id(request.invocationId);validIdentity(request.identity);text(request.requestedModel);id(request.contextId);hex(request.requestDigest);
   const {requestDigest,...body}=request;need(digest(body)===requestDigest,'review_request_invalid');
   const carried=Object.hasOwn(request.payload,'supersededReview');
-  shape(request.payload,['reviewPackage','priorReview',...(carried?['supersededReview']:[])]);
+  const accounting=Object.hasOwn(request.payload,'reviewAccounting');
+  shape(request.payload,['reviewPackage','priorReview',...(carried?['supersededReview']:[]),...(accounting?['reviewAccounting']:[])]);
   const reviewPackage=(cause?readFixCausePackage:readReviewPackage)(request.payload.reviewPackage);
+  if(accounting)need(!cause&&request.payload.reviewAccounting===1,'review_request_invalid');
   if(cause)need(request.payload.priorReview===null&&!carried,'review_request_invalid');
   if(carried){need(request.identity.attempt===1,'review_request_invalid');
     try{readCarriedReview(request.payload.supersededReview);}catch{need(false,'review_request_invalid');}}
@@ -63,8 +67,10 @@ export function buildCodexReviewPrompt(raw) {
 // Shared package/prompt contract; the trusted adapter selects the provider.
 export function buildReviewPrompt(raw,provider,executionPolicy=null) {
   const {request,reviewPackage}=readReviewerRequest(raw,provider);
-  return presentationPrompt(reviewPromptData(reviewPackage,request.payload),INSTRUCTIONS,executionPolicy,provider);
+  return presentationPrompt(reviewPromptData(reviewPackage,request.payload),reviewInstructions(request.payload),executionPolicy,provider);
 }
+const reviewInstructions=payload=>reviewAccountingEnabled(payload)
+  ?INSTRUCTIONS+'\n'+REVIEW_ACCOUNTING_INSTRUCTIONS:INSTRUCTIONS;
 function reviewPromptData(reviewPackage,payload){
   return json({reviewPackage,priorReview:payload.priorReview,
     ...(Object.hasOwn(payload,'supersededReview')?{supersededReview:payload.supersededReview}:{}),
@@ -81,7 +87,7 @@ export function reviewInputFit({reviewPackage,payload,provider,executionPolicy=n
   const limit=provider==='codex'?CODEX_INPUT_LIMIT:PROMPT_LIMIT;
   try{
     const prompt=presentationPrompt(reviewPromptData(readReviewPackage(reviewPackage),{priorReview:null,...payload}),
-      INSTRUCTIONS,executionPolicy,provider);
+      reviewInstructions(payload),executionPolicy,provider);
     return {fits:true,bytes:Buffer.byteLength(prompt,'utf8'),limit};
   }catch(error){if(error?.code==='limit_exceeded')return {fits:false,bytes:null,limit};throw error;}
 }

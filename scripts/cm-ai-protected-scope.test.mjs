@@ -90,7 +90,7 @@ async function runnerFixture(t,scope){
     taskCompletion:{reviewsDir,handoffs:[1,2].map(n=>path.join(reviewsDir,`api-native-reading-T-006-a${n}-handoff.json`))},
     taskLearning:{feature:FEATURE,hostHandoff:true},
     reviewInvocation:{developerThreadId:'actual-developer',excludedThreadIds:['actual-main']}};
-  const make=mode=>createTaskRunner({...options,persistence:{store,mode,version:3}});
+  const make=mode=>createTaskRunner({...options,reviewAccounting:false,persistence:{store,mode,version:3}});
   const statePath=path.join(reviewsDir,'.execution',identity.runId,'state.json');
   const reopen=()=>{store.close();store=openTaskExecutionStore({...owner,create:false});return make('resume');};
   t.after(()=>{store.close();fs.rmSync(temp,{recursive:true,force:true});});

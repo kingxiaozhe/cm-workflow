@@ -5,7 +5,7 @@ import path from 'node:path';
 import {writeReviewEvidence} from './review-evidence-file.mjs';
 import {digest,need,id,text} from './effect-contract.mjs';
 import {readReviewPackage} from './review-package.mjs';
-import {reviewResult} from './review-runner.mjs';
+import {registeredReviewResult} from './review-runner.mjs';
 import {validateReview} from '../../../scripts/cm-task-gate.mjs';
 
 export function publishHostReview({reviewsDir,feature,handoffPath,reviewPackage,receipt,registered,at,inspectOnly=false}) {
@@ -18,7 +18,7 @@ export function publishHostReview({reviewsDir,feature,handoffPath,reviewPackage,
   need(['host-review','host-authorized'].includes(r.execution.channel)&&r.execution.started===true
     &&r.execution.terminal==='succeeded'&&['codex','claude'].includes(r.execution.provider),'execution_mismatch');
   id(r.execution.providerThreadId);
-  const result=reviewResult(r.result,pkg);
+  const result=registeredReviewResult(r.result,pkg);
   need(r.execution.resultDigest===digest(result),'execution_mismatch');
   return publishImplementationReview({reviewsDir,feature,handoffPath,reviewPackage:pkg,result,provider:r.execution.provider,
     reference:`Registered receipt: ${r.receiptDigest}`,at,inspectOnly});
@@ -29,7 +29,7 @@ export function publishHostReview({reviewsDir,feature,handoffPath,reviewPackage,
 export function publishImplementationReview({reviewsDir,feature,handoffPath,reviewPackage,result:rawResult,provider,reference,at,inspectOnly=false}){
   id(feature);need(['codex','claude'].includes(provider),'execution_mismatch');text(reference);
   need(!/[\r\n\0]/.test(reference),'invalid_review_reference');
-  const pkg=readReviewPackage(reviewPackage),result=reviewResult(rawResult,pkg);
+  const pkg=readReviewPackage(reviewPackage),result=registeredReviewResult(rawResult,pkg);
   need(Number.isSafeInteger(at)&&at>=0,'clock_invalid');
   const {taskId,attempt}=pkg.identity;id(taskId);
   const handoff=pkg.handoff;need(handoff,'missing_material');
@@ -43,12 +43,18 @@ export function publishImplementationReview({reviewsDir,feature,handoffPath,revi
   const count=verdict==='approved'?0:Math.max(1,blocking);
   const scope=pkg.changes.map(c=>c.path);
   need(scope.every(p=>p.trim()===p),'unsupported_path');
+  const accounting=Object.hasOwn(result,'resolutions')?[
+    ...result.findings.filter(finding=>finding.rule!==null)
+      .map(finding=>`- ${finding.id} ${finding.severity} rule — ${JSON.stringify(finding.rule).replaceAll('<','&lt;')}`),
+    ...(result.resolutions??[]).map(item=>`- ${item.id} ${item.status} — ${JSON.stringify(item.evidence).replaceAll('<','&lt;')}`),
+  ]:[];
   const bytes=Buffer.from(['---',`at: ${new Date(at).toISOString()}`,`reviewer: ${provider}-cli`,'independent: true',
     `task: ${taskId}`,`attempt: ${attempt}`,`round: ${attempt}`,`verdict: ${verdict}`,
     `handoff: ${handoff.path}`,`handoff_sha256: ${handoff.sha256}`,`blocking_findings: ${count}`,
     'scope:',...scope.map(p=>`  - ${p}`),'---','',
     verdict==='approved'?'No blocking findings.':'Review is not approved.',
     reference,
+    ...(accounting.length?['','Review accounting',...accounting,'']:[]),
     'Reviewer result (JSON data):',JSON.stringify(result),'' ].join('\n'));
   need(bytes.length<=256*1024,'limit_exceeded');
   return writeReviewEvidence({reviewsDir,name:path.basename(target),bytes,inspectOnly,

@@ -8,11 +8,12 @@ import {loadExternalModels,externalPair} from '../runtime/js/cm-ai/external-mode
 import {selectExternalModels} from '../runtime/js/cm-ai/external-models.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {REVIEWED_HANDOFF_HINT} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {readRunDefinition,openControlRun,createCodexExecution,assertCreatableScope,controlLaunchTarget,assertSupportedResumeHistory} from './cm-ai-run.mjs';
-import {createConversationExecution as executionFor} from '../runtime/js/cm-ai/host-conversation-execution.mjs';
+import {createConversationExecution as executionFor,preflightMissingReason} from '../runtime/js/cm-ai/host-conversation-execution.mjs';
 import {createHostToolBridge,HOST_ANSWER_BACKSTOP_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost,parseHostInputLimit,inputLimitReason} from '../runtime/js/cm-ai/host-session.mjs';
 import {parseCallTimeoutMinutes} from '../runtime/js/cm-ai/call-timeout.mjs';
@@ -24,9 +25,11 @@ import {readHostWorkflowConfiguration,featureHasBrowserCases,readBrowserCapabili
 import {digest,json,need,shape,id} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {readControlPolicyFile,withControlPolicyHost,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
-import {parseModelJson} from '../runtime/js/cm-ai/model-configuration-file.mjs';
+import {parseModelJson,readModelJson} from '../runtime/js/cm-ai/model-configuration-file.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {claudeProbeDiagnosis} from '../runtime/js/cm-ai/claude-probe-diagnosis.mjs';
+import {claudePreflightMatches} from '../runtime/js/cm-ai/worker-claude.mjs';
+import {reviewAccountingEnabled} from '../runtime/js/cm-ai/review-accounting.mjs';
 export {executionFor as createConversationExecution,reviewConfiguration as readConversationReviewConfiguration,reviewConfigurationValue as readConversationReviewConfigurationValue};
 export function readScopeRevisionFile(file){
   const before=fs.lstatSync(file);
@@ -126,11 +129,19 @@ function reviewConfigurationValue(raw,pair=null){
 }
 
 // Shared synthetic loopback diagnostic; a receipt never grants Review permission.
-export async function runReviewPreflight(definition,{model,effort,runtime='codex',disabledSkills}={}){
+export async function runReviewPreflight(definition,{model,effort,runtime='codex',disabledSkills,
+  reviewAccounting=process.env.CM_AI_REVIEW_ACCOUNTING==='off'?null:1}={}){
   need(['codex','claude'].includes(runtime),'invalid_runtime');
   if(runtime==='claude'){
     const {previewClaudeTools}=await import('../runtime/js/cm-ai/claude-tool-preview.mjs');
-    const config=await previewClaudeTools({cwd:definition.codeProject,model,effort});
+    const options={cwd:definition.codeProject,model,effort};
+    const config=await previewClaudeTools(options);
+    // Keep the original diagnostic usable for unmarked histories. The v2
+    // fingerprint is minted only after a separate probe using the actual schema.
+    if(reviewAccounting===1&&config.preflight.passed){
+      const accounting=await previewClaudeTools({...options,reviewAccounting});
+      config.preflight.review_accounting_v1=accounting.preflight;
+    }
     return config;
   }
   const {previewIsolated,previewTools}=await import('../runtime/js/cm-ai/tool-preview.mjs');
@@ -141,6 +152,58 @@ export async function runReviewPreflight(definition,{model,effort,runtime='codex
   return {model,...(effort===undefined?{}:{effort}),disabledSkills:receipt.disabledSkillFolders,preflight:{passed:receipt.passed,
     cli_model:receipt.cli_model,config_fingerprint:receipt.config_fingerprint,prompt_transport:receipt.prompt_transport,
     real_model_requests:receipt.real_model_requests,listener_closed:receipt.listener_closed}};
+}
+function effectivePreflight(config){
+  const {preflight}=config;
+  return preflight.passed&&preflight.review_accounting_v1?{...config,preflight:preflight.review_accounting_v1}:config;
+}
+
+async function previewClaudeReviewAccounting(options){
+  const {previewClaudeTools}=await import('../runtime/js/cm-ai/claude-tool-preview.mjs');
+  return (await previewClaudeTools(options)).preflight;
+}
+
+// The launch already validated the supplied legacy proof with the selected
+// runtime. Keep the user's review file intact and save only the new diagnostic
+// beside the execution directory, where resume can read it without spawning.
+async function refreshSingleClaudePreflight(definition,review,mode,probe,error){
+  if(Object.hasOwn(review.preflight,'review_accounting_v1'))return review;
+  const {model,effort}=review,options={cwd:definition.codeProject,model,effort,reviewAccounting:1};
+  const reviews=path.join(definition.specsDir,'.reviews'),directory=path.join(reviews,'review-accounting-preflight');
+  const binding=digest([definition.identity,definition.codeProject,model,effort??null]);
+  const file=path.join(directory,binding+'.json');
+  const withReceipt=receipt=>({...review,preflight:{...review.preflight,review_accounting_v1:receipt}});
+  const matches=receipt=>claudePreflightMatches(withReceipt(receipt).preflight,options);
+  const safeDirectory=entry=>fs.lstatSync(entry).isDirectory()&&fs.realpathSync(entry)===entry;
+  const readReceipt=()=>{
+    try{
+      if(!safeDirectory(reviews)||!safeDirectory(directory))return null;
+      const receipt=readModelJson(file);
+      return matches(receipt)?receipt:null;
+    }catch{return null;}
+  };
+  const cached=readReceipt();
+  if(cached!==null)return withReceipt(cached);
+  if(mode!=='create'||fs.existsSync(path.join(reviews,'.execution',definition.identity.runId)))return review;
+  error.write('[cm-ai] 当前 Claude 预检缺少审查对账回执，正在执行一次本地工具预检。\n');
+  let receipt;
+  try{receipt=await probe(options);}catch{return review;}
+  if(!matches(receipt))return withReceipt(receipt);
+  // A successful create must leave a proof the next launch can consume.
+  // Publish only complete diagnostic bytes and never overwrite a cache entry.
+  let temporary;
+  try{
+    for(const entry of [reviews,directory]){
+      try{fs.mkdirSync(entry,{mode:0o700});}catch(cause){if(cause.code!=='EEXIST')throw cause;}
+      need(safeDirectory(entry),'invalid_preflight_cache');
+    }
+    temporary=path.join(directory,`.preflight-${randomUUID()}.tmp`);
+    fs.writeFileSync(temporary,JSON.stringify(receipt)+'\n',{flag:'wx',mode:0o600});
+    try{fs.linkSync(temporary,file);}catch(cause){if(cause.code!=='EEXIST')throw cause;}
+  }catch{return review;}
+  finally{if(temporary&&fs.existsSync(temporary))fs.unlinkSync(temporary);}
+  const saved=readReceipt();
+  return saved===null?review:withReceipt(saved);
 }
 
 async function protectedExecutionFor(definition,hostContextId,extra,review,mode,workflow,bridge,bootstrap=null,externalModels=null,executionPolicy=null,controlPolicy=null){
@@ -171,7 +234,8 @@ async function protectedExecutionFor(definition,hostContextId,extra,review,mode,
 }
 
 
-export async function main(argv=process.argv.slice(2),{input=process.stdin,output=process.stdout,error=process.stderr}={}){
+export async function main(argv=process.argv.slice(2),{input=process.stdin,output=process.stdout,error=process.stderr,
+  claudeAccountingProbe=previewClaudeReviewAccounting}={}){
   if(argv.length===1&&['--help','-h'].includes(argv[0]))output.write('Control v2: serve --config RUN --mode create|resume --host-context ID --control-config POLICY --review-config REVIEW. No --allow-*; policy selects optional modes, not human authentication. Old launches remain legacy. See docs/cm-control-policy-v2.md.\n');
   if(argv.length===1&&['--help','-h'].includes(argv[0]))output.write('Optional --execution-optimizations freezes policy v1 for new runs only; recovery retains the original policy and legacy runs reject retrofit. See docs/execution-optimizations.md.\n');
   if(argv.length===1&&['--help','-h'].includes(argv[0]))output.write('--original-host-context ID is resume-only: keep the creating session in durable configuration while --host-context remains the real live session. Omit it for same-session resume; a different session must declare the creating session. Equal IDs are equivalent to omission. Parent conversation runs only. Historical grant runs cannot resume; inspect them with cm-ai-run.mjs inspect-history --config RUN. The old protected assembly entrance is discontinued.\n');
@@ -210,7 +274,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         need(argv.length===5||argv[5]==='--external-models-config','invalid_arguments');
         const runtime=argv[4],pair=loadExternalModels(argv[6]).providers[runtime];need(pair,'external_model_setup_required');
         const config=await runReviewPreflight(readRunDefinition(argv[2]),{...pair,runtime});output.write(JSON.stringify({...config,timeoutMs:900000})+'\n');
-        const diagnosis=claudeProbeDiagnosis(config);if(diagnosis)error.write(diagnosis+'\n');return config.preflight.passed?0:1;
+        const effective=effectivePreflight(config);
+        const diagnosis=claudeProbeDiagnosis(effective);if(diagnosis)error.write(diagnosis+'\n');return effective.preflight.passed?0:1;
       }
       need((argv.length===5||argv.length===7)&&argv[1]==='--config'&&argv[3]==='--review-model','invalid_arguments');
       const runtime=argv.length===5?'codex':argv[6];
@@ -219,11 +284,12 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       const definition=readRunDefinition(argv[2]);
       const config=await runReviewPreflight(definition,{model:argv[4],runtime});
       output.write(JSON.stringify({...config,timeoutMs:900000})+'\n');
+      const effective=effectivePreflight(config);
       if(runtime==='claude'){
-        const hint=formatClaudeModelHint(config,claudeCliVersion());if(hint)error.write(hint+'\n');
-        const diagnosis=claudeProbeDiagnosis(config);if(diagnosis)error.write(diagnosis+'\n');
+        const hint=formatClaudeModelHint(effective,claudeCliVersion());if(hint)error.write(hint+'\n');
+        const diagnosis=claudeProbeDiagnosis(effective);if(diagnosis)error.write(diagnosis+'\n');
       }
-      return config.preflight.passed?0:1;
+      return effective.preflight.passed?0:1;
     }
     let controlPolicy=null;
     if(argv[0]==='serve'&&argv[7]==='--control-config'){
@@ -344,7 +410,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     // Checked before the definition is read so the conflict is reported on its own.
     need(!(extra.has('--failover')&&extra.has('--protected-config')),'failover_unsupported_in_protected_mode');
     let definition=readRunDefinition(argv[2]);
-    if(argv[4]==='resume')assertSupportedResumeHistory(definition);
+    const history=argv[4]==='resume'?assertSupportedResumeHistory(definition):null;
     // --feature binds an explicit batch choice into the run definition, exactly
     // as a printed featureSelection does; resume must repeat it (fingerprint).
     if(extra.has('--feature')){
@@ -403,10 +469,22 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       'create 必须带 --review-config：审查配置写进运行指纹，resume 时不能再补。配置完成后自动派发 fresh Review。');
     let execution;
     if(!run){
-      execution=extra.has('--protected-config')
-        ?await protectedExecutionFor(definition,argv[6],extra,review,argv[4],workflow,bridge,bootstrap,externalModels,executionPolicy,controlPolicy)
-        :executionFor(definition,argv[6],bridge,review,null,workflow,qaEnabled,runtime,
+      const launch=reviewConfig=>extra.has('--protected-config')
+        ?protectedExecutionFor(definition,argv[6],extra,reviewConfig,argv[4],workflow,bridge,bootstrap,externalModels,executionPolicy,controlPolicy)
+        :executionFor(definition,argv[6],bridge,reviewConfig,null,workflow,qaEnabled,runtime,
           {...(callTimeoutMs!==null?{callTimeoutMs}:{}),...(controlPolicy?{controlPolicy}:{}),...(extra.has('--review-runtime')?{reviewRuntime:extra.get('--review-runtime')}:{}),...(executionPolicy?{executionPolicy}:{}),...(externalModels?{externalModels}:{}),...(extra.has('--verification-precheck')?{verificationPrecheck:true}:{}),...(extra.has('--original-host-context')?{originalHostContextId:extra.get('--original-host-context')}:{}),...(protection?{protection}:{}),...(bootstrap?{bootstrap:{...bootstrap,allowWrite:(controlPolicy?controlPolicy.bootstrap==='write':extra.has('--allow-bootstrap-write'))}}:{})});
+      execution=await launch(review);
+      const accounting=argv[4]==='create'?process.env.CM_AI_REVIEW_ACCOUNTING!=='off'
+        :reviewAccountingEnabled(history?.records[0]?.payload.config)&&!continuationRequested
+          &&!history.records.some(record=>record.payload.type==='review-continuation-authorized');
+      if(accounting&&execution.reviewers[0]?.provider==='claude'&&reviewedIntegration===null){
+        const refreshed=await refreshSingleClaudePreflight(definition,review,argv[4],claudeAccountingProbe,error);
+        if(refreshed!==review){review=refreshed;execution=await launch(review);}
+        const {model,effort,preflight}=review;
+        if(!claudePreflightMatches(preflight,{cwd:definition.codeProject,model,effort,reviewAccounting:1}))
+          refuse(false,'tool_preflight_missing',preflightMissingReason('claude',{model,effort,preflight:preflight.review_accounting_v1})
+            +'。本运行需要 reviewAccounting v1 的预检回执，预检时不要设置 CM_AI_REVIEW_ACCOUNTING=off。');
+      }
       refuse(!extra.has('--disk-edits')||(argv[4]==='resume'&&!extra.has('--protected-config')&&!extra.has('--protected-conversation-config')),'invalid_arguments',
         '--disk-edits 仅允许非受保护当前会话运行的 resume 模式（先用 mode:create 的 status 冻结基线，再在工作区直接修改代码）。');
       run=await openControlRun(definition,argv[4],execution,{reviewedIntegration,qaConfigRevision,rerunUnknownQa:extra.has('--rerun-unknown-qa'),rerunBlockedQa:extra.has('--rerun-blocked-qa'),qaEnvironmentFailure:extra.get('--qa-environment-failure')??null,supersedeReason:extra.get('--supersede-reason')??null,acceptSupersededCodeDrift:extra.has('--accept-superseded-code-drift'),allowAbandonReview:recoveryEnabled('--allow-abandon-review'),allowAbandonEffect:recoveryEnabled('--allow-abandon-effect'),allowBootstrapReviewRecovery:recoveryEnabled('--allow-bootstrap-review-recovery'),allowDevelopRedo:recoveryEnabled('--allow-develop-redo'),...(extra.has('--hold-revision')?{holdRevision:true}:{}),...(extra.has('--disk-edits')?{diskEdits:true}:{}),scopeRevision,developmentReworkReason:extra.get('--development-rework-reason')??null,reviewContinuationReason:extra.get('--review-continuation-reason')??null,specRebindReason:extra.get('--spec-rebind-reason')??null,expectedControl,supersedeTarget});

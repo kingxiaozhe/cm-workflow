@@ -47,13 +47,13 @@ export function claudeProbeSandbox(temp,port,writeRoot=null) {
     (deny file-write*)(allow file-write* (subpath ${JSON.stringify(temp)}) (literal "/dev/null") ${writeRoot?`(subpath ${JSON.stringify(writeRoot)})`:""})`;
 }
 
-export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnProcess=spawn,verification=null,verificationTransport=null}) {
+export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnProcess=spawn,verification=null,verificationTransport=null,reviewAccounting}) {
   if(process.platform!=='darwin'||!fs.existsSync('/usr/bin/sandbox-exec')) {
     throw Object.assign(Error('unsupported_probe_isolation'),{code:'unsupported_probe_isolation'});
   }
   cwd=fs.realpathSync(cwd);
   if(!fs.statSync(cwd).isDirectory())throw Error('invalid_code_project');
-  const fingerprint=claudeReviewFingerprint({cwd,model,effort,cli,verification});
+  const fingerprint=claudeReviewFingerprint({cwd,model,effort,cli,verification,reviewAccounting});
   const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-claude-probe-')));
   const observations=[];
   const controller=new AbortController();let stoppedByProbe=false,modelMarker=null,cliStarted=false;
@@ -117,7 +117,8 @@ export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnPro
     const preflight={passed:true,provider:'claude',prompt_transport:'stdin',config_fingerprint:fingerprint};
     // Internal diagnostic bootstrap: same worker lifecycle, forced sink and synthetic prompt only.
     // This object is never returned as a passing receipt without examining the captured request.
-    const worker=claudeWorker({cwd,model,effort,cli,preflight,timeoutMs:15000,verification,verificationTransport,
+    const worker=claudeWorker({cwd,model,effort,cli,preflight:reviewAccounting===1?{review_accounting_v1:preflight}:preflight,
+      timeoutMs:15000,verification,verificationTransport,reviewAccounting,
       spawnProcess:(command,args,options)=>{
         const child=spawnProcess('/usr/bin/sandbox-exec',
           ['-p',claudeProbeSandbox(temp,port,verificationTransport?.cwd?path.dirname(verificationTransport.cwd):null),command,...args],{...options,env:{...options.env,

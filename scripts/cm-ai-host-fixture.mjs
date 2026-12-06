@@ -49,7 +49,9 @@ export function fixture(){
 }
 export function syntheticReviewConfig(codeProject,runtime='codex',model='fixture'){
   return {model,disabledSkills:[],preflight:{passed:true,provider:runtime,cli_model:model,prompt_transport:'stdin',
-    config_fingerprint:(runtime==='claude'?claudeReviewFingerprint:configFingerprint)({cwd:codeProject,model,disabledSkills:[]})}};
+    config_fingerprint:(runtime==='claude'?claudeReviewFingerprint:configFingerprint)({cwd:codeProject,model,disabledSkills:[]}),
+    ...(runtime==='claude'?{review_accounting_v1:{passed:true,provider:'claude',prompt_transport:'stdin',
+      config_fingerprint:claudeReviewFingerprint({cwd:codeProject,model,reviewAccounting:1})}}:{})}};
 }
 // Only review output is synthetic. Any sandbox request delegates to the actual
 // installed Codex, preserving native write-protection and command checks.

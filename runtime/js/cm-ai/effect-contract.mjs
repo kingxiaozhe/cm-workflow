@@ -216,7 +216,8 @@ export function terminalFor(raw,request) {
     shape(v.result,['code','reason',...(Object.hasOwn(v.result,'retryable')?['retryable']:[])]);
     // bootstrap_verification_failed is produced only by the host bootstrap
     // capability (never a provider adapter); its reason is the code itself.
-    need(['invalid_result','protected_edit_stale','bootstrap_verification_failed'].includes(v.result.code));id(v.result.reason);
+    need(['invalid_result','protected_edit_stale','bootstrap_verification_failed','review_response_invalid'].includes(v.result.code));id(v.result.reason);
+    if(v.result.code==='review_response_invalid')need(request.payload?.reviewAccounting===1);
     if(v.result.code==='bootstrap_verification_failed')need(v.result.reason===v.result.code);
     if(Object.hasOwn(v.result,'retryable'))need(v.result.retryable===true
       &&v.result.code==='invalid_result'&&request.requestedModel==='current-session');

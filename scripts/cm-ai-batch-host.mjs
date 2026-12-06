@@ -14,6 +14,7 @@ import {loadConfig,resolveProtectedRuntimes} from './cm-workflow-config.mjs';
 import {preflightMatches} from '../runtime/js/cm-ai/worker-codex.mjs';
 import {claudeProbeDiagnosis} from '../runtime/js/cm-ai/claude-probe-diagnosis.mjs';
 import {claudePreflightMatches} from '../runtime/js/cm-ai/worker-claude.mjs';
+import {preflightMissingReason} from '../runtime/js/cm-ai/host-conversation-execution.mjs';
 import {createHostToolBridge,HOST_ANSWER_BACKSTOP_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost,parseHostInputLimit,inputLimitReason} from '../runtime/js/cm-ai/host-session.mjs';
 import {validateHostWorkflowConfiguration,featureHasBrowserCases,readBrowserCapability} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
@@ -21,6 +22,7 @@ import {digest,json,need,shape} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {identifyApprovedBootstrapFeature} from '../runtime/js/cm-ai/bootstrap-feature.mjs';
 import {readControlPolicyFile} from '../runtime/js/cm-ai/control-policy.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
+import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 
 const usage='cm-ai-batch-host.mjs serve --config PATH --host-context ID --allow-development --review-config PATH (required for a new batch; later launches pass the same file) [--execution-optimizations] [--external-models [--external-models-config PATH]] [--runtime codex|claude] [--review-runtime codex|claude] [--input-limit BYTES] [--allow-qa] [--rerun-unknown-qa | --rerun-blocked-qa [--qa-environment-failure REASON]] [--allow-develop-redo FEATURE/TASK]... [--allow-abandon-effect FEATURE/TASK]... [--allow-abandon-review FEATURE/TASK]... [--allow-bootstrap-review-recovery FEATURE/TASK]... [--verification-precheck] [--browser-qa available|unavailable] [--protected-conversation-config PATH | --protected-config PATH] [--allow-provider-development FEATURE/TASK:1|2]... [--hold-revision FEATURE/TASK]...';
 const safeCode=error=>typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(error.code)?error.code:'batch_host_failed';
@@ -140,6 +142,17 @@ export function migrateLegacyPreflightCache(batch,review,runtime){
   try{fs.rmdirSync(legacy);}catch(error){if(['ENOTEMPTY','EEXIST'].includes(error.code))refuse('迁移时目录里出现了新条目');throw error;}
   return {moved,dropped};
 }
+function memberReviewAccounting(definition){
+  const {repositoryId,runId}=definition.identity;
+  if(!runId)return null;
+  try{
+    const snapshot=readExecutionSnapshot({specsRoot:definition.specsDir,identity:{repositoryId,runId}});
+    return snapshot.records[0]?.payload.config?.reviewAccounting??null;
+  }catch(error){
+    if(error?.code!=='ENOENT'||fs.existsSync(path.join(definition.specsDir,'.reviews','.execution',runId)))throw error;
+    return process.env.CM_AI_REVIEW_ACCOUNTING==='off'?null:1;
+  }
+}
 // strict: an execution-policy batch. Its member runs take the external run guard,
 // which refuses any non-run directory under .reviews/.execution, so the loopback
 // cache lives beside the external-model one instead.
@@ -147,9 +160,11 @@ async function memberReviewConfiguration(batch,definition,review,runtime,pair=nu
   if(strict&&!pair)migrateLegacyPreflightCache(batch,review,runtime);
   try{
     need(review!==null,'review_configuration_required');
+    const reviewAccounting=runtime==='claude'?memberReviewAccounting(definition):null;
     const options={cwd:definition.codeProject,model:review.model,...(pair?{effort:pair.effort}:{}),disabledSkills:review.disabledSkills,promptTransport:'stdin'};
     const matches=config=>config.model===review.model&&digest(config.disabledSkills)===digest(review.disabledSkills)
-      &&(runtime==='claude'?claudePreflightMatches:preflightMatches)(config.preflight,options);
+      &&(runtime==='claude'?claudePreflightMatches:preflightMatches)(config.preflight,options)
+      &&(reviewAccounting!==1||claudePreflightMatches(config.preflight,{...options,reviewAccounting}));
     const directory=path.join(batch.specsDir,'.reviews',...(pair||strict?['external-preflight']:['.execution']),batch.batchId);
     fs.mkdirSync(directory,{recursive:true,mode:0o700});
     need(fs.realpathSync(directory)===directory,'invalid_preflight_cache');
@@ -163,9 +178,10 @@ async function memberReviewConfiguration(batch,definition,review,runtime,pair=nu
       catch{/* Invalid or obsolete diagnostics require a fresh loopback, never a rewritten fingerprint. */}
     }
     need(allowPreflight,'review_preflight_missing');
-    const config=await runReviewPreflight(definition,{model:review.model,...(pair?{effort:pair.effort}:{}),runtime,disabledSkills:review.disabledSkills});
+    const config=await runReviewPreflight(definition,{model:review.model,...(pair?{effort:pair.effort}:{}),runtime,disabledSkills:review.disabledSkills,reviewAccounting});
     if(!matches(config)){
-      const reason=runtime==='claude'?claudeProbeDiagnosis(config):null;
+      const preflight=reviewAccounting===1&&config.preflight.passed?config.preflight.review_accounting_v1:config.preflight;
+      const reason=runtime==='claude'?claudeProbeDiagnosis({preflight}):null;
       throw Object.assign(new Error('review_preflight_failed'),{code:'review_preflight_failed',...(reason?{reason}:{})});
     }
     const temporary=`${file}.${process.pid}.tmp`;
@@ -388,6 +404,15 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
               providerDevelopment:{...(providerConfig.model?{model:providerConfig.model}:{}),...(Object.hasOwn(providerConfig,'effort')?{effort:providerConfig.effort}:{}),attempt:developments.get(key),
                 ...resolveProtectedRuntimes(loadConfig({projectRoot:definition.codeProject}),runtime??'codex')},
             }:{}),...(bootstraps?.[key]?{bootstrap:{...bootstraps[key],allowWrite:allowBootstrap}}:{})});
+        // Serial members use the supplied diagnostic instead of a worktree
+        // probe. Check the selected schema before any member development.
+        if(!parallelMember&&execution.reviewers?.[0]?.provider==='claude'&&memberReviewAccounting(definition)===1){
+          const {model,effort,preflight}=memberReview;
+          if(!claudePreflightMatches(preflight,{cwd:definition.codeProject,model,effort,reviewAccounting:1}))
+            throw Object.assign(new Error('tool_preflight_missing'),{code:'tool_preflight_missing',
+              reason:preflightMissingReason('claude',{model,effort,preflight:preflight.review_accounting_v1})
+                +'。本成员需要 reviewAccounting v1 的预检回执，预检时不要设置 CM_AI_REVIEW_ACCOUNTING=off。'});
+        }
         // Bind the entire approved capability map before the first task starts,
         // so a later task's commands/scope cannot silently change during resume.
         return execution;

@@ -45,7 +45,7 @@ for(const [name,change,expected] of [
   const handoffs=[1,2].map(attempt=>path.join(reviewsDir,
     `${feature}-${identity.taskId}-a${attempt}-handoff.json`));
   let reviews=0;
-  const runner=createTaskRunner({root:code,identity,scope:['code.js'],requirements:[],
+  const runner=createTaskRunner({reviewAccounting:false,root:code,identity,scope:['code.js'],requirements:[],
     specification:{specsRoot,feature},taskLearning:{feature},excludedContexts:['main'],timeoutMs:1000,
     developer:{provider:'codex',requestedModel:'fixture',contextId:'developer',run:request=>{
       fs.writeFileSync(path.join(code,'code.js'),'new\n');
@@ -72,7 +72,7 @@ for(const [name,change,expected] of [
   assert.equal(result.receipts.length,expected==='spec_drift'?0:1);
   if(expected==='review_package_changed')assert.equal(result.receipt.result.verdict,'approved');
   store.close();store=openTaskExecutionStore({...owner,create:false});
-  const resumed=createTaskRunner({root:code,identity,scope:['code.js'],requirements:[],
+  const resumed=createTaskRunner({reviewAccounting:false,root:code,identity,scope:['code.js'],requirements:[],
     specification:{specsRoot,feature},taskLearning:{feature},excludedContexts:['main'],timeoutMs:1000,
     developer:{provider:'codex',requestedModel:'fixture',contextId:'developer',run:()=>{throw new Error('must not redevelop');}},
     reviewers:[{id:'reviewer',provider:'codex',requestedModel:'fixture',allowed:true,available:true,

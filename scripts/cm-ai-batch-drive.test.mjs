@@ -14,6 +14,9 @@ import {HOST_ANSWER_TIMEOUT_DEFAULT_MS} from '../runtime/js/cm-ai/host-tool-brid
 import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
 
+// Keep the original batch answer files and synthetic review envelopes.
+process.env.CM_AI_REVIEW_ACCOUNTING='off';
+
 const DRIVER=fileURLToPath(new URL('./cm-ai-batch-drive.mjs',import.meta.url));
 const reviewer=fileURLToPath(new URL('./fixtures/codex-review-process.mjs',import.meta.url));
 const key='1.work/T-001';

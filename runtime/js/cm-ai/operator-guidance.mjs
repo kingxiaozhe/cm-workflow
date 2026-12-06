@@ -4,6 +4,7 @@ const deliveryMessages={
   develop_checks_not_passed:['开发检查未通过，尚未进入独立审查。','根据 reason 中的检查编号和证据修复代码或环境'],
   develop_package_too_large:['审查材料或运行存档记录超过大小限制，交付暂时受阻。','缩小 reason 指出的文件或材料；若要改变任务范围，先走规格变更'],
   developer_result_invalid:['开发答复不符合交付合同。','修正开发答复格式及 Learning 记录'],
+  review_response_invalid:['开发答复中的审查回应不符合合同。','逐条核对上一轮 P0–P2 编号，每条恰好回应一次。路径须在任务范围内，并写明修改或异议依据、验证和同类场景检查。当前会话首轮可省略该字段，或使用 null、空数组'],
   verification_precheck_failed:['交付未满足任务的验证要求。','根据验证证据补齐交付'],
   check_output_out_of_scope:['检查产生了任务范围外的改动。','核对并处理检查产物；保留用户改动，不擅自扩大范围'],
   develop_empty_changes:['交付没有产生可审查的实际改动。','核对任务要求并提供实际修改'],
@@ -28,6 +29,7 @@ const explain=(summary,nextStep,operation=null,prerequisites=[])=>Object.freeze(
   summary,nextStep,recoveryOperation:operation,prerequisites:Object.freeze(prerequisites),authorizationGranted:false,
 });
 const phases={verification_precheck_failed:['verification','验收要求核对'],
+  review_response_invalid:['develop','开发审查回应核对'],
   develop_checks_not_passed:['checks','开发检查'],checks_not_passed:['checks','旧完成检查'],
   completion_checks_changed:['completion','完成前复查'],completion_package_changed:['completion','完成前复查'],
   complete_recheck_failed:['completion','完成前复查'],complete_commit_interrupted:['completion','完成写入恢复'],
@@ -40,11 +42,21 @@ const clipDiagnostic=value=>{
   const truncated=text.length!==value.length;
   return {status:'recorded',source:'current_result.reason',text:text+(truncated?'…（完整原因见 result.reason）':''),truncated};
 };
+const reviewResponseReasons={
+  review_response_shape:'reviewResponses 或其中一项的字段、状态不符合合同。',
+  review_response_id:'回应编号无效、重复或不在上一轮阻断问题中。',
+  review_response_paths:'回应须列出 1–16 个任务范围内的相对路径。',
+  review_response_text:'修改或异议、验证、同类场景检查的说明缺失或超出字节限制。',
+  review_response_coverage:'回应未逐条覆盖上一轮阻断问题，或本轮没有可回应的阻断问题。',
+  review_response_size:'回应合计超过交付证据的体积上限。',
+};
 // Reasons are explanatory evidence, never a recovery permission. Display only
 // host-formatted diagnostics for this code; arbitrary provider reasons stay out
 // of the driver's human channel. Older checkpoints legitimately have no detail.
 function diagnosticFor(result){
   const {reason,code}=result;
+  if(code==='review_response_invalid'&&typeof reason==='string'&&Object.hasOwn(reviewResponseReasons,reason))
+    return clipDiagnostic(reviewResponseReasons[reason]);
   if(safeLine(reason)&&reason.length<=8192){
     if(['verification_precheck_failed','develop_checks_not_passed','checks_not_passed','completion_checks_changed'].includes(code)
       &&reason.startsWith(code+':')&&reason.slice(code.length+1).trim())return clipDiagnostic(reason);
@@ -194,6 +206,7 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     return explain(summary,`${repair}；然后${resume}，重做本轮交付和检查。`,
       'advance',['保留原配置、runId 与历史，以 --mode resume 启动','确认原宿主已关闭，且本轮开发有原合同要求的授权','不会自动完成任务或消耗新的独立审查轮次']);
   }
+  if(code==='review_response_invalid')return explain(...deliveryMessages.review_response_invalid);
   if(state==='pending_review'&&action==='resume')return explain('本轮独立审查未取得可接受的结论。',
     `核对 code 与原审查证据；取得本轮绑定的独立审查授权，再${resume}。`,
     'advance',['原 run、配置和审查包绑定不变','原宿主仍须核对重派次数、进程和独立审查权限']);
@@ -266,7 +279,10 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
 // provider output. The structured explanation does not authorize an operation.
 export function guidanceText(result){
   const text=baseGuidanceText(result);
-  if(text===null||!REVIEW_LIMIT_CARD_CODES.has(result.code)&&result.code!=='review_publication_required')return text;
+  if(text===null)return null;
+  const secondRound=result.reviewLimitCard?.rounds?.[1]?.resolutions;
+  const blockedWithOpen=result.code==='review_blocked'&&Array.isArray(secondRound)&&secondRound.some(item=>item?.status==='open');
+  if(!blockedWithOpen&&!REVIEW_LIMIT_CARD_CODES.has(result.code)&&result.code!=='review_publication_required')return text;
   const card=reviewLimitCardLines(result.reviewLimitCard);
   return card.length?`${text}\n${card.join('\n')}`:text;
 }
@@ -340,9 +356,9 @@ function renderBatchOperatorGuidance(result,{taskKey=null,protocol='legacy'}={})
 // grants nothing, keeps the two-round limit, and names every missing fact.
 export const REVIEW_LIMIT_CARD_CODES=new Set(['review_limit','review_continuation_rejected']);
 const CARD_FINDINGS=8,CARD_CHANGES=20,CARD_TEXT=240;
-const cardText=value=>{
+const cardText=(value,limit=CARD_TEXT)=>{
   const flat=String(value??'').replace(/[\x00-\x1f\x7f-\x9f‪-‮⁦-⁩]+/g,' ').trim();
-  let text='';for(const char of flat){if(text.length>=CARD_TEXT){text+='…';break;}text+=char;}
+  let text='';for(const char of flat){if(text.length>=limit){text+='…';break;}text+=char;}
   return text;
 };
 // dogfood 2026-12-01（问题 20）：旧运行写进代码根、与开工前基线不一致的文件会让重开报 supersede_code_drift。
@@ -357,10 +373,17 @@ export function reviewLimitCard(evidence,{continuation=null}={}){
   const round1Paths=new Set((receipts[0]?.findings??[]).map(f=>f.path));
   const rounds=receipts.map((r,index)=>{
     const findings=Array.isArray(r.findings)?r.findings:[];
+    const resolutions=Array.isArray(r.resolutions)?Object.freeze(r.resolutions.map(item=>{
+      const rule=receipts[index-1]?.findings?.find(f=>f.id===item.id)?.rule;
+      return Object.freeze({id:cardText(item.id),status:item.status,evidence:cardText(item.evidence),
+        ...(item.status==='open'?{rule:typeof rule==='string'?cardText(rule,300):null}:{})});
+    })):null;
     return Object.freeze({round:index+1,attempt:r.attempt,verdict:r.verdict,summary:cardText(r.summary),
       findingsTotal:findings.length,
       findings:Object.freeze(findings.slice(0,CARD_FINDINGS).map(f=>Object.freeze({id:cardText(f.id),severity:f.severity,
-        path:cardText(f.path),message:cardText(f.message),...(index>0?{sameFileAsRound1:round1Paths.has(f.path)}:{})})))});
+        path:cardText(f.path),message:cardText(f.message),...(index>0?{sameFileAsRound1:round1Paths.has(f.path)}:{}),
+        ...(Object.hasOwn(f,'rule')?{rule:typeof f.rule==='string'?cardText(f.rule,300):null}:{})}))),
+      ...(Object.hasOwn(r,'resolutions')?{resolutions}:{})});
   });
   const checks=valid&&Array.isArray(evidence.checks)?evidence.checks:null;
   const changes=valid&&Array.isArray(evidence.changes)?evidence.changes:null;
@@ -407,8 +430,12 @@ export function reviewLimitCardLines(card){
     :'检查实跑：UNKNOWN');
   lines.push(card.changes?`改动文件 ${card.changes.total} 个：${card.changes.items.map(c=>`${c.path}（${KIND[c.kind]??'未知'}）`).join('、')}${card.changes.total>card.changes.items.length?' 等':''}`
     :'改动文件：UNKNOWN');
+  for(const r of card.rounds)for(const item of r.resolutions??[])
+    if(item.status==='open')lines.push(`  - ${title(r)} open ${item.id}：${item.rule??'规则未记录'}（${item.evidence}）`);
   for(const r of card.rounds){
-    for(const f of r.findings)lines.push(`  - ${title(r)} ${f.severity} ${f.path}：${f.message}`);
+    for(const f of r.findings)lines.push(`  - ${title(r)} ${f.severity} ${f.path}：${f.message}${f.rule?`（规则：${f.rule}）`:''}`);
+    for(const item of r.resolutions??[])
+      if(item.status==='closed')lines.push(`  - ${title(r)} closed ${item.id}：${item.evidence}`);
     if(r.findingsTotal>r.findings.length)lines.push(`  - ${title(r)}另有 ${r.findingsTotal-r.findings.length} 条，见原审查回执`);
   }
   let text='',out=[];

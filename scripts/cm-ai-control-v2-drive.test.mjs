@@ -18,6 +18,9 @@ import {inspectDriverBootstrap} from '../runtime/js/cm-ai/drive-bootstrap.mjs';
 import {createHostWorkflowCapabilities} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
+// Control-protocol recovery uses its frozen legacy review fixture.
+process.env.CM_AI_REVIEW_ACCOUNTING='off';
+
 const SINGLE=fileURLToPath(new URL('./cm-ai-drive.mjs',import.meta.url));
 const BATCH=fileURLToPath(new URL('./cm-ai-batch-drive.mjs',import.meta.url));
 const REVIEW=fileURLToPath(new URL('./fixtures/codex-review-process.mjs',import.meta.url));

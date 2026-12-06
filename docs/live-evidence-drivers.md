@@ -62,6 +62,8 @@ v2 控制策略 `development:"provider"` 的批次里，`batch.memberDevelopment
 - 请求文件是宿主原样的开发请求（`payload` 含完整 `request`、`prompt`、`codeProject`、`editMode`、`expected`）。
   会话**不直接改代码根**，只回受保护编辑提案，驾驶员原样交回宿主，由宿主核对后应用并跑检查：
   - 完成：`{"status":"succeeded","value":{"outcome":…,"application":…,"retrospective":…,"requirements":…},"edits":[{"path":…,"beforeSha256":…,"content":…}]}`；
+    启用审查对账时，首轮可省略 `value.reviewResponses`，第二轮成功交付须用它逐条回应原 r1
+    的 P0–P2，见 [字段说明](../skills/cm-ai/references/js-host.md)。
   - 业务上做不了（如走查环境不可用）：`{"status":"succeeded","value":{"outcome":"blocked","reason":…,…},"edits":[]}`，任务停在 blocked 等人决定；
   - 传输失败：沿用 `{"status":"failed","code":…}`，不附 `edits`。
 - 会话成员开发的**宿主期限固定 30 分钟**（`host-conversation-execution.mjs` 的会话开发上限），到时由宿主记为

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Fixed, no-provider control entry. Executing adapters are a subsequent slice.
 import fs from 'node:fs';
+import {reviewResultSchemaPath} from '../runtime/js/cm-ai/review-accounting-schema.mjs';
 import {SYMLINK_BASELINE_VERSION} from '../runtime/js/cm-ai/symlink-material.mjs';
 import {assertDeclaredScope} from '../runtime/js/task-scope.mjs';
 import {spawn as spawnChild} from 'node:child_process';
@@ -123,7 +124,7 @@ export async function createCodexExecution(configuration,authority){
         need(!used.has(bound.invocationId),'duplicate_dispatch');used.add(bound.invocationId);
         // The runner journals the worker identity around the spawn (develop-worker).
         const onWorker=typeof control.onWorker==='function'?control.onWorker:null;
-        const worker=codexDeveloperWorker({cwd:config.codeProject,model:config.developerModel,timeoutMs:config.timeoutMs,specsRoot,
+        const worker=codexDeveloperWorker({cwd:config.codeProject,model:config.developerModel,timeoutMs:config.timeoutMs,specsRoot,reviewAccounting:bound.payload.reviewAccounting,
           spawnProcess:(cli,args,options)=>{
             onWorker?.({phase:'spawning'});const child=spawnChild(cli,args,options);
             if(Number.isInteger(child.pid))try{onWorker?.({phase:'started',pid:child.pid});}
@@ -143,7 +144,8 @@ export async function createCodexExecution(configuration,authority){
       }},
     reviewers:[{id:'reviewer',adapterId:'codex-review-adapter',provider:'codex',requestedModel:config.reviewerModel,
       allowed:true,available:true,contexts:['codex-independent-review-1','codex-independent-review-2'],
-      run:(request,control)=>createCodexReviewRun(codexWorker(reviewOptions))(request,control)}],
+      run:(request,control)=>createCodexReviewRun(codexWorker({...reviewOptions,
+        schemaPath:reviewResultSchemaPath(request.payload.reviewAccounting)}))(request,control)}],
     reviewInvocation:{developerThreadId:config.developerContextId,excludedThreadIds:[config.hostContextId],hostContextId:config.hostContextId},
   };
   if(specsRoot!==null){
@@ -606,6 +608,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
           ...(runnerMode==='create'&&(mode!=='create'||process.env.CM_AI_COMPLETION_CHECK_REUSE==='off')?{completionCheckReuse:false}:{}),
           // Same rule for the N6 cadence: an older empty store keeps the historical count.
           ...runnerQaCadence({runnerMode,mode,batchQaCadence}),
+          ...(runnerMode==='create'&&(mode!=='create'||process.env.CM_AI_REVIEW_ACCOUNTING==='off')?{reviewAccounting:false}:{}),
           taskLearning:{feature,hostHandoff:true}})},
       // The entry validates the declaration (single line, with --rerun-blocked-qa) before any durable write.
       entry:{specsDir,codeProject,feature,identity,rerunUnknownQa,rerunBlockedQa,

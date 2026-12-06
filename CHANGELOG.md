@@ -5,7 +5,8 @@
 
 ## 未发布
 
-（暂无）
+- **cm-ai 两轮审查逐条对账（只对新运行）**：首轮审查写明每条阻断问题违反的规则。开发补交时逐条说明修复或异议、验证证据和同类场景的检查结果。第二轮逐条核销后照常审查整个包，决策卡列出仍未解决的问题编号和规则。旧运行沿用创建时的审查合同。创建时设 `CM_AI_REVIEW_ACCOUNTING=off` 可关闭。
+  新建运行由 Claude 审查时，旧的工具预检回执缺少 `review_accounting_v1`，需要为新审查格式做一次本地预检。单任务启动时会自动检测并补做，原回执文件照旧使用，同一运行恢复时读已保存的结果。批次中使用工作树的成员会自动刷新各自的预检缓存，串行成员使用传入的回执。若看到 `tool_preflight_missing` 并提示需要 reviewAccounting v1，请在同一代码根准备单任务运行定义，执行 `node scripts/cm-ai-host.mjs preflight --config RUN.json --review-model MODEL --runtime claude > review-v1.json`，然后用 `--review-config review-v1.json` 再启动。预检时应启用对账。外部模型模式按提示用 `--external-provider claude` 和原模型配置替换模型参数。
 
 ## 0.25.2 — 2026-12-04
 

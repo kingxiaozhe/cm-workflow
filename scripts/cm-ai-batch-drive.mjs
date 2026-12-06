@@ -32,7 +32,7 @@ import {validateRunDefinition} from './cm-ai-run.mjs';
 import {createCmAiBatch} from './cm-ai-batch-run.mjs';
 import {readConversationReviewConfiguration,readConversationProtection} from './cm-ai-host.mjs';
 import {validateCmAiAnswer,developFilename,preflightDevelopDeliveries,baselineScope,inputLimitFrom,
-  applyDevelopEdits,protectedDevelopEdits,developPreview,plannedCheckResults,journalRestBytes,
+  applyDevelopEdits,protectedDevelopEdits,reviewResponseWriteFailure,developPreview,plannedCheckResults,journalRestBytes,
   readDriverControl,controlDevelopAttempts} from './cm-ai-drive.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readRunnerHistory,projectedRunnerStatus,RECHECK_CODES,DOCUMENTATION_SYNC_CODES} from '../runtime/js/cm-ai/durable-runner-state.mjs';
@@ -369,6 +369,7 @@ function preflight(){
           // Q28: decide from what the host will show (projected answer-gap blocks), not the raw replay state.
           attempts=batchDevelopAttempts(projectedRunnerStatus(history,snapshot.records[0].payload.config),key,permissions,control?.policy??null);current=history.state.attempt;
           journal={baseline:snapshot.records[0].payload.baseline,generation:existing[1].generation,
+            reviewAccounting:snapshot.records[0].payload.config.reviewAccounting===1,
             frame:journalRestBytes(snapshot.records)};
         }catch(error){stop(2,`任务 ${key} 无法只读检查恢复存档: ${error.code??error.message}`);}
       }
@@ -389,7 +390,9 @@ function preflight(){
           stop(2,attempt===1?`任务 ${key} 会反问 develop，但答案文件不存在: ${file}`
             :`任务 ${key} 已在第 ${attempt} 轮等待修订，但答案文件不存在: ${file}；读取 .reviews/${task.feature.replace(/^\d+\./,'')}-${task.taskId}-r${attempt-1}.md 的 findings 后写入再 advance`);
         }
-        const value=readJson(file,'develop');validateCmAiAnswer('develop',value,taskRoot);
+        const value=readJson(file,'develop');
+        validateCmAiAnswer('develop',value,taskRoot,{reviewAccounting:journal===null
+          ?process.env.CM_AI_REVIEW_ACCOUNTING!=='off':journal.reviewAccounting===true});
         if(value.status==='succeeded'&&value.edits==='disk')
           stop(2,`任务 ${key} ${path.basename(file)}: 批次驱动暂不支持 edits:"disk"，请使用 answers 文件`);
         if(value.status==='succeeded')for(const target of Object.keys(value.edits))
@@ -474,6 +477,7 @@ async function answerFor(row,answers,paths,control){
     const editOptions={allowSymlinks:row.payload.allowSymlinks===true,specsRoot:loaded.bundle.batch.specsDir,codeProjects:row.payload.codeProjects};
     if(row.payload.editMode==='protected-text-v1')return {status:'succeeded',value:value.value,
       edits:protectedDevelopEdits(value.edits,root,cwd,row.payload.expected,editOptions)};
+    const failure=reviewResponseWriteFailure(value.value,row.payload.request);if(failure)return failure;
     applyDevelopEdits(value.edits,root,cwd,row.payload.request.payload.scope,editOptions);
     return {status:'succeeded',value:value.value};
   }

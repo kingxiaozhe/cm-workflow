@@ -28,6 +28,8 @@ import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs'
 // An exported CM_NOTIFY_OFF silences every notice; these fixtures expect notices on
 // (review 2026-11-17). Tests of the switch itself set it explicitly.
 delete process.env.CM_NOTIFY_OFF;
+// Keep these pre-accounting verdict and recovery fixtures on their original contract.
+process.env.CM_AI_REVIEW_ACCOUNTING='off';
 
 // Native V3 runner fixtures require Node 24.14+ on macOS/Linux. Preserve the
 // suite's existing explicit platform gate; only CLI fixtures spawn POSIX shims.
@@ -593,7 +595,7 @@ async function runnerFixture(t,fn,{timeoutMs=1000,reviewTimeoutMs,reviewerProvid
     reviewInvocation:{developerThreadId:'actual-developer',excludedThreadIds:['actual-main'],
       ...(reviewTimeoutMs===undefined?{}:{timeoutMs:reviewTimeoutMs})}};
   // Mirrors the run entry's creation escape hatch (withFreshCompletionChecks).
-  const make=(mode,extra={})=>createTaskRunner({...options,reviewInvocation:{...options.reviewInvocation,...extra},persistence:{store,mode,version:3},
+  const make=(mode,extra={})=>createTaskRunner({...options,reviewAccounting:false,reviewInvocation:{...options.reviewInvocation,...extra},persistence:{store,mode,version:3},
     ...(process.env.CM_AI_COMPLETION_CHECK_REUSE==='off'?{completionCheckReuse:false}:{})});
   const reopen=(extra={})=>{store.close();store=openTaskExecutionStore({...owner,create:false});return make('resume',extra);};
   // Simulate a host that died right after the last record of this type.
@@ -660,7 +662,7 @@ test('#20 the real host passes the raised review bound from review-config into t
   const {createConversationExecution}=await import('../runtime/js/cm-ai/host-conversation-execution.mjs');
   const {openControlRun,readRunDefinition}=await import('./cm-ai-run.mjs');
   const {readConversationReviewConfiguration}=await import('./cm-ai-host.mjs');
-  const env={PATH:process.env.PATH,CM_WORKFLOW_HOME:process.env.CM_WORKFLOW_HOME,CM_WORKFLOW_LOG_HOME:process.env.CM_WORKFLOW_LOG_HOME};
+  const env={PATH:process.env.PATH,CM_AI_REVIEW_ACCOUNTING:'off',CM_WORKFLOW_HOME:process.env.CM_WORKFLOW_HOME,CM_WORKFLOW_LOG_HOME:process.env.CM_WORKFLOW_LOG_HOME};
   process.env.PATH=path.join(f.root,'bin')+path.delimiter+process.env.PATH;
   process.env.CM_WORKFLOW_HOME=path.join(f.root,'home');process.env.CM_WORKFLOW_LOG_HOME=path.join(f.root,'logs');
   t.after(()=>{for(const [key,value] of Object.entries(env))if(value===undefined)delete process.env[key];else process.env[key]=value;});

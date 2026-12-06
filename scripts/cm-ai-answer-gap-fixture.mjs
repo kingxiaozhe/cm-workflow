@@ -11,6 +11,9 @@ import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 
+// Keep the original developer/reviewer envelopes for answer-gap recovery tests.
+process.env.CM_AI_REVIEW_ACCOUNTING='off';
+
 export const learning={outcome:'implemented',application:{status:'no_relevant_lesson',note:null},
   retrospective:{status:'no_new_lesson',candidates:[],reason:null}};
 export function gapFixture(t,name='gap'){

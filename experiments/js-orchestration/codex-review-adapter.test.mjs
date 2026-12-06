@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {codexReviewResultSchemaPath as schemaPath} from '../../runtime/js/cm-ai/index.mjs';
+import {reviewResultSchemaPath} from '../../runtime/js/cm-ai/review-accounting-schema.mjs';
 import {buildCodexReviewPrompt,createCodexReviewRun} from './codex-review-adapter.mjs';
 import {buildClaudeReviewPrompt} from '../../runtime/js/cm-ai/claude-review-adapter.mjs';
 import {reviewResult} from './review-runner.mjs';
@@ -92,7 +92,7 @@ function fakeReviewProcess(seen,{incomplete=false,pending=false,dualFailure=fals
       }else if(!incomplete){
         const marker='\n<cm-review-data-json>\n',data=JSON.parse(prompt.slice(prompt.indexOf(marker)+marker.length));
         const result={verdict:'approved',packageDigest:data.reviewPackage.packageDigest,
-          examinedPaths:data.examinedPaths,findings:[],summary:'Synthetic zero-findings review'};
+          examinedPaths:data.examinedPaths,findings:[],summary:'Synthetic zero-findings review',resolutions:null};
         child.stdout.write(`${JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(result)}})}\n`);
         child.stdout.write(`${JSON.stringify({type:'turn.completed'})}\n`);close(0);
       }else close(1,'SIGTERM');
@@ -112,6 +112,7 @@ async function wiredFixture(run,{incomplete=false,pending=false,dualFailure=fals
     fingerprints:{workflow:digest('wired-review'),config:digest('fixture'),inputs:digest('original')},create:true};
   let started;const seen={spawns:0,started:new Promise(resolve=>{started=resolve;})};
   let store=openTaskExecutionStore(owner);seen.store=()=>store;seen.markStarted=started;
+  const schemaPath=reviewResultSchemaPath(1);
   assert(fs.statSync(schemaPath).isFile());
   const workerOptions={cwd:temp,model:'fixture-model'},worker=codexWorker({...workerOptions,schemaPath,cli:'/must-not-run',
     timeoutMs,promptTransport:'stdin',preflight:{passed:true,cli_model:workerOptions.model,
@@ -169,8 +170,12 @@ test('observed error then turn.failed is one durable retryable failure without c
 },{dualFailure:true}));
 
 test('explicit cancellation reaches the wired worker and remains durable across resume',()=>wiredFixture(async f=>{
-  let runner=f.make();await runner.executeEffect(f.effect('develop'));const pending=runner.executeEffect(f.effect('review'));
-  await f.seen.started;runner.cancel();const end=await pending;
+  let runner=f.make();
+  assert.equal((await runner.executeEffect(f.effect('develop'))).state,'awaiting_review');
+  const pending=runner.executeEffect(f.effect('review'));
+  const first=await Promise.race([f.seen.started.then(()=>null),pending]);
+  assert.equal(first,null,'Review finished before the worker started');
+  runner.cancel();const end=await pending;
   assert.deepEqual([end.state,end.code],['cancelled','cancelled']);assert.equal(f.seen.spawns,1);
   assert.equal(end.reviewInvocation.result.outcome,'cancelled');assert.equal(end.reviewInvocation.result.reconciliationRequired,true);
   assert.equal(end.receipt,null);runner=f.reopen();assert.deepEqual(runner.status(),end);assert.equal(f.seen.spawns,1);

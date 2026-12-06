@@ -120,7 +120,7 @@ test('real legacy init without closeout resumes byte-identically; explicit activ
   const store=openTaskExecutionStore({tasksPath:path.join(f.specsDir,f.feature,'tasks.md'),feature:'fixture',specsRoot:f.specsDir,
     identity:{repositoryId:identity.repositoryId,runId:identity.runId},create:true,
     fingerprints:{workflow:digest('cm-ai-host-execution-v1'),config:digest(material),inputs:digest({feature:f.feature,task:identity.taskId})}});
-  try{createCmAiHost({runner:{root:f.codeProject,identity,scope:f.definition.scope,requirements:[],specification:{specsRoot:f.specsDir,feature:f.feature},
+  try{createCmAiHost({runner:{reviewAccounting:false,root:f.codeProject,identity,scope:f.definition.scope,requirements:[],specification:{specsRoot:f.specsDir,feature:f.feature},
     excludedContexts:execution.excludedContexts,developer:execution.developer,reviewers:execution.reviewers,reviewInvocation:execution.reviewInvocation,
     check:()=>[],timeoutMs:1000,taskCompletion:{reviewsDir:path.join(f.specsDir,'.reviews'),handoffs:[1,2].map(n=>path.join(f.specsDir,'.reviews',`fixture-T-001-a${n}-handoff.json`))},
     taskLearning:{feature:f.feature,hostHandoff:true},persistence:{store,mode:'create',version:3}},entry:{specsDir:f.specsDir,codeProject:f.codeProject,

@@ -1,3 +1,5 @@
+import {reviewAccountingEnabled,validateReviewResponses} from './review-accounting.mjs';
+import {DEVELOPER_REVIEW_ACCOUNTING} from './review-accounting-schema.mjs';
 // Approved bootstrap instruction task, inside the original develop effect.
 // A factory capability owns only init's fixed paths; never a developer grant.
 import fs from 'node:fs';
@@ -179,10 +181,14 @@ export function createHostBootstrap({definition,workflowRoot,selection,bridge,al
       for(const file of originals)need(sha(readCmInitSource(data.codeProject,file.path))===sha(file.bytes),'bootstrap_instruction_conflict');
     };
     let response=null;
+    const accounting=reviewAccountingEnabled(request.payload);
+    const instructionAccounting=accounting&&mode==='instructions';
+    const accountInVerification=instructionAccounting&&businessScope.length===0;
     if(businessScope.length){
       const {requestDigest,...body}=request;
       const scoped=requestFor({...body,payload:{...request.payload,scope:businessScope,
-        requirements:[...request.payload.requirements,...bootstrapRequirements.files]}});
+        requirements:[...request.payload.requirements,...bootstrapRequirements.files],
+        ...(instructionAccounting?{reviewResponseScope:data.scope}:{})}});
       readDeveloperRequest(scoped,request.provider);
       response=terminalFor(await develop(scoped,control),scoped);
       if(response.status!=='succeeded')return terminalFor(response,request);
@@ -208,8 +214,11 @@ export function createHostBootstrap({definition,workflowRoot,selection,bridge,al
     need(inspection.status==='structurally_checked','bootstrap_generation_blocked');
     const verified=json(await bridge.call('init_verify',{project:data.codeProject,selection:choice,documents,
       inspection,categories,learningInput:request.payload.learningInput,
-      instructions:'Verify every generated instruction against the approved bootstrap selection and current project. Do not write files, install or dispatch providers. Return {checks,constraintChanges,application,retrospective}; checks use status/evidence. Application and retrospective use the original developer Learning response fields. Unverified assertions block. This is host verification, not independent Review.'},control.signal));
-    shape(verified,['checks','constraintChanges','application','retrospective']);shape(verified.checks,categories);
+      instructions:'Verify every generated instruction against the approved bootstrap selection and current project. Do not write files, install or dispatch providers. Return {checks,constraintChanges,application,retrospective}; checks use status/evidence. Application and retrospective use the original developer Learning response fields. Unverified assertions block. This is host verification, not independent Review.'
+        +(accountInVerification?DEVELOPER_REVIEW_ACCOUNTING:''),
+      ...(accountInVerification?{reviewAccounting:1,priorReview:request.payload.priorReview,scope:data.scope}:{})},control.signal));
+    shape(verified,['checks','constraintChanges','application','retrospective',
+      ...(accountInVerification&&Object.hasOwn(verified,'reviewResponses')?['reviewResponses']:[])]);shape(verified.checks,categories);
     const unverified=[];
     for(const name of categories){const check=verified.checks[name];shape(check,['status','evidence']);
       need(typeof check.status==='string'&&typeof check.evidence==='string','bootstrap_verification_blocked');
@@ -229,6 +238,17 @@ export function createHostBootstrap({definition,workflowRoot,selection,bridge,al
         result:{code:'bootstrap_verification_failed',reason:'bootstrap_verification_failed'}},request);
     }
     need(Array.isArray(verified.constraintChanges)&&verified.constraintChanges.length===0,'bootstrap_constraint_confirmation_required');
+    let reviewResponses=response?.result?.reviewResponses??null;
+    if(accountInVerification)try{
+      reviewResponses=validateReviewResponses({outcome:'implemented',reviewResponses:verified.reviewResponses},request.payload);
+    }
+    catch(error){
+      if(error.code!=='review_response_invalid')throw error;
+      return terminalFor({version:1,invocationId:request.invocationId,contextId:request.contextId,provider:request.provider,
+        effectiveModel:response?.effectiveModel??'host-bootstrap',status:'failed',accepted:true,
+        ...(response?.providerThreadId?{providerThreadId:response.providerThreadId}:{}),
+        result:{code:error.code,reason:error.reason}},request);
+    }
     const learning=request.payload.learningInput;
     need(learning?.feature===data.feature,'bootstrap_learning_required');
     shape(verified.application,['status','note']);shape(verified.retrospective,['status','candidates','reason']);
@@ -261,7 +281,7 @@ export function createHostBootstrap({definition,workflowRoot,selection,bridge,al
     return terminalFor({version:1,invocationId:request.invocationId,contextId:request.contextId,provider:request.provider,
       effectiveModel:response?.effectiveModel??'host-bootstrap',status:'succeeded',accepted:true,
       ...(response?.providerThreadId?{providerThreadId:response.providerThreadId}:{}),
-      result:{outcome:'implemented',application,retrospective,bootstrap}},request);
+      result:{outcome:'implemented',application,retrospective,bootstrap,...(accounting?{reviewResponses}:{})}},request);
   }};
   freeze(capability);capabilities.set(capability,configuration);return capability;
 }

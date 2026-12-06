@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {assignShards, readWeights} from './ci-test-shards.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const accountingFixture = 'scripts/cm-ai-review-accounting.test.mjs';
 export const nativeTests = Object.freeze([
   'scripts/cm-ai-batch-host.test.mjs',
   'scripts/cm-ai-bootstrap.test.mjs',
@@ -29,6 +30,8 @@ export function inventory(repo = root) {
   if (native.length !== 9 || new Set(native).size !== 9) throw new Error('native inventory must contain exactly nine unique tests');
   for (const file of native) if (!all.includes(file)) throw new Error(`missing native test: ${file}`);
   const ordinary = all.filter(file => !native.includes(file));
+  if (all.includes('scripts/cm-test-suite.test.mjs') && !ordinary.includes(accountingFixture))
+    throw new Error(`missing ordinary test: ${accountingFixture}`);
   const combined = [...ordinary, ...native];
   if (new Set(combined).size !== all.length || combined.length !== all.length ||
       combined.some(file => !all.includes(file))) throw new Error('test groups must cover scripts tests exactly once');
@@ -55,7 +58,9 @@ async function runTests(files, concurrency) {
   const handlers = new Map();
   try {
     child = spawn(process.execPath, args, {cwd: root, stdio: 'inherit', detached: process.platform !== 'win32',
-      env: {...process.env, CM_WORKFLOW_HOME: workflowHome, CM_WORKFLOW_LOG_HOME: logHome}});
+      // Existing synthetic host answers exercise their original wire contract.
+      // The accounting fixture explicitly launches both creation choices.
+      env: {CM_AI_REVIEW_ACCOUNTING: 'off', ...process.env, CM_WORKFLOW_HOME: workflowHome, CM_WORKFLOW_LOG_HOME: logHome}});
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
       const handler = () => {
         requestedSignal ??= signal;

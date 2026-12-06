@@ -1,3 +1,4 @@
+import {reviewAccountingEnabled,reviewAccountingPayload,reviewResponseRetryable,validateReviewResponses,checkReviewResponseEvidence} from './review-accounting.mjs';
 import {reviewPackageVersion} from './symlink-material.mjs';
 import {packageMaterialEligible,resolveCheckpointPackage} from './checkpoint-package-material.mjs';
 import {validateIntegrationRecord} from './reviewed-integration.mjs';
@@ -40,8 +41,9 @@ const same=(a,b)=>need(digest(a)===digest(b),'runner_history_mismatch');
 const prefix=(a,b)=>{need(b.length>=a.length,'runner_history_mismatch');same(a,b.slice(0,a.length));};
 const uuid=s=>need(typeof s==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(s),'runner_session');
 const states=['ready','awaiting_review','approved','changes_requested','fixture_completed','blocked','unknown','cancelled','pending_review'];
-export const stageAllowed=(kind,state,code=null,reviewVerdict=null)=>
-  kind==='develop'&&state==='blocked'&&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout','develop_answer_invalid',...RECHECK_CODES,DEVELOP_REDO_CODE,DISPATCH_RETRY_CODE,DEVELOP_INTERRUPTED_CODE,...DOCUMENTATION_SYNC_CODES].includes(code)
+export const stageAllowed=(kind,state,code=null,reviewVerdict=null,calls=[])=>
+  kind==='develop'&&state==='blocked'&&code==='review_response_invalid'&&reviewResponseRetryable(calls)
+  ||kind==='develop'&&state==='blocked'&&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout','develop_answer_invalid',...RECHECK_CODES,DEVELOP_REDO_CODE,DISPATCH_RETRY_CODE,DEVELOP_INTERRUPTED_CODE,...DOCUMENTATION_SYNC_CODES].includes(code)
   ||kind==='review'&&state==='pending_review'&&REVIEW_RETRY_CODES.includes(code)
   ||kind==='complete'&&state==='blocked'&&(['completion_checks_changed','completion_package_changed',COMPLETE_RECHECK_CODE].includes(code)
     ||code==='review_package_changed'&&reviewVerdict==='approved')
@@ -553,7 +555,7 @@ export const effectSlotFree=(kind,cache,calls,recheckEffects=[],rework=null,effe
 };
 export const verificationBlockCount=(cache,recheckEffects=[])=>cache.filter(entry=>entry.effect.kind==='develop'
   &&entry.result?.state==='blocked'
-  &&['verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout'].includes(entry.result?.code)
+  &&['review_response_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','bootstrap_instruction_conflict','develop_call_timeout'].includes(entry.result?.code)
   ||developTimeoutEffect(entry)||developAnswerInvalidEffect(entry)||developRecheckSource(entry)||developRedoSource(entry)||developDispatchFailedEffect(entry)
   ||documentationSyncSource(entry)||recheckEffects.includes(entry.effect.id)).length;
 // A delivery is only worth starting while it could still be reviewed: its own
@@ -565,7 +567,7 @@ export const verificationBlockCount=(cache,recheckEffects=[])=>cache.filter(entr
 // the rule true for blocks that could stop before their developer call.)
 export const developBudget=(s,recheckEffects=[])=>({calls:countedCalls(s.calls,s.cache),effects:completedEffectCount(s.cache,s.calls,recheckEffects)});
 export const developBudgetExhausted=(s,recheckEffects=[],rework=null,continuation=null)=>{
-  if(!stageAllowed('develop',s.state,s.code,s.priorReview?.verdict))return false;
+  if(!stageAllowed('develop',s.state,s.code,s.priorReview?.verdict,s.calls))return false;
   // A re-check makes no developer call: only its review needs one.
   const used=developBudget(s,recheckEffects),calls=RECHECK_CODES.includes(s.code)?1:2;
   const credit=rework&&s.attempt===2&&s.state==='blocked'
@@ -792,7 +794,7 @@ export function initialRunnerState(config,session,version=1) {
   return {state:config.reviewers.some(r=>r.allowed&&r.available)?'ready':'pending_review',code:null,attempt:1,session,sequence:0,
     reviewPackage:null,currentChecks:null,receipt:null,receipts:[],calls:[],cache:[],priorReview:null,cancelAfterCommit:false,workflowError:null,cancellationRequested:false,
     ...(version>=2?{taskCommit:null}:{}),...(version===3?{reviewInvocation:null}:{}),
-    ...(Object.hasOwn(config,'taskLearning')?{learningResult:null}:{})};
+    ...(Object.hasOwn(config,'taskLearning')?{learningResult:null}:{}),...(reviewAccountingEnabled(config)?{reviewResponses:null}:{})};
 }
 // 当前会话运行的单次调用期限（--call-timeout-minutes，30–60 分钟）只管等多久、不授予能力：
 // 恢复时允许与创建时不同，其余字段仍须逐字节一致。受保护配置与外部模型运行的期限由其已授权配置决定，不放宽。
@@ -876,7 +878,8 @@ function callRequest(call,adapter,contextId,role,payload,identity,session,index)
     shape(call.failureResult,['code','reason',...(Object.hasOwn(call.failureResult,'retryable')?['retryable']:[])]);
     if(Object.hasOwn(call.failureResult,'retryable'))need(call.failureResult.retryable===true
       &&call.failureResult.code==='invalid_result'&&adapter.requestedModel==='current-session','runner_call');
-    need(['invalid_result','protected_edit_stale','bootstrap_verification_failed'].includes(call.failureResult.code),'runner_call');id(call.failureResult.reason);
+    need(['invalid_result','protected_edit_stale','bootstrap_verification_failed','review_response_invalid'].includes(call.failureResult.code),'runner_call');id(call.failureResult.reason);
+    if(call.failureResult.code==='review_response_invalid')need(reviewAccountingEnabled(payload),'runner_call');
     if(call.failureResult.code==='bootstrap_verification_failed')need(call.failureResult.reason===call.failureResult.code,'runner_call');
     same(call.resultDigest,digest(call.failureResult));
   }else if(['failed','unavailable','auth_required','permission_denied'].includes(call.terminal))same(call.resultDigest,digest(null));
@@ -887,12 +890,12 @@ function callRequest(call,adapter,contextId,role,payload,identity,session,index)
 // Supersession context (never a verdict) rides only in attempt-1 develop and
 // review requests, so it is bound by their request digests on replay.
 export const supersededReviewPayload=(carried,attempt)=>carried&&attempt===1?{supersededReview:carried}:{};
-function reviewRequest(before,config,session,carried=null) {
+function reviewRequest(before,config,session,carried=null,continuation=null) {
   const reviewer=config.reviewers[0];
   return requestFor({invocationId:`${session}.${before.sequence+1}`,identity:{...config.identity,attempt:before.attempt},
     role:'reviewer',provider:reviewer.provider,requestedModel:reviewer.requestedModel,
     contextId:reviewer.contexts[before.attempt-1],payload:{reviewPackage:before.reviewPackage,priorReview:before.priorReview,
-      ...supersededReviewPayload(carried,before.attempt)}});
+      ...reviewAccountingPayload(config,continuation),...supersededReviewPayload(carried,before.attempt)}});
 }
 function grantBody(grant) {
   const {grantDigest,...body}=grant;return body;
@@ -914,11 +917,11 @@ export function validateReviewDispatchGrant(raw,expected) {
   need(expected.hostContextIds.includes(grant.hostContextId),'runner_grant');
   need(digest(grantBody(grant))===grant.grantDigest,'runner_grant');return grant;
 }
-function readRegistration(p,before,effect,config,session,carried=null) {
+function readRegistration(p,before,effect,config,session,carried=null,continuation=null) {
   need(!Object.hasOwn(p,'grant')&&!Object.hasOwn(p,'authorizationAt'),'runner_invocation');
   shape(p,['version','protocol','type','effectId','reviewerId','adapterId','requestDigest','registeredAt','binding']);
   need(p.effectId===effect.id,'runner_invocation');
-  const request=reviewRequest(before,config,session,carried),reviewer=config.reviewers[0],binding=json(p.binding);
+  const request=reviewRequest(before,config,session,carried,continuation),reviewer=config.reviewers[0],binding=json(p.binding);
   shape(binding,['adapterId','invocationId','requestDigest','identity','reviewerId','logicalContextId','packageDigest','hostContextId']);
   id(binding.hostContextId);need(Number.isSafeInteger(p.registeredAt),'runner_invocation');
   need([config.reviewInvocation.developerThreadId,...config.reviewInvocation.excludedThreadIds].includes(binding.hostContextId),'runner_invocation');
@@ -991,11 +994,11 @@ function invocationCall(call,registration,started,result,before) {
     &&before.sequence+1===Number(request.invocationId.split('.').at(-1)),'runner_call');
 }
 function checkpoint(before,raw,effect,config,original,session,controls,version=1,taskCommit=null,invocation=null,carried=null,documentation=null,recheckEffects=[],rework=null,continuation=null) {
-  const s=json(raw,LIMIT);
+  const s=json(raw,LIMIT),accounting=reviewAccountingEnabled(config),accountingPayload=reviewAccountingPayload(config,continuation);
   shape(s,['state','code','attempt','session','sequence','reviewPackage','currentChecks','receipt','receipts','calls','cache',
     ...(Object.hasOwn(s,'reason')?['reason']:[]),
     'priorReview','cancelAfterCommit','workflowError','cancellationRequested',...(version>=2?['taskCommit']:[]),...(version===3?['reviewInvocation']:[]),
-    ...(Object.hasOwn(config,'taskLearning')?['learningResult']:[])]);
+    ...(Object.hasOwn(config,'taskLearning')?['learningResult']:[]),...(accounting?['reviewResponses']:[])]);
   if(Object.hasOwn(s,'reason'))need(s.reason===null||typeof s.reason==='string'&&s.reason.length<=JOURNAL_REASON_LIMIT
     &&!/\r|\n|\0/.test(s.reason),'runner_diagnostic');
   if(version>=2){
@@ -1026,6 +1029,7 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
   const added=s.calls.slice(before.calls.length),identity={...config.identity,attempt:before.attempt};
   let accepted=null,expectedState=null,expectedCode=null,expectedAttempt=before.attempt;
   if(effect.kind!=='develop'&&Object.hasOwn(config,'taskLearning'))same(s.learningResult,before.learningResult);
+  if(effect.kind!=='develop'&&accounting)same(s.reviewResponses,before.reviewResponses);
   if(effect.kind==='develop') {
     need(added.length<=1 && s.receipts.length===before.receipts.length,'runner_develop');same(s.receipt,null);same(s.priorReview,before.priorReview);
     // A re-check (develop-recheck) dispatches no developer: it keeps the Learning
@@ -1034,9 +1038,19 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
     if(recheck){need(added.length===0&&before.learningResult!=null&&before.calls.at(-1)?.terminal==='succeeded','runner_develop');
       same(s.learningResult,before.learningResult);}
     const developerCall=recheck?before.calls.at(-1):added[0];
+    let responseField={};
+    if(accounting){
+      if(recheck||added.length===0)same(s.reviewResponses,before.reviewResponses);
+      else if(developerCall?.terminal!=='succeeded'||!reviewAccountingEnabled(accountingPayload))same(s.reviewResponses,null);
+      if(developerCall?.terminal==='succeeded'&&reviewAccountingEnabled(accountingPayload)){
+        validateReviewResponses({outcome:'implemented',reviewResponses:s.reviewResponses},
+          {...accountingPayload,priorReview:before.priorReview,scope:config.scope});
+        responseField={reviewResponses:s.reviewResponses};
+      }
+    }
     if(added.length)callRequest(added[0],config.developer,config.developer.contextId,'developer',{
       scope:config.scope,requirements:original.files.filter(f=>config.requirements.includes(f.path)),priorReview:before.priorReview,
-      ...supersededReviewPayload(carried,before.attempt),
+      ...accountingPayload,...supersededReviewPayload(carried,before.attempt),
       ...(Object.hasOwn(original,'specification')?{specification:original.specification}:{}),
       ...(Object.hasOwn(effect,'learningInput')?{learningInput:effect.learningInput}:{})
     },identity,session,before.calls.length+1);
@@ -1053,7 +1067,9 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
     // A live-session init_verify that did not pass: the host wrote nothing, and
     // the develop keeps exactly the Learning/bootstrap evidence it started from.
     const verificationFailed=added[0]?.terminal==='failed'&&added[0].failureResult?.code==='bootstrap_verification_failed';
-    if(verificationFailed){
+    const bootstrapResponseFailed=config.bootstrap?.mode==='instructions'
+      &&added[0]?.failureResult?.code==='review_response_invalid';
+    if(verificationFailed||bootstrapResponseFailed){
       need(config.bootstrap?.mode==='instructions'&&Object.hasOwn(config,'taskLearning')
         &&['blocked','cancelled'].includes(s.state),'runner_learning');
       same(s.learningResult,before.learningResult);
@@ -1086,7 +1102,7 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
           {learningInput:effect.learningInput,retrospective:s.learningResult.retrospective});
         need((recheck||added.length===1)&&developerCall?.terminal==='succeeded','runner_learning');
         same(developerCall.resultDigest,digest({outcome:'implemented',...(hasApplication?{application}:{}),
-          retrospective:s.learningResult.retrospective,...(hasBootstrap?{bootstrap:s.learningResult.bootstrap}:{})}));
+          retrospective:s.learningResult.retrospective,...(hasBootstrap?{bootstrap:s.learningResult.bootstrap}:{}),...responseField}));
         if(writeback.outcome==='writeback_pending'){
           expectedState='blocked';expectedCode='learning_writeback_pending';
         }
@@ -1102,11 +1118,12 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
       const developerResult=Object.hasOwn(config,'taskLearning')
         ?{outcome:'implemented',...(s.learningResult&&Object.hasOwn(s.learningResult,'application')
           ?{application:s.learningResult.application}:{}),retrospective:s.learningResult?.retrospective,
-          ...(s.learningResult?.bootstrap?{bootstrap:s.learningResult.bootstrap}:{})}:{outcome:'implemented'};
+          ...(s.learningResult?.bootstrap?{bootstrap:s.learningResult.bootstrap}:{}),...responseField}:{outcome:'implemented',...responseField};
       need((recheck||added.length===1) && developerCall?.terminal==='succeeded' && developerCall.resultDigest===digest(developerResult),'runner_develop');
       if(Object.hasOwn(config,'taskLearning'))need(s.learningResult!==null
         &&s.learningResult.writeback.outcome!=='writeback_pending','runner_learning');
       packageLink(s.reviewPackage,original,before.attempt,s.currentChecks);
+      if(reviewAccountingEnabled(accountingPayload))checkReviewResponseEvidence(s.reviewPackage,identity,s.reviewResponses);
       if(Object.hasOwn(config,'taskLearning'))validateTaskLearningReviewPackage(s.reviewPackage,
         s.learningResult.writeback,effect.learningInput,s.learningResult.bootstrap??null,config.bootstrap??null);
       expectedState='awaiting_review';
@@ -1141,7 +1158,11 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
       expectedState='blocked';expectedCode=s.code;
     }
     if(added[0] && ['failed','unavailable','auth_required','permission_denied'].includes(added[0].terminal)) {
-      expectedState='blocked';expectedCode=invalidDeveloperCall(added[0])
+      if(added[0].failureResult?.code==='review_response_invalid'&&s.code==='review_response_invalid'){
+        need(reviewAccountingEnabled(accountingPayload),'runner_review_response');
+        same(s.reason,added[0].failureResult.reason);
+      }
+      expectedState='blocked';expectedCode=added[0].failureResult?.code==='review_response_invalid'?'review_response_invalid':invalidDeveloperCall(added[0])
         ?'developer_result_invalid':['protected_edit_stale','bootstrap_verification_failed'].includes(added[0].failureResult?.code)
           ?added[0].failureResult.code:added[0].terminal;
     }
@@ -1164,7 +1185,7 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
       expectedState='blocked';expectedCode='spec_drift';
     }else if(invocation.result.outcome==='observed'){
       need(s.receipts.length===before.receipts.length+1,'runner_receipt');
-      const rawReceipt=s.receipts.at(-1),result=reviewResult(invocation.result.inspection.review,before.reviewPackage);
+      const rawReceipt=s.receipts.at(-1),result=reviewResult(invocation.result.inspection.review,before.reviewPackage,invocation.registration.request.payload);
       accepted=reviewReceipt({request:invocation.registration.request,call:added[0],result,
         reviewPackage:before.reviewPackage,developerProvider:config.developer.provider,fallbackReasons:[]});
       same(rawReceipt,accepted);same(s.receipt,accepted);same(s.priorReview,result);
@@ -1301,8 +1322,9 @@ function checkpoint(before,raw,effect,config,original,session,controls,version=1
 function completionConfig(config,version){
   shape(config,['root','identity','scope','requirements','excludedContexts','timeoutMs','developer','reviewers','completion',
     ...(version===3?['reviewInvocation']:[]),...(Object.hasOwn(config,'taskLearning')?['taskLearning']:[]),
-    ...['bootstrap','codeProjectPaths','knowledgeCloseout','externalModels','executionPolicy','controlPolicy','parallelSelection','completionCheckReuse','qaCadence'].filter(key=>Object.hasOwn(config,key))]);
+    ...['bootstrap','codeProjectPaths','knowledgeCloseout','externalModels','executionPolicy','controlPolicy','parallelSelection','completionCheckReuse','qaCadence','reviewAccounting'].filter(key=>Object.hasOwn(config,key))]);
   if(Object.hasOwn(config,'completionCheckReuse'))need(config.completionCheckReuse==='reviewed-unchanged-v1'&&version===3,'runner_config');
+  if(Object.hasOwn(config,'reviewAccounting'))need(reviewAccountingEnabled(config)&&version===3,'runner_config');
   if(Object.hasOwn(config,'qaCadence'))need(config.qaCadence==='feature-v1'&&version===3,'runner_config');
   if(Object.hasOwn(config,'controlPolicy')){same(config.controlPolicy,readControlPolicy(config.controlPolicy));need(version===3,'runner_version');}
   if(Object.hasOwn(config,'parallelSelection')){
@@ -1483,7 +1505,7 @@ export function readRunnerHistory(raw,config,version=1) {
       // material verify against re-approved sources (specification-material.mjs).
       shape(p,[...common,'record']);
       need(r.kind==='result'&&pending===null&&Object.hasOwn(original,'specification')
-        &&['develop','review','complete'].some(kind=>stageAllowed(kind,state.state,state.code,state.priorReview?.verdict)),
+        &&['develop','review','complete'].some(kind=>stageAllowed(kind,state.state,state.code,state.priorReview?.verdict,state.calls)),
       'spec_rebind_invalid');
       readSpecificationRebind(p.record,{taskId:config.identity.taskId,boundDigest:digest(original.specification)});
     } else if(version===3&&p.type==='evidence-superseded') {
@@ -1500,6 +1522,8 @@ export function readRunnerHistory(raw,config,version=1) {
       need(typeof p.at==='string'&&Number.isFinite(Date.parse(p.at))&&new Date(p.at).toISOString()===p.at,
         'bootstrap_review_recovery_unavailable');
       packageLink(p.reviewPackage,original,state.attempt,state.currentChecks);
+      if(reviewAccountingEnabled(reviewAccountingPayload(config,reviewContinuation)))
+        checkReviewResponseEvidence(p.reviewPackage,{...config.identity,attempt:state.attempt},state.reviewResponses);
       validateTaskLearningReviewPackage(p.reviewPackage,state.learningResult.writeback,
         state.cache.at(-1).effect.learningInput,state.learningResult.bootstrap,config.bootstrap);
       state.reviewPackage=readReviewPackage(p.reviewPackage);
@@ -1518,7 +1542,7 @@ export function readRunnerHistory(raw,config,version=1) {
       if(e.kind==='develop'&&Object.hasOwn(config,'taskLearning'))need(Object.hasOwn(e,'learningInput'),'runner_learning');
       if(Object.hasOwn(e,'learningInput')){need(e.kind==='develop'&&Object.hasOwn(config,'taskLearning'),'runner_learning');
         validTaskLearningInput(e.learningInput,e.identity,config.taskLearning.feature);}
-      same(e.identity,{...config.identity,attempt:state.attempt});need(e.version===1 && stageAllowed(e.kind,state.state,state.code,state.priorReview?.verdict),'runner_stage');
+      same(e.identity,{...config.identity,attempt:state.attempt});need(e.version===1 && stageAllowed(e.kind,state.state,state.code,state.priorReview?.verdict,state.calls),'runner_stage');
       need(effectSlotFree(e.kind,state.cache,state.calls,developRecheckEffects,developmentRework,e.id,state,reviewContinuation) && !state.cache.some(c=>c.effect.id===e.id),'runner_cache');
       // After a continuation grant, replay applies the same reserve-a-review-slot rule as
       // live dispatch: a delivery that could no longer be reviewed is refused (review r1 of
@@ -1546,7 +1570,7 @@ export function readRunnerHistory(raw,config,version=1) {
       joinedHosts.push(p.hostContextId);joinedForInvocation=true;
     } else if(version===3&&p.type==='review-invocation-registered') {
       need(r.kind==='intent'&&pending?.kind==='review'&&!invocation.registration,'runner_invocation');
-      invocation.registration=readRegistration(p,beforeIntent,pending,reviewConfig(),session,supersession?.carriedReview??null);
+      invocation.registration=readRegistration(p,beforeIntent,pending,reviewConfig(),session,supersession?.carriedReview??null,reviewContinuation);
       registrationRecord=r;
     } else if(version===3&&p.type==='review-invocation-started') {
       need(r.kind==='result'&&invocation.registration&&!invocation.started&&!invocation.result,'runner_invocation');
@@ -1860,7 +1884,7 @@ export function readRunnerHistory(raw,config,version=1) {
           role:'developer',provider:config.developer.provider,requestedModel:config.developer.requestedModel,
           contextId:config.developer.contextId,payload:{scope:config.scope,
             requirements:original.files.filter(f=>config.requirements.includes(f.path)),priorReview:state.priorReview,
-            ...supersededReviewPayload(supersession?.carriedReview??null,state.attempt),
+            ...reviewAccountingPayload(config,reviewContinuation),...supersededReviewPayload(supersession?.carriedReview??null,state.attempt),
             ...(Object.hasOwn(original,'specification')?{specification:original.specification}:{}),
             ...(Object.hasOwn(pending,'learningInput')?{learningInput:pending.learningInput}:{})}});
         state.calls.push({invocationId:request.invocationId,contextId:config.developer.contextId,provider:config.developer.provider,

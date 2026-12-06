@@ -53,7 +53,7 @@ async function fixture(fn,{reviewRun,times,timeoutMs=1000,provider='codex'}={}) 
     reviewInvocation:{developerThreadId:'actual-developer',excludedThreadIds:['actual-main']}};
   const make=mode=>{
     const old=Date.now,values=times?[...times]:null;if(values)Date.now=()=>values.length>1?values.shift():values[0];
-    try{return createTaskRunner({...options,persistence:{store,mode,version:3}});}finally{Date.now=old;}
+    try{return createTaskRunner({...options,reviewAccounting:false,persistence:{store,mode,version:3}});}finally{Date.now=old;}
   };
   const reopen=()=>{store.close();store=openTaskExecutionStore({...owner,create:false});return make('resume');};
   const resumePrefix=(type,last=false)=>{

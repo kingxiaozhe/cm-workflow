@@ -1,0 +1,95 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["outcome", "application", "retrospective", "reason", "requirements", "reviewResponses"],
+  "properties": {
+    "reviewResponses": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status",
+          "paths",
+          "change",
+          "verification",
+          "siblings"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "disputed"
+            ]
+          },
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "change": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "verification": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "siblings": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      }
+    },
+    "outcome": {"type": "string", "enum": ["implemented", "blocked"]},
+    "reason": {"type": ["string", "null"]},
+    "requirements": {"type": ["array", "null"], "maxItems": 64, "items": {"type": "object", "additionalProperties": false, "required": ["requirement", "satisfied", "evidence", "run", "result", "id", "evidenceType", "environment"], "properties": {"requirement": {"type": "string"}, "satisfied": {"type": "boolean"}, "evidence": {"type": "string"}, "run": {"type": ["string", "null"], "enum": ["red", "baseline", null]}, "result": {"type": ["string", "null"], "enum": ["passed", "failed", null]}, "id": {"type": ["string", "null"]}, "evidenceType": {"type": ["string", "null"]}, "environment": {"type": ["string", "null"]}}}},
+    "application": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "note"],
+      "properties": {
+        "status": {"type": "string", "enum": ["applied", "no_relevant_lesson"]},
+        "note": {"type": ["string", "null"]}
+      }
+    },
+    "retrospective": {
+      "type": "object", "additionalProperties": false,
+      "required": ["status", "candidates", "reason"],
+      "properties": {
+        "status": {"type": "string", "enum": ["no_new_lesson", "lesson_candidate", "writeback_pending"]},
+        "reason": {"type": ["string", "null"]},
+        "candidates": {
+          "type": "array", "maxItems": 3,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["classification", "trigger", "action", "evidence"],
+            "properties": {
+              "classification": {"type": "string", "enum": ["structured", "memory_only"]},
+              "trigger": {"type": "string"},
+              "action": {"type": "string"},
+              "evidence": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string"}}
+            }
+          }
+        }
+      }
+    }
+  }
+}
