@@ -489,6 +489,9 @@ host-context 必须是真实当前会话身份；宿主将其排除出独立审�
 不会解除当前等待。正常 `status/cancel` 仍可随时发送，JS 一次只发一项工具工作。
 开发返回后，原 runner 完成检查、Learning 写回与 handoff 定稿；随后直接登记和派发本轮 fresh Review。
 
+启用审查对账时，首轮 `value.reviewResponses` 可省略。第二轮成功交付须在此字段逐条回应
+原 r1 的 P0–P2。字段结构、上限和重答方式见 [驾驶员说明](../skills/cm-ai/references/js-host.md)。
+
 ### 交付前验证闸门（v2 策略 `verification:"precheck"`，或启动参数 `--verification-precheck`）
 
 实测数据：末任务占一个 feature 总耗时约 79%，返工率 80%（其他任务 4%），

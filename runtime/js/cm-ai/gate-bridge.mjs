@@ -1,6 +1,6 @@
 // Pure S2b comparison only. This is not the Python gate and cannot write tasks.
 import { digest,need,shape,id,json,validIdentity } from './effect-contract.mjs';
-import { reviewResult } from './review-runner.mjs';
+import { registeredReviewResult } from './review-runner.mjs';
 import {verifyAcceptanceEvidence,acceptanceCoverage} from './acceptance-contract.mjs';
 export function checkCompletion({receipt,registered,execution,reviewPackage,identity,historical=false}) {
   const r=json(receipt);validIdentity(identity);
@@ -19,7 +19,7 @@ export function checkCompletion({receipt,registered,execution,reviewPackage,iden
   if(observedReview)id(r.execution.providerThreadId);
   need(r.id===r.execution.invocationId && r.execution.started===true && r.execution.terminal==='succeeded'
     && digest(r.execution)===digest(json(execution)),'execution_mismatch');
-  const result=reviewResult(r.result,reviewPackage);
+  const result=registeredReviewResult(r.result,reviewPackage);
   need(r.execution.resultDigest===digest(result) && result.verdict==='approved','review_not_approved');
   need(reviewPackage.checks.length>0 && reviewPackage.checks.every(c=>c.outcome==='passed' && c.exitCode===0),'checks_not_passed');
   if(reviewPackage.specification?.acceptanceContract){

@@ -11,6 +11,8 @@ import {openControlRun} from './cm-ai-run.mjs';
 import {createCodexDeveloperRun} from '../runtime/js/cm-ai/codex-developer-adapter.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
+// These fixtures exercise the original developer and reviewer wire contract.
+process.env.CM_AI_REVIEW_ACCOUNTING='off';
 
 const home=fs.mkdtempSync(path.join(os.tmpdir(),'cm-acceptance-home-'));
 process.env.CM_WORKFLOW_HOME=path.join(home,'user');process.env.CM_WORKFLOW_LOG_HOME=path.join(home,'logs');

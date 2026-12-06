@@ -62,13 +62,14 @@ async function fixture(fn,{reviewRun,timeoutMs=1000,provider='codex'}={}) {
   let dispatches=0,lateEvent=null,store=openTaskExecutionStore(owner);
   const defaultRun=(request,{onEvent})=>{events(onEvent);
     return {status:'succeeded',value:{verdict:'approved',packageDigest:request.payload.reviewPackage.packageDigest,
-      examinedPaths:reviewPaths(request.payload.reviewPackage),findings:[],summary:'Synthetic review'}};};
+      examinedPaths:reviewPaths(request.payload.reviewPackage),findings:[],summary:'Synthetic review',resolutions:null}};};
   const options={root,identity,scope:['code.js'],requirements:['requirements.md'],excludedContexts:['main'],timeoutMs,
     developer:{provider,requestedModel:'fixture',contextId:'developer-logical',run:request=>{
       // Attempt 2 must answer attempt 1's findings; identical bytes are refused.
       fs.writeFileSync(path.join(root,'code.js'),request.identity.attempt===1?'new\n':'new 2\n');return {version:1,invocationId:request.invocationId,
         contextId:request.contextId,provider:request.provider,effectiveModel:'fixture',status:'succeeded',accepted:true,
-        result:{outcome:'implemented'}};}},
+        result:{outcome:'implemented',...(request.payload.priorReview?{reviewResponses:[{id:'finding-1',status:'fixed',
+          paths:['code.js'],change:'Revised the fixture.',verification:'Ran fixture checks.',siblings:'Checked code.js.'}]}:{})}};}},
     reviewers:[{id:'reviewer',adapterId:`${provider}-review-adapter`,provider,requestedModel:'fixture',allowed:true,
       available:true,contexts:['review-logical-1','review-logical-2'],run:(request,control)=>{
         dispatches++;lateEvent=control.onEvent;return (reviewRun??defaultRun)(request,control);
@@ -115,7 +116,7 @@ test(`P2 V3 ${provider} publishes registered review and resumes sole completion 
     })(request,control):reviewRun(request,control);
     result.value.verdict=verdict;
     if(verdict==='changes_requested')result.value.findings=[{id:'F1',severity:'P2',path:'code.js',
-      message:'Synthetic defect',evidence:'Synthetic reproduction'}];
+      message:'Synthetic defect',evidence:'Synthetic reproduction',rule:'The fixture must satisfy the approved requirements.'}];
     return result;
   };
   const runner=f.make();
@@ -249,8 +250,10 @@ test('V3 preserves changes-requested as attempt one evidence before a fresh atte
   const common={packageDigest:request.payload.reviewPackage.packageDigest,
     examinedPaths:reviewPaths(request.payload.reviewPackage)};
   return {status:'succeeded',value:request.identity.attempt===1?{...common,verdict:'changes_requested',
-    findings:[{id:'finding-1',severity:'P1',path:'code.js',message:'Fix fixture',evidence:'attempt one'}],summary:'Changes required'}:
-    {...common,verdict:'approved',findings:[],summary:'Approved'}};
+    findings:[{id:'finding-1',severity:'P1',path:'code.js',message:'Fix fixture',evidence:'attempt one',
+      rule:'The fixture must use the corrected output.'}],summary:'Changes required',resolutions:null}:
+    {...common,verdict:'approved',findings:[],summary:'Approved',
+      resolutions:[{id:'finding-1',status:'closed',evidence:'Verified the corrected output.'}]}};
 }}));
 
 test('V3 persists the accepted observation_invalid human-resolution variant and seals late events',()=>fixture(async f=>{
@@ -271,8 +274,12 @@ test('V3 explicit durable cancel is the only cancellation cause and remains reco
     late=onEvent;onEvent({event:'thread.started',provider_thread:'actual-review'});started();
     signal.addEventListener('abort',()=>resolve({status:'cancelled',code:'cancelled'}),{once:true});
   });
-  const runner=f.make();await runner.executeEffect(f.effect('develop'));const pending=runner.executeEffect(f.effect('review'));
-  await ready;runner.cancel();const end=await pending;assert.equal(end.state,'cancelled');assert.equal(end.code,'cancelled');
+  const runner=f.make();
+  assert.equal((await runner.executeEffect(f.effect('develop'))).state,'awaiting_review');
+  const pending=runner.executeEffect(f.effect('review'));
+  const first=await Promise.race([ready.then(()=>null),pending]);
+  assert.equal(first,null,'Review finished before the worker started');
+  runner.cancel();const end=await pending;assert.equal(end.state,'cancelled');assert.equal(end.code,'cancelled');
   assert.equal(end.reviewInvocation.result.outcome,'cancelled');assert.equal(end.reviewInvocation.result.reconciliationRequired,true);
   const types=f.getStore().snapshot().records.map(record=>record.payload.type);
   assert(types.indexOf('control')<types.indexOf('review-invocation-result'));
@@ -328,7 +335,7 @@ test('V3 rejected final review payload becomes durable observation_invalid witho
   assert.equal(end.reviewInvocation.result.inspection,null);assert.equal(end.receipt,null);assert.deepEqual(f.reopen().status(),end);
 },{reviewRun:(request,{onEvent})=>{events(onEvent);return {status:'succeeded',value:{verdict:'approved',
   packageDigest:request.payload.reviewPackage.packageDigest,examinedPaths:reviewPaths(request.payload.reviewPackage),
-  findings:[],summary:'Malformed',unexpected:true}};}}));
+  findings:[],summary:'Malformed',resolutions:null,unexpected:true}};}}));
 
 // Deliberately changed (group C): reviewer text is bounded by a documented rule
 // before it is observed or journaled, so an oversized but valid review is kept,
@@ -340,7 +347,7 @@ test('V3 oversized normalized provider result is truncated to the review text li
   assert(Buffer.byteLength(JSON.stringify(end.reviewInvocation.result.observation))<32*1024);assert.deepEqual(f.reopen().status(),end);
 },{reviewRun:(request,{onEvent})=>{events(onEvent);return {status:'succeeded',value:{verdict:'approved',
   packageDigest:request.payload.reviewPackage.packageDigest,examinedPaths:reviewPaths(request.payload.reviewPackage),
-  findings:[],summary:'x'.repeat(600*1024)}};}}));
+  findings:[],summary:'x'.repeat(600*1024),resolutions:null}};}}));
 
 // Classified no-verdict reviewer failures are retryable; an unlisted worker code
 // (here the output limit) is still an unresolved durable unknown.

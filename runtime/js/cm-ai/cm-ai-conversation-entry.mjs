@@ -15,6 +15,7 @@ import {REVIEWED_HANDOFF_HINT} from './host-handoff.mjs';
 import {readHostQaFixHandoff} from './host-qa-fix.mjs';
 import {readCloseoutPolicy,readCloseoutReport,closeoutSummary} from './knowledge-closeout.mjs';
 import {digest,freeze,hex,id,json,need,shape,text,validIdentity} from './effect-contract.mjs';
+import {reviewResponseRetryable} from './review-accounting.mjs';
 import {completionSummary,taskCompletion} from './completion-summary.mjs';
 
 const sameIdentity=(left,right)=>['repositoryId','runId','taskId','attempt'].every(key=>left[key]===right[key]);
@@ -32,10 +33,12 @@ const retryReview=reviewRetryable;
 // batch driver decides retryability from the same predicate instead of keeping a
 // second copy of the code list that silently drifts.
 export const developmentRetryable=status=>status.state==='blocked'
-  &&['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','develop_call_timeout','develop_answer_invalid',
+  &&(status.code==='review_response_invalid'
+    ?(status.calls===undefined?status.pendingAction==='resume':reviewResponseRetryable(status.calls)):
+    ['developer_result_invalid','verification_precheck_failed','check_output_out_of_scope','develop_checks_not_passed','develop_unchanged_after_review','develop_continuation_scope_mismatch','develop_empty_changes','develop_requirement_missing','develop_package_too_large','bootstrap_verification_failed','develop_call_timeout','develop_answer_invalid',
     'check_answer_missing','check_answer_invalid','develop_out_of_scope','develop_answer_missing','develop_dispatch_failed','develop_interrupted',
     // Q16/Q17: only documentation_sync is asked again (durable-runner-state.mjs DOCUMENTATION_SYNC_CODES).
-    'documentation_sync_answer_missing','documentation_sync_answer_invalid','documentation_sync_answer_blocked','documentation_sync_out_of_scope','documentation_sync_interrupted'].includes(status.code)
+    'documentation_sync_answer_missing','documentation_sync_answer_invalid','documentation_sync_answer_blocked','documentation_sync_out_of_scope','documentation_sync_interrupted'].includes(status.code))
   // Shown before the operator confirmed the session stopped: not yet redoable.
   &&status.developRedoRequired!==true;
 const retryDeveloper=developmentRetryable;
@@ -959,8 +962,9 @@ export function createCmAiConversationEntry(options) {
     if(routed?.state!=='blocked'||typeof runner.reviewLimitEvidence!=='function')return null;
     // A pending review-file projection keeps the card: it lists the missing file.
     const code=routed.code==='review_publication_required'?runner.status().publicationBlockedCode:routed.code;
-    if(!REVIEW_LIMIT_CARD_CODES.has(code))return null;
+    if(!REVIEW_LIMIT_CARD_CODES.has(code)&&code!=='review_blocked')return null;
     let evidence=null,continuation=null;try{evidence=runner.reviewLimitEvidence();}catch{evidence=null;}
+    if(code==='review_blocked'&&!evidence?.rounds[1]?.resolutions?.some(item=>item.status==='open'))return null;
     try{continuation=runner.reviewContinuationAvailability?.()??null;}catch{continuation=null;}
     return reviewLimitCard(evidence,{continuation});
   };

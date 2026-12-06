@@ -51,6 +51,7 @@ import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
+import {validateReviewResponses} from '../runtime/js/cm-ai/review-accounting.mjs';
 import {hostHandoffDocument} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {projectedImplementationSha256} from './cm-task-gate.mjs';
 import {taskLearningHandoffBytes} from '../runtime/js/cm-ai/cm-ai-learning-handoff-writer.mjs';
@@ -660,13 +661,14 @@ function edits(value,root,label){
       &&fs.realpathSync(file).startsWith(fs.realpathSync(root)+path.sep),`${label} 缺少安全的内容文件 ${file}`);
   }
 }
-export function validateCmAiAnswer(kind,value,root){
+export function validateCmAiAnswer(kind,value,root,{reviewAccounting=false}={}){
   if(kind==='develop'){
     requireShape(object(value)&&['succeeded','failed'].includes(value.status),'develop.json.status');
     if(value.status==='succeeded'){
       exact(value,['status','value','edits'],'develop.json');
       requireShape(object(value.value)&&['implemented','blocked'].includes(value.value.outcome),'develop.json.value.outcome');
-      exact(value.value,['outcome','application','retrospective','reason','requirements'],'develop.json.value');
+      exact(value.value,['outcome','application','retrospective','reason','requirements',
+        ...(reviewAccounting?['reviewResponses']:[])],'develop.json.value');
       // The per-requirement report the prompt asks for; the host validates and splits it off.
       requireShape(!Object.hasOwn(value.value,'requirements')||value.value.requirements===null
         ||Array.isArray(value.value.requirements)&&value.value.requirements.length<=64,'develop.json.value.requirements');
@@ -907,13 +909,16 @@ function load(){
   // that review automatically, but it must stop before asking for a new draft.
   const holdBootstrapRevision=Boolean(rules&&reachable.reviewAfterDevelop);
   if(holdBootstrapRevision)reachable={...reachable,attempts:reachable.attempts.filter(attempt=>attempt<2),reviewAfterDevelop:false,reviewFirst:false};
+  const continuing=journal?.history?.reviewContinuation!=null;
+  const reviewAccounting=!continuing&&(plan.mode==='create'
+    ?process.env.CM_AI_REVIEW_ACCOUNTING!=='off':journal?.config?.reviewAccounting===1);
   const bootstrapAnswers=rules
-    ?readBootstrapRulesAnswers({answers,operation,definition,plan,permissions,bootstrap,reachable,controlPolicy:control?.policy??null}):null;
+    ?readBootstrapRulesAnswers({answers,operation,definition,plan,permissions,bootstrap,reachable,reviewAccounting,
+      controlPolicy:control?.policy??null}):null;
   const developAnswers=new Map(),deliveries=[];let holdRevision=holdBootstrapRevision;
   // The grant is its own launch: run it with status, then drop the flags and advance.
   if(permissions.includes('--review-continuation')&&operation!=='status')
     stop(2,'第三次受控审查的授权与推进分两次：先带 --review-continuation 等参数运行 status 追加授权，再去掉这些参数 advance');
-  const continuing=journal?.history?.reviewContinuation!=null;
   if(asks.includes('develop'))for(const attempt of reachable.attempts){
     const file=answerPath(answers??'',attempt===2&&continuing?CONTINUATION_DEVELOP_FILE:developFilename(answers??'',attempt));
     if(attempt===2&&continuing&&(!answers||!fs.existsSync(file)))
@@ -931,7 +936,7 @@ function load(){
       if(reachable.reviewFirst)stop(2,`缺少 ${path.basename(file)}；请先以 decision 和当前 packageDigest ${reachable.packageDigest} 单独运行审查，读取 .reviews/${definition.feature.replace(/^\d+\./,'')}-${definition.identity.taskId}-r${attempt-1}.md 中的 findings，写 answers/develop-a${attempt}.json 后再 advance`);
       stop(2,`步骤 ${operation} 会反问 develop，但答案文件不存在: ${file}`);
     }
-    const value=readJson(file,'develop');validateCmAiAnswer('develop',value,answers);
+    const value=readJson(file,'develop');validateCmAiAnswer('develop',value,answers,{reviewAccounting});
     if(value.status==='succeeded'&&value.edits==='disk'){
       if(protectedMode)stop(2,`${path.basename(file)}: 受保护模式不能使用 edits:"disk"`);
       if(plan.mode!=='resume')stop(2,`${path.basename(file)}: edits:"disk" 须先以 mode:create 运行 status 冻结任务基线，在工作区直接改完代码后再以 mode:resume 推进`);
@@ -1002,6 +1007,15 @@ export function qaFixAnswerFor(row,answer,answerRoot){
   }
   return value??null;
 }
+// The prior review is authoritative only when the live host sends its bound
+// request. The static answer preflight may run before round one has a receipt.
+export function reviewResponseWriteFailure(value,request){
+  try{validateReviewResponses(value,request.payload);return null;}
+  catch(error){
+    if(error.code!=='review_response_invalid')throw error;
+    return {status:'failed',code:error.code,reason:error.reason};
+  }
+}
 async function answerFor(row,answer,paths,control){
   if(loaded.live.has(row.kind))return loaded.live.answer(row,control);
   if(['init_generate','init_verify'].includes(row.kind))return loaded.bootstrapRules?.[row.kind](row)??null;
@@ -1034,6 +1048,7 @@ async function answerFor(row,answer,paths,control){
       codeProjects:row.payload.codeProjects};
     if(row.payload.editMode==='protected-text-v1')return {status:'succeeded',value:value.value,
       edits:protectedDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.expected,editOptions)};
+    const failure=reviewResponseWriteFailure(value.value,row.payload.request);if(failure)return failure;
     if(value.edits!=='disk')applyDevelopEdits(value.edits,loaded.answers,loaded.definition.codeProject,row.payload.request.payload.scope,editOptions);
     return {status:'succeeded',value:value.value};
   }

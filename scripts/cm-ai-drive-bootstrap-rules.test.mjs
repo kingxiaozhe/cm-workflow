@@ -16,6 +16,7 @@ import {inspectDriverBootstrap,readBootstrapRulesAnswers,createBootstrapRulesRes
 const isolatedHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-ai-drive-rules-home-'));
 process.env.CM_WORKFLOW_HOME=path.join(isolatedHome,'user');
 process.env.CM_WORKFLOW_LOG_HOME=path.join(isolatedHome,'logs');
+process.env.CM_AI_REVIEW_ACCOUNTING='off'; // These rule drafts use the legacy init_verify answer.
 after(()=>fs.rmSync(isolatedHome,{recursive:true,force:true}));
 const DRIVER=fileURLToPath(new URL('./cm-ai-drive.mjs',import.meta.url));
 const HOST=fileURLToPath(new URL('./cm-ai-host.mjs',import.meta.url));

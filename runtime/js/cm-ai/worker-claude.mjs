@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createClaudeReviewStream} from './claude-review-stream.mjs';
 import {ownedProcessCleanup} from './owned-process-cleanup.mjs';
+import {reviewResultSchemaPath} from './review-accounting-schema.mjs';
 
 export function claudeBaseArgs(model,effort=null) {
   if (typeof model !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(model)) throw new Error('invalid_model');
@@ -16,7 +17,7 @@ export function claudeBaseArgs(model,effort=null) {
     '--permission-mode','dontAsk','--no-chrome','--no-session-persistence',
     '--prompt-suggestions','false'];
 }
-export function claudeReviewArgs(model,effort=null,verification=null,transport=null) {
+export function claudeReviewArgs(model,effort=null,verification=null,transport=null,reviewAccounting) {
   const args=claudeBaseArgs(model,effort);
   if(verification){
     readReviewVerification(verification);
@@ -27,13 +28,13 @@ export function claudeReviewArgs(model,effort=null,verification=null,transport=n
     args[args.indexOf('--mcp-config')+1]=transport?.mcpConfig??'CM_ISOLATED_REVIEW_TOOLS';
     args.push('--allowedTools',...VERIFICATION_TOOLS);
   }
-  const schema=JSON.parse(readFileSync(new URL('./review-result.schema.json',import.meta.url),'utf8'));
+  const schema=JSON.parse(readFileSync(reviewResultSchemaPath(reviewAccounting),'utf8'));
   // Claude's schema engine does not accept the draft-2020-12 metadata.
   delete schema.$schema;delete schema.$id;
   return [...args,'--json-schema',JSON.stringify(schema)];
 }
-export function claudeReviewFingerprint({cwd,model,cli='claude',effort=null,verification=null}) {
-  return createHash('sha256').update(JSON.stringify({cwd,cli,args:claudeReviewArgs(model,effort,verification),...(verification?{verification:readReviewVerification(verification)}:{}),
+export function claudeReviewFingerprint({cwd,model,cli='claude',effort=null,verification=null,reviewAccounting}) {
+  return createHash('sha256').update(JSON.stringify({cwd,cli,args:claudeReviewArgs(model,effort,verification,null,reviewAccounting),...(verification?{verification:readReviewVerification(verification)}:{}),
     environmentPolicy:1,promptTransport:'stdin'})).digest('hex');
 }
 export function claudeEnvironment() {
@@ -49,6 +50,7 @@ export function claudeEnvironment() {
     CM_SKILL_HINTS:'off'};
 }
 export function claudePreflightMatches(receipt,options) {
+  if(options.reviewAccounting===1)receipt=receipt?.review_accounting_v1;
   return receipt?.passed===true && receipt.provider==='claude'
     && receipt.config_fingerprint===claudeReviewFingerprint(options) && receipt.prompt_transport==='stdin';
 }
@@ -56,14 +58,14 @@ export function claudePreflightMatches(receipt,options) {
 // Diagnostic receipt is NOT authorization. Only the original V3 owner may dispatch this worker.
 // A matching diagnostic receipt remains required separately from the V3 grant.
 export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,spawnProcess=spawn,effort=null,
-  killProcess=(pid,signal)=>process.kill(pid,signal),onNotice=null,onDiagnostic=null,onUsage=null,onUsageClaim=null,verification=null,verificationTransport=null}) {
-  const args=claudeReviewArgs(model,effort,verification,verificationTransport);
+  killProcess=(pid,signal)=>process.kill(pid,signal),onNotice=null,onDiagnostic=null,onUsage=null,onUsageClaim=null,verification=null,verificationTransport=null,reviewAccounting}) {
+  const args=claudeReviewArgs(model,effort,verification,verificationTransport,reviewAccounting);
   if (!Number.isSafeInteger(timeoutMs)||timeoutMs<1) throw new Error('invalid_timeout');
   let used=false;
   return async (request,{signal,onEvent,onTerminal})=>{
     if (process.platform==='win32') return {status:'blocked',code:'unsupported_process_cleanup'};
     if (used) return {status:'blocked',code:'worker_dispatch_limit'};
-    if (!claudePreflightMatches(preflight,{cwd,model,cli,effort,verification})) {
+    if (!claudePreflightMatches(preflight,{cwd,model,cli,effort,verification,reviewAccounting})) {
       return {status:'blocked',code:'tool_preflight_missing'};
     }
     if (verification&&!verificationTransport?.mcpConfig) return {status:'blocked',code:'review_verification_transport_missing'};

@@ -173,6 +173,23 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan "{PLAN.json}" advance
 v2 的 `advance` 自动执行常规审查。首次审查要求修改时才进入第 2 轮，第 2 轮只读
 `develop-a2.json`。尚无该文件时驾驶员停在 `changes_requested/revision_answer_required`，
 不写第 2 轮开发 intent；读取原 r1 findings 后准备实际修订，再在原 run `advance`。
+
+启用审查对账的运行在第 2 轮交付成功（`outcome:"implemented"`）且原 r1 有 P0–P2 时，
+须在 `develop-a2.json` 的 `value.reviewResponses` 中逐条回应，每条一次。
+纯 bootstrap 规范任务把同一字段写在 `init-verify-a2.json` 顶层。
+首轮可省略或填 `null`、`[]`。开发答复为 `blocked` 时可省略或填 `null`。
+数组最多 100 项，整个字段最多 64 KiB。每项含 `id`（原编号，最多 128 字符）、`status`（`fixed` 或
+`disputed`）、`paths`（1–16 个任务范围内的相对路径）、`change`（修改或异议依据，最多
+1000 字节）、`verification`（验证，最多 500 字节）、`siblings`（同类场景检查，最多 1000
+字节）。三项说明均须非空，上限按 UTF-8 字节计。
+
+```json
+{"reviewResponses":[{"id":"F1","status":"fixed","paths":["src/config.mjs"],"change":"保留缺省配置","verification":"配置恢复用例通过","siblings":"已检查首次启动和恢复入口"}]}
+```
+
+收到 `review_response_invalid` 时按原因修改当前轮的答案文件，在原运行用 `mode:"resume"`
+重新 `advance`（驾驶员启动前拒绝且尚未建档时保留原启动模式）。重答沿用当前轮次。
+
 纯 bootstrap 规范任务首轮始终 hold，先读真实 r1，再准备第 2 轮答案。
 第 2 轮代码逐字节未变时仍停在 `blocked/develop_unchanged_after_review`，不送审、不耗第 2 轮审查。
 旧入口的能力开关与答案预检见文末已有小节。
@@ -329,6 +346,9 @@ roles 声明的审查端；批次成员可能因授权不同而审查端不同�
 `tool_preflight_missing`）。
 即使后续执行批次，诊断仍用同一代码根的单任务配置，不把 batch/workflows 配置传给该命令。
 诊断输出直接作为 review-config 输入，不手造或修补 `passed`/指纹；失败则保留原因。
+新建 Claude 审查的对账运行需要 `review_accounting_v1` 回执。单任务收到仍有效的旧回执时
+自动补做本地预检，恢复时读取保存的结果。使用工作树的批次成员自动更新各自的诊断。
+串行批次成员若缺少新回执，按 `tool_preflight_missing` 的提示预检并更新 `--review-config`。
 本机配置诊断通过不证明模型可用、Review 协议成功或用户已批准外发。
 v2 的自动审查仍使用冻结模型和完整审查包，恢复不得改变原 scope 或身份。
 

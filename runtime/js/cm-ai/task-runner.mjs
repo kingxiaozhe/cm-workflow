@@ -1,3 +1,5 @@
+import {REVIEW_ACCOUNTING_VERSION,reviewAccountingEnabled,reviewAccountingPayload,validateReviewResponses,
+  encodeReviewResponses,checkReviewResponseEvidence} from './review-accounting.mjs';
 import {packageMaterialEligible,checkpointStoragePlan,checkpointPackageBudget,packageMaterialReference,INLINE_PACKAGE_LIMIT} from './checkpoint-package-material.mjs';
 import {reviewInputFit} from './codex-review-adapter.mjs';
 import {taskDeclarations,approvedTaskGrammar} from '../spec-task-line.mjs';
@@ -139,7 +141,8 @@ const REVIEW_FAILURE_HINTS=Object.freeze({
   review_package_mismatch:'审查没有原样复制 packageDigest；本轮结论作废并重派',
   invalid_finding_severity:'审查 finding 的 severity 不是 P0–P3；本轮结论作废并重派',
   invalid_finding_id:'审查 finding 的 id 不合格式；本轮结论作废并重派',
-  invalid_finding_shape:'审查 finding 字段不全或重复；本轮结论作废并重派'});
+  invalid_finding_shape:'审查 finding 字段不全或重复；本轮结论作废并重派',
+  invalid_review_resolutions:'审查 resolutions 须逐条核销上一轮阻断 ID，并与本轮 findings 一致；本轮结论作废并重派'});
 const reviewFailureReason=failure=>`${failure}: ${REVIEW_FAILURE_HINTS[failure]??'审查失败且没有可用结论'}`;
 // A verdict the review round ends on names why, instead of a bare code.
 const verdictReason=(prefix,summary)=>`${prefix}：${String(summary).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,300)}`;
@@ -183,6 +186,7 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'onChecksReused'))optionKeys.push('onChecksReused');
   if(options && Object.hasOwn(options,'completionCheckReuse'))optionKeys.push('completionCheckReuse');
   if(options && Object.hasOwn(options,'qaCadence'))optionKeys.push('qaCadence');
+  if(Object.hasOwn(options,'reviewAccounting'))optionKeys.push('reviewAccounting');
   if(invocationMode)optionKeys.push('reviewInvocation');
   shape(options,optionKeys);
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
@@ -204,6 +208,7 @@ export function createTaskRunner(options) {
   need(options.completionCheckReuse===undefined||typeof options.completionCheckReuse==='boolean','invalid_input');
   // Same kind of creation choice: false creates a run with the historical QA cadence.
   need(options.qaCadence===undefined||typeof options.qaCadence==='boolean','invalid_input');
+  need(options.reviewAccounting===undefined||typeof options.reviewAccounting==='boolean','invalid_input');
   const {check,commit}=options;need(typeof check==='function' && (taskMode||typeof commit==='function'));
   // Opt-in gate between the task's own checks and the independent review. It may
   // only block: passing it grants nothing and never substitutes for that review.
@@ -279,7 +284,17 @@ export function createTaskRunner(options) {
     // Frozen at creation as well: older runs keep the cross-feature QA count.
     ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.qaCadence!==false
       ||options.persistence?.mode==='resume'&&options.persistence?.store?.snapshot().records[0]?.payload.config.qaCadence)
-      ?{qaCadence:QA_CADENCE}:{})});
+      ?{qaCadence:QA_CADENCE}:{}),
+    ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.reviewAccounting!==false
+      ||options.persistence?.mode==='resume'&&reviewAccountingEnabled(options.persistence.store.snapshot().records[0]?.payload.config))
+      ?{reviewAccounting:REVIEW_ACCOUNTING_VERSION}:{})});
+  const accounting=reviewAccountingEnabled(metadata);
+  let reviewResponses=null;
+  const responseFields=()=>reviewAccountingPayload(metadata,continuation);
+  // A caller-owned handoff remains sufficient until there is response
+  // evidence for the runner to bind into a review package.
+  const ownsHandoff=()=>taskLearning?.hostHandoff===true
+    ||accounting&&continuation===null&&(reviewResponses?.length??0)>0;
   const taskLearning=metadata.taskLearning??null;
   if(taskLearning!==null){need(taskMode,'runner_learning');
     shape(taskLearning,['feature',...(Object.hasOwn(taskLearning,'hostHandoff')?['hostHandoff']:[])]);
@@ -818,10 +833,10 @@ export function createTaskRunner(options) {
       original.ignorePolicy?.version===2?original.ignorePolicy:null,Boolean(original.specification?.acceptanceContract))),original);
   }
   const specificationLive=(currentState,currentCode)=>Object.hasOwn(original,'specification')
-    &&['develop','review','complete'].some(kind=>stageAllowed(kind,currentState,currentCode,priorReview?.verdict));
+    &&['develop','review','complete'].some(kind=>stageAllowed(kind,currentState,currentCode,priorReview?.verdict,calls));
   function frame(){return {state,code,reason,attempt,session,sequence,reviewPackage,currentChecks,receipt,receipts,calls,
     cache:[...cache.values()],priorReview,cancelAfterCommit,workflowError,cancellationRequested,...(taskMode?{taskCommit}:{}),
-    ...(invocationMode?{reviewInvocation}:{}),...(taskLearning!==null?{learningResult}:{})};}
+    ...(invocationMode?{reviewInvocation}:{}),...(taskLearning!==null?{learningResult}:{}),...(accounting?{reviewResponses}:{})};}
   const same=(a,b,why)=>need(digest(a)===digest(b),why);
   function revoke(){if(liveToken){commitCapabilities.delete(liveToken);liveToken=null;}}
   function storeOperation(fn){
@@ -937,6 +952,7 @@ export function createTaskRunner(options) {
     ({state,code,attempt,sequence,reviewPackage,currentChecks,receipt,priorReview,cancelAfterCommit,workflowError,cancellationRequested}=s);
     reason=s.reason??null;
     if(taskLearning!==null)learningResult=s.learningResult;
+    if(accounting)reviewResponses=s.reviewResponses;
     if(taskMode)taskCommit=s.taskCommit;
     if(invocationMode)reviewInvocation=s.reviewInvocation;
     calls.push(...s.calls);receipts.push(...s.receipts);s.cache.forEach(c=>cache.set(c.effect.id,c));
@@ -1010,7 +1026,18 @@ export function createTaskRunner(options) {
       effectiveModel:'unknown',channel:'fixture',started:true,terminal:'running',requestDigest:request.requestDigest,resultDigest:null};
     calls.push(call);
     try {
-      const response=terminalFor(await bounded(adapter.run,request,extraControl),request);active();
+      let response=terminalFor(await bounded(adapter.run,request,extraControl),request);active();
+      if(role==='developer'&&response.status==='succeeded'&&reviewAccountingEnabled(payload)){
+        try{
+          const reviewResponses=validateReviewResponses(response.result,payload);
+          // Bind the canonical result used by the develop checkpoint and replay.
+          response=terminalFor({...response,result:{...response.result,reviewResponses}},request);
+        }
+        catch(error){
+          if(error.code!=='review_response_invalid')throw error;
+          response=terminalFor({...response,status:'failed',result:{code:error.code,reason:error.reason}},request);
+        }
+      }
       call.terminal=response.status;call.effectiveModel=response.effectiveModel;call.resultDigest=digest(response.result);
       if(role==='developer'&&response.status==='failed'&&response.result!==null)call.failureResult=response.result;
       if(role==='developer'&&Object.hasOwn(response,'blockedReason'))call.blockedReason=response.blockedReason;
@@ -1020,7 +1047,7 @@ export function createTaskRunner(options) {
     } catch(error){call.terminal=state==='cancelled'?'cancelled':'unknown';throw error;}
   }
   function acceptReview(request,call,rawResult,fallbackReasons=[],{strictBlocked=true}={}) {
-    const result=reviewResult(rawResult,reviewPackage,{strictBlocked});
+    const result=reviewResult(rawResult,reviewPackage,{...request.payload,strictBlocked});
     let drift=null;
     try{verifyReviewPackage({root:config.root,baseline:base,checks:currentChecks,
       reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});}
@@ -1081,7 +1108,7 @@ export function createTaskRunner(options) {
       try{
         let value=readReconciliationReceipt(raw);
         if(value.result?.status==='succeeded'){
-          const bounded=boundReviewText(value.result.value);need(bounded!==null,'observation_invalid');
+          const bounded=boundReviewText(value.result.value,{preserveFindings:reviewAccountingEnabled(request.payload)});need(bounded!==null,'observation_invalid');
           value={...value,result:{status:'succeeded',value:bounded}};
         }
         if(capturedReceipt&&digest(value)!==digest(capturedReceipt))receiptConflict=true;
@@ -1198,7 +1225,7 @@ export function createTaskRunner(options) {
       };
       // Bound the reviewer text before it is observed, inspected or journaled.
       if(providerResult.status==='succeeded'){
-        const bounded=boundReviewText(providerResult.value);
+        const bounded=boundReviewText(providerResult.value,{preserveFindings:reviewAccountingEnabled(request.payload)});
         if(bounded===null){
           const fields=invalidFields();persist('review-invocation-result',fields);const result=resultView(fields);
           Object.assign(call,{terminal:'unknown',resultDigest:digest(result)});reviewInvocation=json({registration,started,result});
@@ -1415,7 +1442,9 @@ export function createTaskRunner(options) {
       handoffPath:deliveryHandoff(),evidence:[...journal.filter(row=>row.payload.type==='completion-rework-requested')
         .map(row=>'cm-completion-rework-v1: '+JSON.stringify({identity:{...config.identity,attempt:2},recordDigest:row.digest})),
         ...(requirementEvidence===null?[]:[requirementEvidence]),...(hostReplayEvidence===null?[]:[hostReplayEvidence]),
-        ...(acceptanceEvidence===null?[]:[acceptanceEvidence])]});}
+        ...(acceptanceEvidence===null?[]:[acceptanceEvidence]),
+        ...(reviewAccountingEnabled(responseFields())&&reviewResponses?.length
+          ?[encodeReviewResponses({...config.identity,attempt},reviewResponses)]:[])]});}
     catch(error){emptyDelivery(error);return false;}
     return true;
   }
@@ -1433,7 +1462,7 @@ export function createTaskRunner(options) {
     active();
     let nextPackage;
     try{nextPackage=createReviewPackage({root:config.root,baseline:base,checks:currentChecks,
-      ...(taskLearning?.hostHandoff===true?{handoffPath:deliveryHandoff()}:{})});}
+      ...(ownsHandoff()?{handoffPath:deliveryHandoff()}:{})});}
     catch(error){emptyDelivery(error);return;}
     // The controlled correction keeps the reviewed file set and needs a real
     // revision; refuse before any record exists so the same attempt may redo.
@@ -1445,6 +1474,7 @@ export function createTaskRunner(options) {
       if(problem){halt('blocked',problem.code,boundedReason('develop_continuation_scope_mismatch: 第三次受控审查只允许修改第 2 轮已审的同一批文件：',
         problem.paths,'；还原多出的文件或补回缺少的改动后重新交付'));return;}
     }
+    if(reviewAccountingEnabled(responseFields()))checkReviewResponseEvidence(nextPackage,{...config.identity,attempt},reviewResponses);
     if(taskLearning!==null)validateTaskLearningReviewPackage(nextPackage,learningResult.writeback,v.learningInput,
       learningResult.bootstrap??null,metadata.bootstrap??null);
     reviewPackage=nextPackage;
@@ -1511,7 +1541,7 @@ export function createTaskRunner(options) {
   }
   async function perform(v) {
     if(v.kind==='develop') {
-      need(stageAllowed('develop',state,code,priorReview?.verdict),'stage_mismatch');
+      need(stageAllowed('develop',state,code,priorReview?.verdict,calls),'stage_mismatch');
       const recheck=state==='blocked'&&RECHECK_CODES.includes(code);
       // Q16/Q17: a documentation-only redo reuses the journaled developer answer.
       let documentationRedo=null;
@@ -1544,20 +1574,30 @@ export function createTaskRunner(options) {
             '。本轮未派发或写入。请还原这些文件后在原 run resume；若要采用新的提交，使用新 runId 重建。'));
           return;}
       }
+      // An enabled delivery keeps the previous response if this pre-dispatch
+      // validation halts. Keep the historical order on legacy requests.
+      const accountingPayload=responseFields();
+      const specification=reviewAccountingEnabled(accountingPayload)&&Object.hasOwn(original,'specification')
+        ?verifySpecificationMaterial(original):null;
       if(taskLearning!==null)learningResult=null;
+      reviewResponses=null;
       let verificationReason=null;
       const adapter=bootstrap===null?developer:{...developer,run:(request,control)=>
         bootstrap.run(request,control,developer.run,{previous:previousBootstrap,previousWriteback,baseline:original,
           verificationFailed:detail=>{verificationReason=detail;}})};
       const result=await invoke(adapter,'developer',developer.contextId,{scope:effectiveScope,
         requirements:original.files.filter(f=>config.requirements.includes(f.path)),priorReview,
+        ...accountingPayload,
         ...supersededReviewPayload(carriedReview,attempt),
-        ...(Object.hasOwn(original,'specification')?{specification:verifySpecificationMaterial(original)}:{}),
+        ...(Object.hasOwn(original,'specification')?{specification:specification??verifySpecificationMaterial(original)}:{}),
         ...(Object.hasOwn(v,'learningInput')?{learningInput:v.learningInput}:{})},
       developControl(v.id,documentationRedo));
+      const responseKey=reviewAccountingEnabled(result.request.payload)?['reviewResponses']:[];
+      if(responseKey.length&&result.response.status==='succeeded')reviewResponses=result.response.result.reviewResponses;
+      const failure=result.response.result?.code;
+      if(failure==='review_response_invalid'&&metadata.bootstrap?.mode==='instructions')learningResult=previousLearning;
       if(Object.hasOwn(original,'specification'))verifySpecificationMaterial(original);
       if(result.response.status!=='succeeded'){
-        const failure=result.response.result?.code;
         // The live session's init_verify did not pass, before any rule write.
         // Keep the Learning/bootstrap evidence this develop started from, so the
         // retry of the same attempt binds to exactly the files still on disk.
@@ -1566,14 +1606,15 @@ export function createTaskRunner(options) {
           learningResult=previousLearning;
           halt('blocked','bootstrap_verification_failed',verificationReason);return;
         }
+        if(failure==='review_response_invalid'){halt('blocked',failure,result.response.result.reason);return;}
         halt(result.response.status==='unknown'?'unknown':'blocked',
           failure==='invalid_result'&&result.response.result.retryable===true?'developer_result_invalid':
             failure==='protected_edit_stale'?failure:result.response.status);return;
       }
-      if(taskLearning===null)shape(result.response.result,['outcome']);
+      if(taskLearning===null)shape(result.response.result,['outcome',...responseKey]);
       else {
         const instructionBootstrap=metadata.bootstrap?.mode==='instructions';
-        shape(result.response.result,['outcome','application','retrospective',...(instructionBootstrap?['bootstrap']:[])]);
+        shape(result.response.result,['outcome','application','retrospective',...(instructionBootstrap?['bootstrap']:[]),...responseKey]);
         need(result.response.result.outcome==='implemented','invalid_result');
         const instructionEvidence=instructionBootstrap?readBootstrapEvidence(result.response.result.bootstrap,
           metadata.bootstrap,v.identity):null;
@@ -1589,11 +1630,13 @@ export function createTaskRunner(options) {
         {learningInput:v.learningInput,retrospective});
         learningResult=freeze({application,retrospective,writeback,...(instructionEvidence?{bootstrap:instructionEvidence}:{})});
         if(writeback.outcome==='writeback_pending'){halt('blocked','learning_writeback_pending');return;}
-        if(taskLearning.hostHandoff===true&&!await hostDeliveryChecks())return;
+        if(ownsHandoff()&&!await hostDeliveryChecks())return;
         if(!appendLearningHandoff(v,{application,retrospective,writeback}))return;
       }
       need(result.response.result.outcome==='implemented','invalid_result');
-      if(taskLearning?.hostHandoff!==true){
+      if(taskLearning===null&&ownsHandoff()){
+        if(!await hostDeliveryChecks())return;
+      }else if(!ownsHandoff()){
         currentChecks=await collectChecks();active();
         if(failedChecks(currentChecks).length){halt('blocked','develop_checks_not_passed',checkFailureReason(currentChecks,'develop_checks_not_passed'));return;}
         if(!await verificationSatisfied(currentChecks)){halt('blocked','verification_precheck_failed',verificationReason);return;}
@@ -1609,6 +1652,7 @@ export function createTaskRunner(options) {
         reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
 
       if(invocationMode){await invokeObserved(reviewers[0],reviewers[0].contexts[attempt-1],{reviewPackage,priorReview,
+        ...responseFields(),
         ...supersededReviewPayload(carriedReview,attempt)},v.id);return;}
       const fallbackReasons=[];
       for(const candidate of reviewers) {
@@ -1733,7 +1777,7 @@ export function createTaskRunner(options) {
       }
       answerRetry=v.kind==='develop'&&state==='blocked'&&code==='failed'&&answerRetryable();
       need(timeoutBasis!==null||answerRetry||recheck!==null||completeSource!==null||dispatchBasis!==null
-        ||stageAllowed(v.kind,state,code,priorReview?.verdict),'stage_mismatch');need(effectSlotFree(v.kind,[...cache.values()],calls,parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework,v.id,recheck!==null?{state:'blocked',code:recheck}:{state,code},continuation),'limit_exceeded');
+        ||stageAllowed(v.kind,state,code,priorReview?.verdict,calls),'stage_mismatch');need(effectSlotFree(v.kind,[...cache.values()],calls,parsedHistory?.developRecheckEffects,parsedHistory?.developmentRework,v.id,recheck!==null?{state:'blocked',code:recheck}:{state,code},continuation),'limit_exceeded');
       if(v.kind==='develop'&&parsedHistory?.developmentRework&&!parsedHistory.developmentRework.developerConsumed)need(digest(captureReviewInventory(config.root,original,{withMode:true}))===parsedHistory.developmentRework.sourceDigest,'development_rework_source_changed');
       if(Object.hasOwn(original,'specification'))verifySpecificationMaterial(original);
       if(v.kind==='develop'&&bootstrap!==null)bootstrap.assertWriteAuthorized();
@@ -1776,7 +1820,7 @@ export function createTaskRunner(options) {
     if(store) {
       try {
         const allowPreEditedDisk=diskEdits&&v.kind==='develop'&&(state==='ready'||state==='changes_requested'
-          ||(state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)&&stageAllowed('develop',state,code,priorReview?.verdict)));
+          ||(state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)&&stageAllowed('develop',state,code,priorReview?.verdict,calls)));
         if(allowPreEditedDisk){
           if(reviewPackage!==null)assertReviewPackageHandoff();
           assertDiskEditsPrecheck();
@@ -1788,7 +1832,7 @@ export function createTaskRunner(options) {
         // it is compared against the baseline when the new package is built,
         // exactly as a redo at attempt 1 is.
         else if(reviewPackage!==null&&!(v.kind==='develop'&&state==='blocked'&&!['review_package_changed','develop_call_timeout'].includes(code)
-          &&stageAllowed('develop',state,code,priorReview?.verdict)))verifyReviewPackage({root:config.root,baseline:reviewPackage.identity.attempt===attempt?base:attemptBaseline(original,reviewPackage.identity.attempt),
+          &&stageAllowed('develop',state,code,priorReview?.verdict,calls)))verifyReviewPackage({root:config.root,baseline:reviewPackage.identity.attempt===attempt?base:attemptBaseline(original,reviewPackage.identity.attempt),
           checks:reviewPackage.checks,reviewPackage,expectedDigest:reviewPackage.packageDigest,...handoffBinding()});
       } catch(error){return Promise.resolve(freeze({outcome:'rejected',code:failureCode(error),
         ...(safeReason(error)?{reason:safeReason(error)}:{})}));}
@@ -1840,7 +1884,7 @@ export function createTaskRunner(options) {
           referenced:enabled&&packageMaterialReference(journal,reviewPackage,{...config.identity,attempt})!==null});
         const budget=capacity.budget;
         const reviewer=reviewers.find(candidate=>candidate.allowed&&candidate.available);
-        const input=capacity.fits&&reviewer?reviewInputFit({reviewPackage,payload:{priorReview,...supersededReviewPayload(carriedReview,attempt)},
+        const input=capacity.fits&&reviewer?reviewInputFit({reviewPackage,payload:{priorReview,...responseFields(),...supersededReviewPayload(carriedReview,attempt)},
           provider:reviewer.provider,executionPolicy:metadata.executionPolicy??null}):null;
         if(input&&!input.fits){
           const changed=reviewPackage.changes.filter(change=>change.after).map(change=>change.after);
@@ -2430,6 +2474,7 @@ export function createTaskRunner(options) {
         ...(Object.hasOwn(learningResult,'application')?{application:learningResult.application}:{}),
         retrospective:learningResult.retrospective,writeback:learningResult.writeback});
       const pkg=createReviewPackage({root:config.root,baseline:base,checks:currentChecks,handoffPath});
+      if(reviewAccountingEnabled(responseFields()))checkReviewResponseEvidence(pkg,{...config.identity,attempt},reviewResponses);
       validateTaskLearningReviewPackage(pkg,learningResult.writeback,input,learningResult.bootstrap,metadata.bootstrap);
       const handoff=loadHandoff(handoffPath,{task:config.identity.taskId,attempt});
       const paths=pkg.changes.map(item=>item.path);
@@ -2479,7 +2524,9 @@ export function createTaskRunner(options) {
       :path.join(completion.reviewsDir,`${completion.owner.feature}-${config.identity.taskId}-r${round}.md`);
     return freeze(structuredClone({
       rounds:receipts.map(r=>({attempt:r.identity.attempt,verdict:r.result.verdict,summary:r.result.summary,
-        findings:r.result.findings.map(({id,severity,path:file,message})=>({id,severity,path:file,message})),
+        findings:r.result.findings.map(({id,severity,path:file,message,rule})=>({id,severity,path:file,message,
+          ...(rule===undefined?{}:{rule})})),
+        ...(Object.hasOwn(r.result,'resolutions')?{resolutions:r.result.resolutions}:{}),
         packageDigest:r.packageDigest,receiptDigest:r.receiptDigest})),
       packageAttempt:reviewPackage?.identity.attempt??null,packageDigest:reviewPackage?.packageDigest??null,
       checks:reviewPackage?reviewPackage.checks.map(c=>({id:c.id,outcome:c.outcome})):null,

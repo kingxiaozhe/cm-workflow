@@ -4,13 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {Readable,Writable} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
 import {claudeReviewFingerprint} from '../runtime/js/cm-ai/worker-claude.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {cmInitRuleTargets} from '../runtime/js/cm-init/draft-generation.mjs';
-import {qaFixAnswerFor,projectDevelopAttempts,bootstrapReviewRecoveryPlanError,buildCmAiDriveRequest} from './cm-ai-drive.mjs';
+import {qaFixAnswerFor,projectDevelopAttempts,bootstrapReviewRecoveryPlanError,buildCmAiDriveRequest,buildCmAiDriveHostArgs} from './cm-ai-drive.mjs';
+import {main as hostMain} from './cm-ai-host.mjs';
+
+// This fixture exercises existing driver transitions with legacy answer files.
+process.env.CM_AI_REVIEW_ACCOUNTING='off';
 
 const DRIVER=fileURLToPath(new URL('./cm-ai-drive.mjs',import.meta.url));
 const identity={repositoryId:'drive-fixture',runId:'drive-run',taskId:'T-001',attempt:1};
@@ -58,6 +63,55 @@ const develop={status:'succeeded',value:{outcome:'implemented',
   retrospective:{status:'no_new_lesson',candidates:[],reason:null}},
   edits:{'target.mjs':'target-content.mjs'}};
 function prepared(f){f.write('develop.json',develop);fs.writeFileSync(path.join(f.answers,'target-content.mjs'),'export const value = 42;\n');}
+
+test('single driver launch refreshes a legacy Claude diagnostic once at create and reads it at resume',async t=>{
+  const f=fixture(t),review=path.join(f.root,'claude-review.json'),before=fs.readFileSync(review);
+  const config=path.join(f.root,'run.json'),options={cwd:f.codeProject,model:'fixture',effort:undefined,reviewAccounting:1};
+  let probes=0;
+  const envBefore={CM_AI_REVIEW_ACCOUNTING:process.env.CM_AI_REVIEW_ACCOUNTING,CM_WORKFLOW_HOME:process.env.CM_WORKFLOW_HOME,
+    CM_WORKFLOW_LOG_HOME:process.env.CM_WORKFLOW_LOG_HOME};
+  t.after(()=>{for(const [key,value] of Object.entries(envBefore)){
+    if(value===undefined)delete process.env[key];else process.env[key]=value;
+  }});
+  delete process.env.CM_AI_REVIEW_ACCOUNTING;
+  process.env.CM_WORKFLOW_HOME=path.join(f.root,'home');
+  process.env.CM_WORKFLOW_LOG_HOME=path.join(f.root,'logs');
+  const launch=async mode=>{
+    const messages=[];let diagnostic='';
+    const args=buildCmAiDriveHostArgs({mode,runtime:'claude',hostContext:'drive-host-a'},['--review-config',review],config);
+    const code=await hostMain(args,{
+      input:Readable.from([]),
+      output:new Writable({write(chunk,encoding,callback){messages.push(JSON.parse(chunk));callback();}}),
+      error:{write(line){diagnostic+=line;}},
+      claudeAccountingProbe:async actual=>{
+        probes++;
+        assert.deepEqual(actual,options);
+        return {passed:true,provider:'claude',prompt_transport:'stdin',config_fingerprint:claudeReviewFingerprint(actual)};
+      },
+    });
+    return {code,messages,diagnostic};
+  };
+  const created=await launch('create');
+  assert.equal(created.code,0,created.diagnostic);
+  assert.equal(created.messages[0].type,'host_ready');
+  assert.match(created.diagnostic,/正在执行一次本地工具预检/);
+  assert.equal(probes,1);
+  assert.equal(JSON.parse(fs.readFileSync(f.store,'utf8')).records[0].payload.config.reviewAccounting,1);
+  assert.deepEqual(fs.readFileSync(review),before);
+  const resumed=await launch('resume');
+  assert.equal(resumed.code,0,resumed.diagnostic);
+  assert.equal(resumed.messages[0].type,'host_ready');
+  assert.equal(probes,1);
+  const directory=path.join(f.specsDir,'.reviews','review-accounting-preflight');
+  const [cache]=fs.readdirSync(directory);
+  fs.writeFileSync(path.join(directory,cache),'{}');
+  const invalid=await launch('resume');
+  assert.equal(invalid.code,1);
+  assert.match(invalid.diagnostic,/tool_preflight_missing.*--review-model fixture --runtime claude/);
+  assert.equal(probes,1);
+  assert.deepEqual(fs.readFileSync(review),before);
+});
+
 function changesRequestedReview(f){
   const source=fs.readFileSync(fileURLToPath(new URL('./fixtures/codex-review-process.mjs',import.meta.url)),'utf8');
   const fake=source.replace("verdict:'approved'","verdict:'changes_requested'")

@@ -12,7 +12,7 @@ export const NEXT_STEP_VERDICTS=Object.freeze(['继续','需要你','完成']);
 // "stop for a person" (js-host.md), and the driver cannot tell which mode ran.
 const SESSION_REPAIRS=new Set(['develop_checks_not_passed','developer_result_invalid','check_output_out_of_scope',
   'develop_empty_changes','develop_unchanged_after_review','develop_requirement_missing','develop_answer_invalid',
-  'check_answer_missing','check_answer_invalid']);
+  'check_answer_missing','check_answer_invalid','review_response_invalid']);
 
 const token=value=>typeof value==='string'&&/^[a-z0-9_]{1,80}$/.test(value)?value:'unknown';
 const name=value=>typeof value==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,79}$/u.test(value)?value:null;

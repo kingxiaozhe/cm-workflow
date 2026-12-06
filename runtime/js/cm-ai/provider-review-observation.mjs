@@ -2,6 +2,7 @@
 import {digest,need,shape,id,text,hex,json,validIdentity} from './effect-contract.mjs';
 import {readReviewPackage} from './review-package.mjs';
 import {reviewResult,reviewResultForPaths} from './review-runner.mjs';
+import {reviewAccountingEnabled} from './review-accounting.mjs';
 import {MAX_REVIEW_EXCLUSIONS} from './effect-contract.mjs';
 import {readFixCausePackage,causeReviewPaths} from '../cm-fix/cause-package.mjs';
 
@@ -19,7 +20,8 @@ function expectation(v,cause=false) {
   id(r.invocationId);id(r.contextId);validIdentity(r.identity);text(r.requestedModel);hex(r.requestDigest);
   const {requestDigest,...body}=r;need(digest(body)===requestDigest,'observation_binding');
   const carried=Object.hasOwn(r.payload,'supersededReview');
-  shape(r.payload,['reviewPackage','priorReview',...(carried?['supersededReview']:[])]);
+  const accounting=!cause&&reviewAccountingEnabled(r.payload);
+  shape(r.payload,['reviewPackage','priorReview',...(carried?['supersededReview']:[]),...(accounting?['reviewAccounting']:[])]);
   const pkg=(cause?readFixCausePackage:readReviewPackage)(r.payload.reviewPackage);
   if(cause)need(r.payload.priorReview===null&&!carried,'observation_binding');
   need(digest(pkg.identity)===digest(r.identity),'observation_binding');
@@ -82,7 +84,7 @@ function inspect(observationText,expectationText,cause,{strictBlocked=false}={})
     if(close?.timed_out===true||r.code==='timeout')code='transport_timeout';
     else if(r.status==='cancelled'||r.code==='cancelled'){observationStatus='cancelled';code='transport_cancelled';}
     else if(close?.exit_code===0&&close.signal===null&&terminal==='turn.completed'&&r.status==='succeeded'){
-      review=cause?reviewResultForPaths(r.value,expected.pkg,causeReviewPaths(expected.pkg)):reviewResult(r.value,expected.pkg,{strictBlocked});
+      review=cause?reviewResultForPaths(r.value,expected.pkg,causeReviewPaths(expected.pkg)):reviewResult(r.value,expected.pkg,{...expected.request.payload,strictBlocked});
       observationStatus='completed';code=null;
     }
     return json({version:1,kind:cause?'cm-provider-cause-review-inspection':'cm-provider-review-inspection',requestDigest:expected.request.requestDigest,
@@ -92,7 +94,7 @@ function inspect(observationText,expectationText,cause,{strictBlocked=false}={})
   }catch(error){
     const allowed=['limit_exceeded','observation_binding','observation_context','invalid_package',
       'review_package_mismatch','missing_material','contradictory_verdict',
-      'invalid_finding_path','invalid_finding_id','invalid_finding_severity','invalid_finding_shape'];
+      'invalid_finding_path','invalid_finding_id','invalid_finding_severity','invalid_finding_shape','invalid_review_resolutions'];
     const code=allowed.includes(error?.code)?error.code:'observation_invalid';
     throw Object.assign(new Error(code),{code});
   }
@@ -163,7 +165,7 @@ export function reviewerGoneWithoutResult(observation){
 // A complete answer that breaks the written verdict contract can never become a
 // receipt. It is retried under the same budget and its exact code is kept.
 export const REVIEWER_VERDICT_FAILURES=Object.freeze(['contradictory_verdict','invalid_finding_path',
-  'invalid_finding_severity','invalid_finding_id','invalid_finding_shape','missing_material','review_package_mismatch']);
+  'invalid_finding_severity','invalid_finding_id','invalid_finding_shape','invalid_review_resolutions','missing_material','review_package_mismatch']);
 // Pure and deterministic: live classification and journal replay call it with
 // the same bytes. Returns null for everything that is not such a failure.
 export function inspectProviderReviewFailure(observationText,expectationText){
@@ -178,7 +180,7 @@ export function inspectProviderReviewFailure(observationText,expectationText){
     category='provider';failure=REVIEWER_PROVIDER_FAILURES[r.code];
   }else{
     if(!(close.exit_code===0&&close.signal===null&&terminal==='turn.completed'&&r.status==='succeeded'))return null;
-    try{reviewResult(r.value,expected.pkg,{strictBlocked:true});return null;}
+    try{reviewResult(r.value,expected.pkg,{...expected.request.payload,strictBlocked:true});return null;}
     catch(error){if(!REVIEWER_VERDICT_FAILURES.includes(error?.code))return null;category='verdict';failure=error.code;}
   }
   return json({version:1,kind:'cm-provider-review-failure',requestDigest:expected.request.requestDigest,
@@ -191,7 +193,7 @@ export function inspectProviderReviewReconciliation(observationText,expectationT
   const {observation,expected,thread,terminal,close,r}=readObservation(observationText,expectationText,cause);
   need(thread!==null&&close!==null,'review_reconciliation_evidence_required');
   if(terminal==='turn.completed'&&r.status==='succeeded'){
-    const review=cause?reviewResultForPaths(r.value,expected.pkg,causeReviewPaths(expected.pkg)):reviewResult(r.value,expected.pkg);
+    const review=cause?reviewResultForPaths(r.value,expected.pkg,causeReviewPaths(expected.pkg)):reviewResult(r.value,expected.pkg,expected.request.payload);
     return json({...inspect(observationText,expectationText,cause),observationStatus:'completed',code:null,review});
   }
   // A Codex rate limit (worker-codex.mjs) is the only other trusted failed terminal; it keeps its class.

@@ -28,6 +28,7 @@ import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
 const isolated=fs.mkdtempSync(path.join(os.tmpdir(),'cm-drive-gaps-home-'));
 process.env.CM_WORKFLOW_HOME=path.join(isolated,'user');
 process.env.CM_WORKFLOW_LOG_HOME=path.join(isolated,'logs');
+process.env.CM_AI_REVIEW_ACCOUNTING='off'; // Keep the legacy developer and review answers for gap recovery.
 after(()=>fs.rmSync(isolated,{recursive:true,force:true}));
 
 const DRIVER=fileURLToPath(new URL('./cm-ai-drive.mjs',import.meta.url));

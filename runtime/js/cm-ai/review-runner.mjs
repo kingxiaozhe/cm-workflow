@@ -1,5 +1,6 @@
 // Pure review data functions. Only task-runner owns invocation/registration.
 import { digest,need,shape,id,text,json,freeze,REVIEW_TEXT_LIMIT } from './effect-contract.mjs';
+import {reviewAccountingEnabled,validateReviewResolutions,validFindingRule} from './review-accounting.mjs';
 export function reviewPaths(pkg) {
   return [...new Set([...pkg.changes.map(c=>c.path),...pkg.requirements.map(f=>f.path),
     ...(pkg.unchangedScope??[]).map(file=>file.path),
@@ -12,24 +13,37 @@ export function allowedFindingPaths(pkg,paths=reviewPaths(pkg)) {
 export function reviewResult(raw,pkg,options={}) {
   return reviewResultForPaths(raw,pkg,reviewPaths(pkg),options);
 }
-export function reviewResultForPaths(raw,pkg,paths,{strictBlocked=false}={}) {
-  const r=json(raw);shape(r,['verdict','packageDigest','examinedPaths','findings','summary']);
+const REGISTERED_RESULT=Symbol('registered review result');
+// Registered-only consumers verify structural integrity; the owning runner and
+// journal replay are responsible for comparison with the actual prior round.
+export function registeredReviewResult(raw,pkg) {
+  return reviewResult(raw,pkg,raw&&Object.hasOwn(raw,'resolutions')?{reviewAccounting:1,[REGISTERED_RESULT]:true}:undefined);
+}
+export function reviewResultForPaths(raw,pkg,paths,options={}) {
+  const {strictBlocked=false}=options,accounting=reviewAccountingEnabled(options);
+  const priorReview=options[REGISTERED_RESULT]?undefined:options.priorReview??null;
+  const r=json(raw);
+  const hasResolutions=accounting&&r!==null&&Object.hasOwn(r,'resolutions');
+  shape(r,['verdict','packageDigest','examinedPaths','findings','summary',...(hasResolutions?['resolutions']:[])]);
+  if(accounting)need(hasResolutions,'invalid_review_resolutions');
   need(['approved','changes_requested','blocked'].includes(r.verdict));text(r.summary);
   need(r.packageDigest===pkg.packageDigest,'review_package_mismatch');
   need(digest(r.examinedPaths)===digest(paths),'missing_material');
   need(Array.isArray(r.findings) && r.findings.length<=100,'invalid_finding_shape');
   const ids=new Set(),findingPaths=allowedFindingPaths(pkg,paths);
   for(const f of r.findings) {
-    try {shape(f,['id','severity','path','message','evidence']);}
+    try {shape(f,['id','severity','path','message','evidence',...(accounting?['rule']:[])]);}
     catch {need(false,'invalid_finding_shape');}
     try {id(f.id);}
     catch {need(false,'invalid_finding_id');}
     need(!ids.has(f.id),'invalid_finding_shape');ids.add(f.id);
     need(['P0','P1','P2','P3'].includes(f.severity),'invalid_finding_severity');
     need(findingPaths.includes(f.path),'invalid_finding_path');
+    if(accounting)need(validFindingRule(f),'invalid_finding_shape');
     try {text(f.message);text(f.evidence);}
     catch {need(false,'invalid_finding_shape');}
   }
+  if(accounting)validateReviewResolutions(r,priorReview);
   const blocking=r.findings.filter(f=>f.severity!=='P3').length;
   need(r.verdict!=='approved'||blocking===0,'contradictory_verdict');
   need(r.verdict!=='changes_requested'||blocking>0,'contradictory_verdict');
@@ -53,7 +67,7 @@ function utf8Prefix(value,max){
   let end=max;while(end>0&&(bytes[end]&0xc0)===0x80)end--;
   return bytes.subarray(0,end).toString('utf8');
 }
-export function boundReviewText(value){
+export function boundReviewText(value,{preserveFindings=false}={}){
   const shaped=value!==null&&typeof value==='object'&&!Array.isArray(value)&&typeof value.summary==='string'
     &&Array.isArray(value.examinedPaths)&&Array.isArray(value.findings)
     &&value.findings.every(f=>f!==null&&typeof f==='object'&&typeof f.message==='string'&&typeof f.evidence==='string');
@@ -75,6 +89,7 @@ export function boundReviewText(value){
   let findings=[...value.findings];
   for(;;){
     const result=fitted(findings,value.findings.length-findings.length);if(result)return result;
+    if(preserveFindings)return null;
     let index=findings.findLastIndex(f=>f.severity==='P3');
     if(index===-1&&findings.filter(f=>f.severity!=='P3').length>1)index=findings.length-1;
     if(index===-1)return null;
@@ -82,7 +97,7 @@ export function boundReviewText(value){
   }
 }
 export function reviewReceipt({request,call,result,reviewPackage,developerProvider,fallbackReasons}) {
-  const checked=reviewResult(result,reviewPackage);
+  const checked=reviewResult(result,reviewPackage,request.payload);
   need(call.started===true && call.terminal==='succeeded' && call.requestDigest===request.requestDigest
     && call.resultDigest===digest(checked),'execution_mismatch');
   const data={version:1,kind:'cm-review-receipt',id:call.invocationId,identity:request.identity,

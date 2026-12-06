@@ -7,7 +7,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {inspectCmIdeaAdmission} from '../../scripts/cm-idea-entry.mjs';
 import {inspectCmPrdAdmission} from '../../scripts/cm-prd-entry.mjs';
-import {copyExecutorVersionRuntime} from './entry-fixture-runtime.mjs';
+import {copyExecutorVersionRuntime,copyReviewEntryRuntime} from './entry-fixture-runtime.mjs';
 
 const sourceIdea=fileURLToPath(new URL('../../scripts/cm-idea-entry.mjs',import.meta.url));
 const sourcePrd=fileURLToPath(new URL('../../scripts/cm-prd-entry.mjs',import.meta.url));
@@ -37,9 +37,7 @@ function fixture(t,{compat=false}={}) {
     path.join(root,'scripts','cm-workflow-config.mjs'));
   const runtime=path.resolve(import.meta.dirname,'../../runtime/js');
   fs.cpSync(path.join(runtime,'cm-init'),path.join(root,'runtime','js','cm-init'),{recursive:true});
-  fs.mkdirSync(path.join(root,'runtime','js','cm-ai'));
-  for(const name of ['effect-contract.mjs','contracts.mjs','review-runner.mjs','review-evidence-file.mjs'])
-    fs.copyFileSync(path.join(runtime,'cm-ai',name),path.join(root,'runtime','js','cm-ai',name));
+  copyReviewEntryRuntime(root);
   copyExecutorVersionRuntime(root);
   write(path.join(project,'package.json'),'{}\n');
   write(path.join(specs,'docs','requirements.md'),'# Requirement\n');

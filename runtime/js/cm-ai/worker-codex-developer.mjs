@@ -3,7 +3,7 @@ import {createProviderUsageCapture} from './provider-usage.mjs';
 // code workspace; workspace-write is not a per-file scope enforcement mechanism.
 import {signalOwnedGroup} from './process-group-exit.mjs';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {codexDeveloperSchemaPath} from './review-accounting-schema.mjs';
 import {commonArgs,cleanEnvironment,specsPermissionArgs,NO_USER_INPUT_TOOL} from './codex-config.mjs';
 import {need,text,validCallTimeout,json} from './effect-contract.mjs';
 import {CODEX_RECONNECT_NOTICE_LIMIT,isCodexReconnectNotice} from './codex-reconnect-notice.mjs';
@@ -29,8 +29,8 @@ export function developerArgs({cwd,model,effort,schemaPath,disabledSkills=[],spe
     '--output-schema',schemaPath,'-'];
 }
 
-export function codexDeveloperWorker({cwd,model,effort,learning=true,specsRoot=null,
-  schemaPath=fileURLToPath(new URL(learning?'./codex-developer-output.schema.json':'./codex-developer-basic-output.schema.json',import.meta.url)),
+export function codexDeveloperWorker({cwd,model,effort,learning=true,specsRoot=null,reviewAccounting,
+  schemaPath=codexDeveloperSchemaPath(reviewAccounting,learning),
   disabledSkills=[],cli='codex',
   timeoutMs=1800000,spawnProcess=spawn,onNotice=null,onUsage=null,onUsageClaim=null}) {
   validCallTimeout(timeoutMs);

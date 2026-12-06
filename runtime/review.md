@@ -126,6 +126,39 @@ PRD artifact 回执先比对原始字节，仅 Markdown 中 `tasks.md` 的任务
   proceed only when the reviewer records `approved` and the disagreement is
   preserved in `LESSONS.md`.
 
+New cm-ai task runs using registered review invocations freeze `reviewAccounting: 1`.
+Set `CM_AI_REVIEW_ACCOUNTING=off` when creating a run to keep the legacy contract.
+Resuming a run keeps its recorded choice, including the legacy contract when the
+marker is absent. The accounting contract applies to the two ordinary review rounds.
+Claude reviewers on marked runs require the v2 schema diagnostic from the review preflight.
+
+- Each P0–P2 finding names its violated invariant in a nonempty, single-line
+  `rule` of at most 300 UTF-8 bytes. P3 may use null.
+- For each prior P0–P2 finding, an implemented second delivery gives one
+  `reviewResponses` item. Use `fixed` or `disputed`, list 1–16 paths in task scope,
+  and explain the change or dispute, verification, and which other paths or inputs
+  could violate the same rule and how they were handled. The three explanations
+  allow 1000, 500, and 1000 UTF-8 bytes respectively. The serialized response list
+  allows up to 64 KiB. In a delivery without prior blocking findings use null or
+  an empty array. A blocked delivery may use null. Current-session answers may
+  omit the field wherever null is accepted. Provider schemas require the field.
+  The host includes the validated items in the digested handoff as
+  `cm-review-response-v1:` evidence. These items are the developer's own report.
+  For instruction-only bootstrap tasks, the current session submits the responses
+  with `init_verify`. A mixed bootstrap developer can cite the full task scope in
+  the response while editing only its assigned business files.
+- The reviewer checks each prior P0–P2 finding against its rule across relevant
+  inputs and records one `resolutions` item with its ID, `closed` or `open`, and
+  supporting evidence of at most 1000 UTF-8 bytes. Only blocking IDs in the
+  run's registered prior receipt can be resolved. An open item keeps its ID as a
+  P0–P2 finding in the current review. A closed ID cannot appear in the current
+  findings. Approval requires
+  all prior items closed and zero current P0–P2 findings. With no prior blocking
+  findings use null or an empty array.
+- The reviewer then reviews the full package and reports newly discovered
+  problems under new IDs. The host checks coverage and consistency. The
+  independent reviewer judges whether the implementation satisfies each rule.
+
 A concrete local correction after the user confirms its scope may use the
 one-shot task-gate entrance in `docs/human-correction.md`. It preserves the original
 reports, records the correction reason and bound source declaration, seals a fresh

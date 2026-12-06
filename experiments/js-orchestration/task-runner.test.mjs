@@ -1496,7 +1496,8 @@ const terminal=(request,result,extra={})=>({version:1,invocationId:request.invoc
   contextId:request.contextId,provider:request.provider,effectiveModel:'unknown',status:'succeeded',accepted:true,result,...extra});
 const approved=request=>({verdict:'approved',packageDigest:request.payload.reviewPackage.packageDigest,
   examinedPaths:[...new Set([...request.payload.reviewPackage.changes.map(c=>c.path),
-    ...request.payload.reviewPackage.requirements.map(f=>f.path)])].sort(),findings:[],summary:'synthetic independent examination'});
+    ...request.payload.reviewPackage.requirements.map(f=>f.path)])].sort(),findings:[],summary:'synthetic independent examination',
+  ...(request.payload.reviewAccounting===1?{resolutions:null}:{})});
 async function fixture(fn,alter=()=>{}) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'cm-s2b-'));
   const calls=[],marker=[];

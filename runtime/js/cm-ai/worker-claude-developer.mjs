@@ -7,11 +7,12 @@ import {claudeBaseArgs,claudeEnvironment} from './worker-claude.mjs';
 import {reportClaudeDevIntentNotice,reportClaudeRateLimitNotice} from './claude-review-stream.mjs';
 import {validateProtectedEdit} from './symlink-material.mjs';
 import {need,text,validCallTimeout,json,shape} from './effect-contract.mjs';
+import {claudeDeveloperSchemaPath} from './review-accounting-schema.mjs';
 
-export function claudeDeveloperArgs(model,effort,{allowSymlinks=false}={}){
+export function claudeDeveloperArgs(model,effort,{allowSymlinks=false,reviewAccounting}={}){
   const args=claudeBaseArgs(model,effort),index=args.indexOf('--tools');
   args[index+1]='Read,Grep,Glob';
-  const schema=JSON.parse(readFileSync(new URL('./claude-developer-proposal.schema.json',import.meta.url),'utf8'));
+  const schema=JSON.parse(readFileSync(claudeDeveloperSchemaPath(reviewAccounting),'utf8'));
   delete schema.$schema;delete schema.$id;
   if(allowSymlinks){
     const regular=schema.properties.edits.items;
@@ -22,7 +23,7 @@ export function claudeDeveloperArgs(model,effort,{allowSymlinks=false}={}){
   return [...args,'--allowedTools','Read,Grep,Glob','--json-schema',JSON.stringify(schema)];
 }
 
-export function validateClaudeProposal(raw,{allowSymlinks=false}={}){
+export function validateClaudeProposal(raw,{allowSymlinks=false,reviewAccounting}={}){
   const result=json(raw,64*1024); // Existing 64 KiB transport contract.
   need(result&&['succeeded','failed'].includes(result.status),'invalid_result');
   if(result.status==='failed'){
@@ -31,7 +32,8 @@ export function validateClaudeProposal(raw,{allowSymlinks=false}={}){
   shape(result,['status','value','edits']);
   const value=result.value,nullable=v=>v===null||typeof v==='string';
   need(value&&typeof value==='object','invalid_result');
-  shape(value,['outcome',...['application','retrospective','reason','requirements'].filter(key=>Object.hasOwn(value,key))]);
+  shape(value,['outcome',...['application','retrospective','reason','requirements',
+    ...(reviewAccounting===1?['reviewResponses']:[])].filter(key=>Object.hasOwn(value,key))]);
   need(['implemented','blocked'].includes(value.outcome),'invalid_result');
   // The per-requirement report is validated where the host splits it off (requirement-evidence.mjs).
   if(Object.hasOwn(value,'requirements'))need(value.requirements===null||Array.isArray(value.requirements)&&value.requirements.length<=64,'invalid_result');
@@ -83,7 +85,7 @@ function startupNotice(subtype,onNotice){
   if(typeof onNotice!=='function')return;
   try{onNotice({kind:'claude_system_notice',subtype});}catch{}
 }
-function createClaudeDeveloperStream(onNotice=null,onUsageTerminal=null,allowSymlinks=false){
+function createClaudeDeveloperStream(onNotice,onUsageTerminal,proposalOptions){
   let session=null,initialized=false,done=false,value,assistant=false,noticeCount=0,thinkingCount=0;
   const tools=new Set();
   return {
@@ -157,15 +159,16 @@ function createClaudeDeveloperStream(onNotice=null,onUsageTerminal=null,allowSym
       if(!Object.hasOwn(event,'structured_output')){
         try{proposal=JSON.parse(event.result);}catch{need(false,'invalid_output_json');}
       }
-      value=validateClaudeProposal(proposal,{allowSymlinks});done=true;
+      value=validateClaudeProposal(proposal,proposalOptions);done=true;
     },
     finish(){need(done,'incomplete_result');return {...value,providerThread:session};},
   };
 }
 
-export function claudeDeveloperWorker({cwd,model,effort,cli='claude',timeoutMs=1800000,spawnProcess=spawn,onNotice=null,onUsage=null,onUsageClaim=null,allowSymlinks=false}) {
+export function claudeDeveloperWorker({cwd,model,effort,cli='claude',timeoutMs=1800000,spawnProcess=spawn,onNotice=null,onUsage=null,onUsageClaim=null,allowSymlinks=false,reviewAccounting}) {
   validCallTimeout(timeoutMs);
-  const args=claudeDeveloperArgs(model,effort,{allowSymlinks});
+  const proposalOptions={allowSymlinks,reviewAccounting};
+  const args=claudeDeveloperArgs(model,effort,proposalOptions);
   let used=false;
   return async (request,{signal})=>{
     text(request.prompt);need(Buffer.byteLength(request.prompt)<=11*1024*1024,'limit_exceeded');
@@ -181,7 +184,7 @@ export function claudeDeveloperWorker({cwd,model,effort,cli='claude',timeoutMs=1
       try{child=spawnProcess(cli,args,{cwd,env:claudeEnvironment(),stdio:['pipe','pipe','pipe'],shell:false,detached:true});}
       catch{usage.complete();resolve({status:'unavailable',code:'spawn_failed'});return;}
       let buffer='',bytes=0;
-      const stream=createClaudeDeveloperStream(onNotice,value=>usage.terminal(value),allowSymlinks);
+      const stream=createClaudeDeveloperStream(onNotice,value=>usage.terminal(value),proposalOptions);
       let failure=null,closed=false,timer,cleanup;
       // signalOwnedGroup (process-group-exit.mjs): an exited, not yet reaped leader
       // (EPERM on macOS) is a stop only once its exit is observed and a re-probe

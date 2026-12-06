@@ -1,3 +1,4 @@
+import {reviewResultSchemaPath} from './review-accounting-schema.mjs';
 import {DEFAULT_CALL_TIMEOUT_MS} from './call-timeout.mjs';
 import {createNativeUsageLog} from './native-usage-log.mjs';
 import {readExecutionPolicy} from './execution-policy.mjs';
@@ -310,7 +311,7 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
       let developerUsage=null;const developerLog=executionPolicy&&provider?createNativeUsageLog({definition,request:bound,provider:coderRuntime,role:'developer'}):null;
       const processWorker=provider?(coderRuntime==='codex'?codexDeveloperWorker:claudeDeveloperWorker)({
         ...(developerLog?{onUsageClaim:()=>developerLog.claimed(),onUsage:value=>{developerUsage=value;}}:{}),
-        cwd:definition.codeProject,model:provider.model,...(externalModels?{effort:provider.effort}:{}),timeoutMs:protection.timeoutMs,
+        cwd:definition.codeProject,model:provider.model,reviewAccounting:bound.payload.reviewAccounting,...(externalModels?{effort:provider.effort}:{}),timeoutMs:protection.timeoutMs,
         ...(coderRuntime==='codex'?{specsRoot:definition.specsDir}:{allowSymlinks}),
         spawnProcess:dispatchSpawn('coder',bound.identity,control.signal,typeof control.onWorker==='function'?control.onWorker:null)}):null;
       const splitReport=response=>{
@@ -345,7 +346,7 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
           const edits=[];
           try{
             shape(response,['status','value',...(protection?['edits']:[]),...(provider?['providerThread']:[])]);
-            if(provider){const {providerThread,...proposal}=response;id(providerThread);validateClaudeProposal(proposal,{allowSymlinks});}
+            if(provider){const {providerThread,...proposal}=response;id(providerThread);validateClaudeProposal(proposal,{allowSymlinks,reviewAccounting:bound.payload.reviewAccounting});}
             if(protection){
               // Complete local validation precedes every protected write.
               validateDeveloperValue(response.value,bound);
@@ -363,8 +364,10 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
                 }else edits.push(edit);
               }
             }
-          }catch(error){return {status:'failed',code:error.code==='protected_edit_stale'?'protected_edit_stale':'invalid_result',
-            reason:error.code??'invalid_input'};}
+          }catch(error){
+            if(error.code==='review_response_invalid')return {status:'failed',code:error.code,reason:error.reason};
+            return {status:'failed',code:error.code==='protected_edit_stale'?'protected_edit_stale':'invalid_result',reason:error.code??'invalid_input'};
+          }
           if(protection&&response.value.outcome!=='blocked'){
             if(bound.payload.specification)verifySpecificationMaterial({specificationRoot:definition.specsDir,
               specification:bound.payload.specification,identity:bound.identity});
@@ -386,7 +389,7 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
           return {status:response.status,value:response.value,providerThread:provider?response.providerThread:hostContextId};
         }
         if(provider){const {providerThread,...failure}=response;shape(failure,['status','code']);return failure;}
-        shape(response,['status','code']);return response;
+        shape(response,['status','code',...(bound.payload.reviewAccounting===1&&response.code==='review_response_invalid'&&Object.hasOwn(response,'reason')?['reason']:[])]);return response;
       };
       return progress(bound,control,'developing',()=>createDeveloperRun({worker,provider:coderRuntime,requestedModel:provider?.model??'current-session',
         protectedCurrentSession:protection!==null&&provider===null})(bound,control),coderRuntime);
@@ -403,7 +406,8 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
       run:(request,control)=>{
         need(review!==null,'review_configuration_required');
         let observedUsage=null;const usageLog=executionPolicy?createNativeUsageLog({definition,request,provider:reviewerRuntime,role:'reviewer'}):null;
-        const selectedOptions={...reviewOptions,...(usageLog?{onUsageClaim:()=>usageLog.claimed(),onUsage:value=>{observedUsage=value;}}:{}),...(provider||sessionMember&&options.reviewRuntime!==undefined?{spawnProcess:dispatchSpawn('reviewer',request.identity,control.signal)}:{})};
+        const selectedOptions={...reviewOptions,...(request.payload?.reviewAccounting===1?{
+          reviewAccounting:1,schemaPath:reviewResultSchemaPath(1)}:{}),...(usageLog?{onUsageClaim:()=>usageLog.claimed(),onUsage:value=>{observedUsage=value;}}:{}),...(provider||sessionMember&&options.reviewRuntime!==undefined?{spawnProcess:dispatchSpawn('reviewer',request.identity,control.signal)}:{})};
         return progress(request,control,'review_starting',async observation=>{
           const observedControl={...control,onEvent:event=>{
             control.onEvent(event);

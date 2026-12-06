@@ -46,8 +46,11 @@ function verifyOldCodeBaseline(codeProject,rawBaseline){
 function carriedReviewFrom(runId,state,supersession){
   const result=state.receipts.at(-1)?.result;
   if(!result)return supersession?.carriedReview??null;
+  // A carried review uses the existing context format. Rules and resolutions
+  // remain part of the predecessor's receipt, never this run's prior review.
+  const findings=Object.hasOwn(result,'resolutions')?result.findings.map(({rule,...finding})=>finding):result.findings;
   const bounded=boundReviewText({verdict:result.verdict,packageDigest:result.packageDigest,
-    examinedPaths:[],findings:result.findings,summary:result.summary});
+    examinedPaths:[],findings,summary:result.summary});
   return bounded?{previousRunId:runId,verdict:bounded.verdict,summary:bounded.summary,findings:bounded.findings}:null;
 }
 

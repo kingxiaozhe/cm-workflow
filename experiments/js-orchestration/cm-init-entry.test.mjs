@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {inspectCmInitAdmission} from '../../scripts/cm-init-entry.mjs';
-import {copyExecutorVersionRuntime} from './entry-fixture-runtime.mjs';
+import {copyExecutorVersionRuntime,copyReviewEntryRuntime} from './entry-fixture-runtime.mjs';
 
 const sourceEntry=fileURLToPath(new URL('../../scripts/cm-init-entry.mjs',import.meta.url));
 
@@ -29,9 +29,7 @@ function fixture(t,{compat=false,material=true}={}) {
     path.join(root,'scripts','cm-workflow-config.mjs'));
   const runtime=path.resolve(import.meta.dirname,'../../runtime/js');
   fs.cpSync(path.join(runtime,'cm-init'),path.join(root,'runtime','js','cm-init'),{recursive:true});
-  fs.mkdirSync(path.join(root,'runtime','js','cm-ai'));
-  for(const name of ['effect-contract.mjs','contracts.mjs','review-runner.mjs','review-evidence-file.mjs'])
-    fs.copyFileSync(path.join(runtime,'cm-ai',name),path.join(root,'runtime','js','cm-ai',name));
+  copyReviewEntryRuntime(root);
   copyExecutorVersionRuntime(root);
   if(material)write(path.join(project,'README.md'),'# Existing project\n');
   return {root,skillDir,project,entry};

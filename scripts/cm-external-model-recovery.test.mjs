@@ -28,7 +28,7 @@ async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=f
     check:()=>[{id:'check',command:['controlled'],outcome:'passed',exitCode:0,evidence:'fixture'}],
     taskCompletion:{reviewsDir:path.join(specsRoot,'.reviews'),handoffs:[path.join(specsRoot,'.reviews/feature-T-001-a1-handoff.json'),path.join(specsRoot,'.reviews/feature-T-001-a2-handoff.json')]},
     reviewInvocation:{developerThreadId:'developer-thread',excludedThreadIds:['host'],hostContextId:'host'}};
-  const make=mode=>createTaskRunner({...options,persistence:{store,mode,version:3}});
+  const make=mode=>createTaskRunner({...options,reviewAccounting:false,persistence:{store,mode,version:3}});
   const reopen=()=>{store.close();store=openTaskExecutionStore({...owner,create:false});return make('resume');};
   const records=()=>store.snapshot().records;
   const prefix=type=>{

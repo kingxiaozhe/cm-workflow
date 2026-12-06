@@ -1,3 +1,5 @@
+import {reviewAccountingEnabled,relativeReviewResponsePath,validateReviewResponses} from './review-accounting.mjs';
+import {DEVELOPER_REVIEW_ACCOUNTING} from './review-accounting-schema.mjs';
 // Host-owned adapter; the worker must supply coding tools separately from review.
 // Request validation is not permission to dispatch a provider or write a project.
 import {digest,need,shape,id,text,hex,json,validIdentity,validTaskLearningInput,terminalFor} from './effect-contract.mjs';
@@ -79,10 +81,17 @@ export function readDeveloperRequest(raw,provider) {
   const {requestDigest,...body}=r;need(digest(body)===requestDigest,'invalid_input');
   const learning=Object.hasOwn(r.payload,'learningInput');
   const carried=Object.hasOwn(r.payload,'supersededReview');
-  shape(r.payload,['scope','requirements','priorReview',...(carried?['supersededReview']:[]),...(learning?['learningInput']:[]),...(Object.hasOwn(r.payload,'specification')?['specification']:[])]);
+  const accounting=reviewAccountingEnabled(r.payload);
+  const reportingScope=accounting&&Object.hasOwn(r.payload,'reviewResponseScope');
+  shape(r.payload,['scope','requirements','priorReview',...(accounting?['reviewAccounting']:[]),...(reportingScope?['reviewResponseScope']:[]),...(carried?['supersededReview']:[]),...(learning?['learningInput']:[]),...(Object.hasOwn(r.payload,'specification')?['specification']:[])]);
   if(carried){need(r.identity.attempt===1,'invalid_input');readCarriedReview(r.payload.supersededReview);}
   if(Object.hasOwn(r.payload,'specification'))readSpecificationMaterial(r.payload.specification,r.identity.taskId);
   validateDeveloperScope(r.payload.scope);
+  if(reportingScope){
+    const scope=r.payload.reviewResponseScope;
+    need(Array.isArray(scope)&&scope.every(relativeReviewResponsePath)
+      &&r.payload.scope.every(file=>scope.includes(file)),'invalid_input');
+  }
   need(Array.isArray(r.payload.requirements));
   if(learning)validTaskLearningInput(r.payload.learningInput,r.identity,r.payload.learningInput.feature);
   return r;
@@ -90,7 +99,9 @@ export function readDeveloperRequest(raw,provider) {
 
 export function buildDeveloperPrompt(raw,provider) {
   const r=readDeveloperRequest(raw,provider);
-  return `${INSTRUCTIONS}\n<cm-developer-data-json>\n${JSON.stringify({identity:r.identity,...r.payload})}`;
+  const reporting=Object.hasOwn(r.payload,'reviewResponseScope')
+    ?'\nFor reviewResponses paths, use the supplied reviewResponseScope. Writing is still limited to scope. The host generates and verifies the project instructions separately.': '';
+  return `${INSTRUCTIONS}${reviewAccountingEnabled(r.payload)?DEVELOPER_REVIEW_ACCOUNTING:''}${reporting}\n<cm-developer-data-json>\n${JSON.stringify({identity:r.identity,...r.payload})}`;
 }
 
 // Pure local validation shared by the adapter and the protected pre-write path.
@@ -99,7 +110,11 @@ export function buildDeveloperPrompt(raw,provider) {
 export function validateDeveloperValue(value,request) {
   const learning=Object.hasOwn(request.payload,'learningInput');
   const blocked=value?.outcome==='blocked';
+  const accounting=reviewAccountingEnabled(request.payload);
+  const reviewResponses=validateReviewResponses(value,request.payload);
+  const responseField=accounting?{reviewResponses}:{};
   shape(value,['outcome',...(learning?(blocked?['application','retrospective'].filter(key=>Object.hasOwn(value,key)):['application','retrospective']):[]),
+    ...(accounting&&Object.hasOwn(value,'reviewResponses')?['reviewResponses']:[]),
     ...((blocked||value?.reason===null)&&Object.hasOwn(value,'reason')?['reason']:[])]);
   // Nullable CLI schema fields have the same meaning as an omitted reason.
   if(value&&Object.hasOwn(value,'reason')&&value.reason===null){
@@ -110,7 +125,7 @@ export function validateDeveloperValue(value,request) {
     if(Object.hasOwn(value,'reason'))need(typeof value.reason==='string'&&Buffer.byteLength(value.reason,'utf8')<=1000&&!value.reason.includes('\0'),'invalid_result');
     return value;
   }
-  if(!learning)return value;
+  if(!learning)return {...value,...responseField};
   const input=request.payload.learningInput;
   validTaskLearningInput(input,request.identity,input.feature);
   shape(value.application,['status','note']);shape(value.retrospective,['status','candidates','reason']);
@@ -121,7 +136,7 @@ export function validateDeveloperValue(value,request) {
   const binding={feature:input.feature,identity:request.identity,learningDigest:input.learningDigest};
   return {outcome:'implemented',
     application:createCmAiTaskLearningApplication({...binding,...value.application}),
-    retrospective:createCmAiTaskLearningRetrospective({...binding,...value.retrospective})};
+    retrospective:createCmAiTaskLearningRetrospective({...binding,...value.retrospective}),...responseField};
 }
 
 export function createDeveloperRun({worker,requestedModel,provider,protectedCurrentSession=false,onRequirements=null}) {
@@ -165,9 +180,10 @@ export function createDeveloperRun({worker,requestedModel,provider,protectedCurr
         const result=validateDeveloperValue(split.value,r);
         // Preserve the null failure result; the explanation is diagnostic only.
         return result.outcome==='blocked'?envelope('failed',null,result.reason):envelope('succeeded',result);
-      }catch(error){return failed('invalid_result',error.code??'invalid_input');}
+      }catch(error){return error.code==='review_response_invalid'?failed(error.code,error.reason):failed('invalid_result',error.code??'invalid_input');}
     }
-    if(response.status==='failed'&&['invalid_result','protected_edit_stale'].includes(response.code))
+    if(response.status==='failed'&&(['invalid_result','protected_edit_stale'].includes(response.code)
+      ||response.code==='review_response_invalid'&&reviewAccountingEnabled(r.payload)))
       return failed(response.code,response.reason??response.code);
     // A missing/ambiguous terminal may have performed writes. Never retry here.
     return envelope(['failed','unavailable','auth_required','permission_denied'].includes(response.status)

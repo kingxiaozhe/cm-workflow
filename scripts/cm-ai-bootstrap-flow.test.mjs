@@ -64,7 +64,8 @@ function open(f,taskId,mode='create',overrides={}){
   const store=openTaskExecutionStore({tasksPath:path.join(f.specsDir,f.feature,'tasks.md'),feature:'bootstrap',specsRoot:f.specsDir,
     identity:{repositoryId:d.identity.repositoryId,runId:d.identity.runId},
     fingerprints:{workflow:digest('bootstrap-test'),config:digest({d,bootstrap:bootstrap.configuration}),inputs:digest(taskId)},create:mode==='create'});
-  const developer={provider:'codex',requestedModel:'synthetic',contextId:'scaffold-author',run:createDeveloperRun({provider:'codex',requestedModel:'synthetic',worker:async request=>{
+  const developer={provider:'codex',requestedModel:overrides.reviewAccounting?'current-session':'synthetic',contextId:'scaffold-author',run:createDeveloperRun({provider:'codex',
+    requestedModel:overrides.reviewAccounting?'current-session':'synthetic',worker:async request=>{
     f.businessCalls++;assert(!request.prompt.includes('"scope":["AGENTS.md"'));
     assert(request.prompt.includes(Buffer.from('JavaScript; no Git; frontend module.').toString('base64').slice(0,12))
       ||request.prompt.includes(`${f.feature}/design.md`));
@@ -74,7 +75,8 @@ function open(f,taskId,mode='create',overrides={}){
         trigger:'T-001 scaffold',action:'Preserve the original Learning section',evidence:['app.mjs']}],reason:null}
         :{status:'no_new_lesson',candidates:[],reason:null}}};
   }})};
-  const runner=createTaskRunner({root:f.codeProject,identity:d.identity,scope:d.scope,requirements:d.requirements,bootstrap,
+  const runner=createTaskRunner({reviewAccounting:overrides.reviewAccounting??false,root:f.codeProject,identity:d.identity,scope:d.scope,requirements:d.requirements,bootstrap,
+    ...(overrides.specification?{specification:{specsRoot:f.specsDir,feature:f.feature}}:{}),
     taskLearning:{feature:f.feature,hostHandoff:true},developer,excludedContexts:['main'],timeoutMs:5000,
     reviewers:[{id:'reviewer',adapterId:'codex-review-adapter',provider:'codex',requestedModel:'synthetic-review',allowed:true,available:true,contexts:['review-one','review-two'],
       run:async(request,{onEvent})=>{f.reviews.push(request.payload.reviewPackage);
@@ -84,14 +86,16 @@ function open(f,taskId,mode='create',overrides={}){
         const revise=f.requestRevision&&taskId==='T-002'&&request.identity.attempt===1;
         return {status:'succeeded',value:{verdict:revise?'changes_requested':'approved',packageDigest:request.payload.reviewPackage.packageDigest,
           examinedPaths:reviewPaths(request.payload.reviewPackage),findings:revise?[{id:'F1',severity:'P2',path:'AGENTS.md',
-            message:'Reverify instruction applicability',evidence:'Synthetic revision fixture'}]:[],summary:'Synthetic independent review'}};}}],
+            message:'Reverify instruction applicability',evidence:'Synthetic revision fixture',
+            ...(request.payload.reviewAccounting===1?{rule:'Project instructions describe only verified commands.'}:{})}]:[],summary:'Synthetic independent review',
+          ...(request.payload.reviewAccounting===1?{resolutions:null}:{})}};}}],
     reviewInvocation:{developerThreadId:'scaffold-author',excludedThreadIds:['main']},
     check:createHostCheck({cwd:f.codeProject,timeoutMs:1000,commands:[{id:'syntax',command:[process.execPath,'--check','app.mjs']}]}),
     taskCompletion:{reviewsDir:path.join(f.specsDir,'.reviews'),handoffs:[1,2].map(a=>path.join(f.specsDir,'.reviews',`bootstrap-${taskId}-a${a}-handoff.json`))},
     persistence:{store,mode,version:3}});
-  return {runner,store,definition:d,close:()=>store.close(),effect:kind=>{
+  return {runner,store,definition:d,close:()=>store.close(),effect:(kind,suffix='')=>{
     const identity=runner.status().identity;
-    return runner.executeEffect({version:1,id:kind+'-'+identity.attempt,kind,identity,...(kind==='develop'?{
+    return runner.executeEffect({version:1,id:kind+'-'+identity.attempt+suffix,kind,identity,...(kind==='develop'?{
       learningInput:inspectCmAiTaskLearningInput({specsDir:f.specsDir,codeProject:f.codeProject,feature:f.feature,identity,
         applicableAgentFiles:[]},{admission:runner.inspectBootstrapAdmission()})}:{})});
   }};
@@ -150,4 +154,68 @@ test('Learning appearing after the task baseline cannot be adopted as bootstrap 
   assert.match(result.reason,/AGENTS\.md/);
   assert.equal(fs.existsSync(path.join(f.codeProject,'.claude')),false);
   assert.equal(fs.readFileSync(agents,'utf8'),'## 项目教训\n\n- late change\n');
+});
+
+
+test('marked instruction bootstrap refuses an invalid report before writes and can resume', {timeout:FIXTURE_TIMEOUT_MS}, async t=>{
+  const f=fixture(t,'1.bootstrap');
+  let run=open(f,'T-001');
+  try{
+    assert.equal((await run.effect('develop')).state,'awaiting_review');
+    assert.equal((await run.effect('review')).state,'approved');
+    assert.equal((await run.effect('complete')).state,'fixture_completed');
+  }finally{run.close();}
+  const agents=path.join(f.codeProject,'AGENTS.md');
+  const validReply=(kind,payload)=>{
+    const result=reply(f,kind,payload);
+    if(kind==='init_verify'){
+      assert.equal(payload.reviewAccounting,1);
+      assert.equal(payload.priorReview,null);
+      return {...result,reviewResponses:null};
+    }
+    return result;
+  };
+  run=open(f,'T-002','create',{reviewAccounting:true,reply:(kind,payload)=>{
+    const result=reply(f,kind,payload);
+    return kind==='init_verify'?{...result,reviewResponses:'invalid'}:result;
+  }});
+  try{
+    assert.equal((await run.effect('develop')).code,'review_response_invalid');
+    assert.equal(fs.existsSync(agents),false);
+  }finally{run.close();}
+  run=open(f,'T-002','resume',{reviewAccounting:true,reply:validReply});
+  try{
+    assert.equal((await run.effect('develop','-retry-1')).state,'awaiting_review');
+    assert(fs.existsSync(agents));
+    assert.equal((await run.effect('review')).state,'approved');
+    assert.equal((await run.effect('complete')).state,'fixture_completed');
+  }finally{run.close();}
+});
+
+
+test('marked bootstrap keeps first-round Learning when specification drifts during a rejected revision', {timeout:FIXTURE_TIMEOUT_MS}, async t=>{
+  const f=fixture(t,'1.bootstrap');
+  let run=open(f,'T-001');
+  try{
+    assert.equal((await run.effect('develop')).state,'awaiting_review');
+    assert.equal((await run.effect('review')).state,'approved');
+    assert.equal((await run.effect('complete')).state,'fixture_completed');
+  }finally{run.close();}
+  f.requestRevision=true;
+  const design=path.join(f.specsDir,f.feature,'design.md'),base=fs.readFileSync(design);
+  const approveOrDrift=(kind,payload)=>{
+    const result=reply(f,kind,payload);
+    if(kind!=='init_verify')return result;
+    if(payload.priorReview===null)return {...result,reviewResponses:null};
+    fs.appendFileSync(design,'\nChanged while the host waited.\n');
+    return result;
+  };
+  run=open(f,'T-002','create',{reviewAccounting:true,specification:true,reply:approveOrDrift});
+  try{
+    assert.equal((await run.effect('develop')).state,'awaiting_review');
+    assert.equal((await run.effect('review')).state,'changes_requested');
+    const result=await run.effect('develop');
+    assert.equal(result.code,'spec_drift',JSON.stringify({state:result.state,code:result.code,reason:result.reason}));
+    assert.equal(run.store.snapshot().records.at(-1).payload.checkpoint.learningResult.bootstrap.identity.attempt,1);
+  }finally{fs.writeFileSync(design,base);run.close();}
 });

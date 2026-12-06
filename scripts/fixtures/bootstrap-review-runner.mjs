@@ -50,6 +50,9 @@ export function reply(f,kind,payload){
       // A revision must change the rejected bytes (develop_unchanged_after_review).
       +(payload.bootstrap?.priorReview?'Revised for the review findings.\n':'')}))};
   if(kind==='init_verify')return {checks:checks(),constraintChanges:[],application:{status:'no_relevant_lesson',note:null},
+    ...(payload.reviewAccounting===1&&payload.priorReview?{reviewResponses:[{id:'F1',status:'fixed',
+      paths:['.claude/rules/frontend.md'],change:'Revised the applicability of the frontend rule.',
+      verification:'Checked the generated command and rule references.',siblings:'Checked AGENTS.md and the other generated rules.'}]}:{}),
     retrospective:f.lesson&&f.calls.filter(kind=>kind==='init_verify').length===1
       ?{status:'lesson_candidate',candidates:[{classification:'structured',trigger:'Bootstrap recovery',
         action:'Preserve reviewed instruction lessons across attempts',evidence:['app.mjs']}],reason:null}
@@ -82,7 +85,9 @@ export function open(f,taskId,mode='create',overrides={}){
         const revise=f.requestRevision&&taskId==='T-002'&&request.identity.attempt===1;
         return {status:'succeeded',value:{verdict:revise?'changes_requested':'approved',packageDigest:request.payload.reviewPackage.packageDigest,
           examinedPaths:reviewPaths(request.payload.reviewPackage),findings:revise?[{id:'F1',severity:'P2',path:'AGENTS.md',
-            message:'Reverify instruction applicability',evidence:'Synthetic revision fixture'}]:[],summary:'Synthetic independent review'}};}}],
+            message:'Reverify instruction applicability',evidence:'Synthetic revision fixture',
+            rule:'Generated instructions must apply to the approved project.'}]:[],summary:'Synthetic independent review',
+          resolutions:request.payload.priorReview?[{id:'F1',status:'closed',evidence:'Verified the revised frontend rule.'}]:null}};}}],
     reviewInvocation:{developerThreadId:'scaffold-author',excludedThreadIds:['main']},
     check:overrides.afterCheck?async (input,control)=>{const result=await hostCheck(input,control);overrides.afterCheck();return result;}:hostCheck,
     taskCompletion:{reviewsDir:path.join(f.specsDir,'.reviews'),handoffs:[1,2].map(a=>path.join(f.specsDir,'.reviews',`bootstrap-${taskId}-a${a}-handoff.json`))},

@@ -141,14 +141,15 @@ function readGenerate(root,name,{definition,bootstrap,learning}){
     bootstrap.selection,`${name}（合入当前 AGENTS.md 后）`);
   return documents;
 }
-function readVerify(root,name,{definition,plan,attempt}){
+function readVerify(root,name,{definition,plan,attempt,reviewAccounting}){
   const value=readJson(path.join(root,name),name);
   refuse(object(value),`答案格式错误：${name}`);
   refuse(!(object(value.checks)&&Object.hasOwn(value.checks,'commands')),
     `答案格式错误：${name}.checks 不能包含 commands；命令核验只由驾驶员实跑 ${name}.commands 得出，答案文件不能提供执行结果`);
   const keys=['commands','checks','constraintChanges','application','retrospective'];
-  refuse(Object.keys(value).every(key=>[...keys,'commandsNotRun'].includes(key))&&keys.every(key=>Object.hasOwn(value,key)),
-    `答案格式错误：${name} 需要 ${keys.join('、')}（可选 commandsNotRun）`);
+  const optional=['commandsNotRun',...(reviewAccounting?['reviewResponses']:[])];
+  refuse(Object.keys(value).every(key=>[...keys,...optional].includes(key))&&keys.every(key=>Object.hasOwn(value,key)),
+    `答案格式错误：${name} 需要 ${keys.join('、')}（可选 ${optional.join('、')}）`);
   refuse(Array.isArray(value.commands)&&value.commands.length>0&&value.commands.length<=32,
     `答案格式错误：${name}.commands 须列出 1..32 条草稿里可安全实跑的命令 {id,command,timeoutMs?}；驾驶员不接受没有实跑的命令核验`);
   try{
@@ -212,7 +213,8 @@ function authorizeRulesLaunch({definition,plan,permissions,controlPolicy=null}){
     `${definition.identity.taskId} 不是当前可进入的 bootstrap 任务（nextTask ${entry?.id??'无'}，宿主以 bootstrap_task_required 拒绝）${refusal}`);
 }
 
-export function readBootstrapRulesAnswers({answers,operation,definition,plan,permissions,bootstrap,reachable,controlPolicy=null}){
+export function readBootstrapRulesAnswers({answers,operation,definition,plan,permissions,bootstrap,reachable,
+  controlPolicy=null,reviewAccounting=false}){
   const result=new Map(),slug=`.reviews/${definition.feature.replace(/^\d+\./,'')}-${definition.identity.taskId}`;
   const pair=attempt=>`answers/init-generate-a${attempt}.json 与 answers/init-verify-a${attempt}.json`;
   if(reachable.reviewAfterDevelop)
@@ -229,7 +231,7 @@ export function readBootstrapRulesAnswers({answers,operation,definition,plan,per
       stop(2,`步骤 ${operation} 会反问 ${name.startsWith('init-generate')?'init_generate':'init_verify'}，但答案文件不存在: ${file}`);
     }
     result.set(attempt,{generate:readGenerate(answers,names[0],{definition,bootstrap,learning:reachable.learning}),
-      verify:readVerify(answers,names[1],{definition,plan,attempt}),verifyName:names[1]});
+      verify:readVerify(answers,names[1],{definition,plan,attempt,reviewAccounting}),verifyName:names[1]});
   }
   return result;
 }
@@ -312,7 +314,8 @@ export function createBootstrapRulesResponder({definition,plan,bootstrap,answers
       const evidence=`驾驶员在发送本操作前实跑 ${run.ran}/${run.total} 条草稿命令（${run.at}）: ${run.lines.join('；')}`
         +(nonempty(answer.commandsNotRun)?`。未实跑（会话核对说明，不是执行证据）: ${answer.commandsNotRun}`:'');
       return {checks:{...answer.checks,commands:{status:run.passed?'verified':'failed',evidence}},
-        constraintChanges:[],application:answer.application,retrospective:answer.retrospective};
+        constraintChanges:[],application:answer.application,retrospective:answer.retrospective,
+        ...(payload.reviewAccounting===1&&Object.hasOwn(answer,'reviewResponses')?{reviewResponses:answer.reviewResponses}:{})};
     },
   };
 }

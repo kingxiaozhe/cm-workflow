@@ -306,7 +306,7 @@ test('real V3/store composition completes through the existing owner and blocks 
           onEvent({event:'turn.started',item_type:null});onEvent({event:'item.completed',item_type:'agent_message'});
           onEvent({event:'turn.completed',item_type:null});onEvent({event:'process_closed',exit_code:0,signal:null,timed_out:false});
           return {status:'succeeded',value:{verdict:'approved',packageDigest:request.payload.reviewPackage.packageDigest,
-            examinedPaths:reviewPaths(request.payload.reviewPackage),findings:[],summary:'Synthetic review'}};
+            examinedPaths:reviewPaths(request.payload.reviewPackage),findings:[],summary:'Synthetic review',resolutions:null}};
         }}],
       check:()=>[{id:'check',command:['synthetic'],outcome:'passed',exitCode:0,evidence:'fixture'}],
       taskLearning:{feature:'1.login'},
