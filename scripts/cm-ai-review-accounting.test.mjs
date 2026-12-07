@@ -14,7 +14,7 @@ import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/wo
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildReviewPrompt,buildReducedReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
-import {buildDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
+import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
 import {expandReviewDataV2} from '../runtime/js/cm-ai/review-presentation-delta.mjs';
@@ -113,6 +113,8 @@ test('legacy review and developer presentation, schema and receipt have frozen b
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
     assert.deepEqual([null,EXECUTION_POLICY_V1,EXECUTION_POLICY_V2].map(policy=>sha(buildReducedReviewPrompt(request,provider,policy))),before);
+    assert.equal(sha(buildReducedDeveloperPrompt(developerRequest(provider,{enabled:false}),provider)),
+      '6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237');
   }
   assert.deepEqual(legacy,{review:[...review,...review],
     developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
@@ -653,11 +655,12 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
     assert(prompt.includes('Review accounting v1: also return reviewResponses.'));
     // A prior finding that needs a specification-excluded condition is disputed, not fixed with defensive code.
     assert(prompt.includes('may be answered disputed instead, quoting the boundary in change. For that finding this replaces every instruction to resolve or fix it: change no code and add no test or defence for the excluded condition.'));
+    assert.equal(sha(buildReducedDeveloperPrompt(request,provider)),'fee8af6b1febbf59c9d716c34f533265dd7c0f30ae1e3b32ae0ebd647cb8a9ae',provider+' fallback');
     assert(prompt.includes('When every prior P0–P2 finding is disputed, deliver the code unchanged with outcome implemented'));
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'bfefd81ca72d07199c44c55a3899c4932453c39d719236d38ea5cf6955d88b2d',provider);
+    assert.equal(sha(prompt),'70acbfab470a5709c90b60329168708dca49d77bfde1f72ddee265753dfabed0',provider);
   }
 });
 

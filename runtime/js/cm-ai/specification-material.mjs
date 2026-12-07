@@ -13,14 +13,15 @@ import {buildAcceptanceContract,readAcceptanceContract} from './acceptance-contr
 const DESIGN_LIMIT=64*1024;
 // The approved requirements.md text (runtime marks normalized), so reviewers
 // read its non-goals / out-of-scope / 「明确不做」 statements in place instead of
-// a keyword extraction. It is bounded on its own: the rest of the material keeps
-// the 2 MiB limit it was approved under, so adding the excerpt never rejects a
-// specification that fit before, and runs bound without it compare as before.
+// a keyword extraction. It is never part of the bound material: the baseline,
+// the developer request and every stored record stay as they were. Only a
+// review package carries it, read from the approved file when the package is
+// built (verifySpecificationMaterial), and bounded on its own.
 const REQUIREMENTS_LIMIT=64*1024,MATERIAL_LIMIT=2*1024*1024,LINE_SEARCH=4096;
 const EXCERPT_FIELDS=['requirementsExcerpt','requirementsTruncated'];
-// The same material without the excerpt. A review package carries the excerpt
-// only when the delivery still fits every size budget with it; otherwise the
-// package takes this form, byte for byte what it was before the excerpt existed.
+// The same material without the excerpt: the bound material itself. A review
+// package carries the excerpt only when the delivery still fits every size
+// budget with it; otherwise it takes this form, the package it always was.
 export function leanSpecificationMaterial(specification){
   if(!EXCERPT_FIELDS.some(key=>Object.hasOwn(specification,key)))return specification;
   return freeze(Object.fromEntries(Object.entries(specification).filter(([key])=>!EXCERPT_FIELDS.includes(key))));
@@ -156,7 +157,7 @@ export function buildTaskAcceptanceContract({texts,taskId,grammar=TASK_GRAMMAR})
     requirementsText:requirements,testCases:cases.filter(item=>item.taskIds.includes(taskId))});
 }
 
-export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true}){
+export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true,requirementsExcerpt=false}){
   try{
     featureName(feature);
     need(path.isAbsolute(specsRoot)&&fs.realpathSync(specsRoot)===specsRoot);
@@ -196,9 +197,9 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
     const cases=texts['test-cases.json']===undefined?[]:JSON.parse(texts['test-cases.json']).cases;
     need(Array.isArray(cases)&&cases.every(item=>item&&Array.isArray(item.taskIds)));
     const acceptanceContract=acceptance?buildTaskAcceptanceContract({texts,taskId,grammar}):null;
-    const requirements=utf8Prefix(texts['requirements.md'],REQUIREMENTS_LIMIT);
+    const requirements=requirementsExcerpt?utf8Prefix(texts['requirements.md'],REQUIREMENTS_LIMIT):null;
     return readSpecificationMaterial({feature,task,acceptanceCriteria,designExcerpt:design.excerpt,
-      requirementsExcerpt:requirements.excerpt,...(requirements.truncated?{requirementsTruncated:true}:{}),
+      ...(requirements?{requirementsExcerpt:requirements.excerpt,...(requirements.truncated?{requirementsTruncated:true}:{})}:{}),
       ...(design.truncated?{truncated:true}:{}),testCases:cases.filter(item=>item.taskIds.includes(taskId)),sources,
       taskScopeDigest:taskScopeDigest(texts,taskId,grammar),
       ...(acceptanceContract?{acceptanceContract}:{})},taskId);
@@ -220,11 +221,10 @@ const asBound=(bound,current)=>{
 // can state requirements); in tasks.md and test-cases.json only other tasks'
 // items, dependency lines and cases may differ (taskScopeDigest). A run bound
 // before taskScopeDigest existed cannot prove that and is never rebindable.
-const CONTENT_FIELDS=['feature','task','acceptanceCriteria','designExcerpt','truncated','testCases','taskScopeDigest','acceptanceContract','requirementsExcerpt','requirementsTruncated'];
+const CONTENT_FIELDS=['feature','task','acceptanceCriteria','designExcerpt','truncated','testCases','taskScopeDigest','acceptanceContract'];
 const FIELD_NAMES={feature:'feature',task:'本任务描述/验证要求',acceptanceCriteria:'验收标准',
   designExcerpt:'设计摘录',truncated:'设计摘录',testCases:'本任务测试用例',
-  taskScopeDigest:'tasks.md／test-cases.json 中本任务的条目、续行、依赖、用例或共用说明',acceptanceContract:'冻结的必验合同',
-  requirementsExcerpt:'需求原文摘录',requirementsTruncated:'需求原文摘录'};
+  taskScopeDigest:'tasks.md／test-cases.json 中本任务的条目、续行、依赖、用例或共用说明',acceptanceContract:'冻结的必验合同'};
 const WHOLE_FILES={'requirements.md':'requirements.md（整份核对，含验收标准续行与说明）','design.md':'design.md（整份核对）'};
 
 // Explicit, journaled rebind (task-runner rebindSpecification). It can only ever
@@ -267,11 +267,15 @@ const accepted=(baseline,captured)=>{
   return rebound!==null&&digest(current)===digest(rebound);
 };
 
-export function verifySpecificationMaterial(baseline){
+// With requirementsExcerpt the verified bound material is returned with the
+// excerpt of the approved requirements.md beside it (for a review package).
+export function verifySpecificationMaterial(baseline,{requirementsExcerpt=false}={}){
   const current=captureSpecificationMaterial({specsRoot:baseline.specificationRoot,
-    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false});
+    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false,requirementsExcerpt});
   need(accepted(baseline,current),'spec_drift');
-  return baseline.specification;
+  if(!requirementsExcerpt)return baseline.specification;
+  return readSpecificationMaterial({...baseline.specification,
+    ...Object.fromEntries(EXCERPT_FIELDS.filter(key=>Object.hasOwn(current,key)).map(key=>[key,current[key]]))},baseline.identity.taskId);
 }
 
 // A freshly captured material equal to the bound (or explicitly rebound) one is

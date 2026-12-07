@@ -851,7 +851,7 @@ export function reviewMaterialSizes(options){
 // with, shared by the real and the projected package so both use one assembly.
 function packageContext(v){
   const b=v.baseline;validBaseline(b); validChecks(v.checks);
-  const specification=Object.hasOwn(b,'specification')?verifySpecificationMaterial(b):null;
+  const specification=Object.hasOwn(b,'specification')?verifySpecificationMaterial(b,{requirementsExcerpt:true}):null;
   const root=rootPath(v.root); need(sha(root)===b.rootDigest,'invalid_baseline');
   const stable=b.ignorePolicy?.version===2;
   const policy=packagePolicy(root,b);
@@ -902,7 +902,7 @@ function assemblePackage({b,root,stable,policy,specification,bootstrap},files,ch
   const unchangedScope=b.scope.filter(p=>!changedPaths.has(p)&&after.has(p))
     .map(p=>unchangedScopeRecord(b,after.get(p)));
   const requirements=b.requirements.map(p=>{ need(after.has(p),'read_failed'); const file=after.get(p);fileRecord(file);return file; });
-  const pkg=sealed({version:reviewPackageVersion(b),kind:'cm-review-package',identity:b.identity,rootDigest:b.rootDigest,
+  const body={version:reviewPackageVersion(b),kind:'cm-review-package',identity:b.identity,rootDigest:b.rootDigest,
     ...(b.version===SYMLINK_BASELINE_VERSION?{symlinkPolicy:b.symlinkPolicy}:{}),
     baseIdentity:b.baselineDigest,scope:b.scope,changes,unchangedScope,requirements,checks,
     ...(Object.hasOwn(b,'codeProjectPaths')?{codeProjectPaths:b.codeProjectPaths,
@@ -911,9 +911,17 @@ function assemblePackage({b,root,stable,policy,specification,bootstrap},files,ch
     ...(specification===null?{}:{specification}),
     ...(handoff===null?{}:{handoff:handoff()}),
     ...(policy===null?{}:{ignorePolicy:stable?b.ignorePolicy:publicPolicy(policy)}),
-    artifactDigest:digest(changes),requirementsDigest:digest(requirements),checksDigest:digest(checks)},'packageDigest');
-  need(Buffer.byteLength(JSON.stringify(pkg))<=8*1024*1024,'limit_exceeded');
-  return pkg;
+    artifactDigest:digest(changes),requirementsDigest:digest(requirements),checksDigest:digest(checks)};
+  const seal=data=>{
+    const pkg=sealed(data,'packageDigest');
+    need(Buffer.byteLength(JSON.stringify(pkg))<=8*1024*1024,'limit_exceeded');
+    return pkg;
+  };
+  // The requirements excerpt never makes a package too large to exist.
+  const lean=specification===null?specification:leanSpecificationMaterial(specification);
+  if(lean===specification)return seal(body);
+  try{return seal(body);}
+  catch(error){if(error?.code!=='limit_exceeded')throw error;return seal({...body,specification:lean});}
 }
 export function createReviewPackage(options) {
   const v=plain(options); keys(v,['root','baseline','checks',...(Object.hasOwn(v,'handoffPath')?['handoffPath']:[])]);

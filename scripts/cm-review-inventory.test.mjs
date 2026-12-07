@@ -430,7 +430,7 @@ test('both review prompt providers explain hash-only unchanged scope and include
 // Step 24: approved specs live outside the code root and never become scope.
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {captureSpecificationMaterial,readSpecificationMaterial,verifySpecificationMaterial,inspectSpecificationDrift} from '../runtime/js/cm-ai/specification-material.mjs';
-import {buildDeveloperPrompt,readDeveloperRequest} from '../runtime/js/cm-ai/developer-adapter.mjs';
+import {buildDeveloperPrompt,buildReducedDeveloperPrompt,readDeveloperRequest} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewResult,reviewPaths,reviewReceipt} from '../runtime/js/cm-ai/review-runner.mjs';
 import {checkCompletion} from '../runtime/js/cm-ai/gate-bridge.mjs';
@@ -470,7 +470,11 @@ test('approved specification supplies task, all ACs, design, matching cases and 
   for(const row of specification.sources)assert.equal(row.sha256,sha(fs.readFileSync(path.join(f.specsRoot,row.path))));
   assert.deepEqual(baseline.scope,['code.js']);assert.equal(baseline.files.some(file=>file.path.includes(f.feature)),false);
   write(f.code,'code.js','after');const pkg=createReviewPackage({root:f.code,baseline,checks});
-  assert.deepEqual(pkg.specification,specification);assert.equal(Object.hasOwn(pkg,'specificationRoot'),false);
+  // The package adds the approved requirements text beside the bound material; the baseline never holds it.
+  const requirementsExcerpt=fs.readFileSync(path.join(f.specsRoot,f.feature,'requirements.md'),'utf8');
+  assert.equal(Object.hasOwn(specification,'requirementsExcerpt'),false);
+  assert.deepEqual(pkg.specification,{...specification,requirementsExcerpt});assert.equal(Object.hasOwn(pkg,'specificationRoot'),false);
+  assert.deepEqual(leanReviewPackage(pkg).specification,specification);
   for(const provider of ['codex','claude']){
     const request=requestFor({invocationId:'dev',identity,role:'developer',provider,requestedModel:'fixture',contextId:'author',
       payload:{scope:['code.js'],requirements:[],priorReview:null,specification}});
@@ -482,7 +486,7 @@ test('approved specification supplies task, all ACs, design, matching cases and 
       payload:{reviewPackage:pkg,priorReview:null}});
     const reviewPrompt=buildReviewPrompt(review,provider);
     assert.match(reviewPrompt,/acceptanceCriteria/);
-    assert.deepEqual(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification,specification);
+    assert.deepEqual(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification,pkg.specification);
   }
   const tampered=structuredClone(pkg);tampered.specification.designExcerpt+='forged';
   assert.throws(()=>readReviewPackage(tampered),{code:'invalid_package'});
@@ -497,14 +501,15 @@ test('approved specification supplies task, all ACs, design, matching cases and 
 // The cm-prd template states non-goals only in requirements.md (「明确不做」), which
 // the acceptance-criteria extraction drops. Reviewers need them to apply the
 // specification-boundary verdict rule (T-002: an excluded condition blocked five runs).
-test('approved specification carries the requirements text to the reviewer as requirementsExcerpt',t=>{
+test('a review package carries the approved requirements text to the reviewer as requirementsExcerpt',t=>{
   const f=specificationFixture(t);
   const text='# Requirements\n- [ ] [AC-001] Normalize priority\n- AC-002: Stable ordering\n\n## 范围与覆盖核对\n\n- 本期做: 优先级\n- 明确不做: 防范其他程序在保存中途改动目录\n';
   f.writeSpec('requirements.md',text);f.approve();
-  const baseline=f.capture(),specification=baseline.specification;
-  assert.equal(specification.requirementsExcerpt,text);
-  assert.equal(Object.hasOwn(specification,'requirementsTruncated'),false);
+  const baseline=f.capture();
+  assert.equal(Object.hasOwn(baseline.specification,'requirementsExcerpt'),false,'the bound material is unchanged');
   write(f.code,'code.js','after');const pkg=createReviewPackage({root:f.code,baseline,checks});
+  assert.equal(pkg.specification.requirementsExcerpt,text);
+  assert.equal(Object.hasOwn(pkg.specification,'requirementsTruncated'),false);
   for(const provider of ['codex','claude']){
     const reviewPrompt=buildReviewPrompt(requestFor({invocationId:'review',identity,role:'reviewer',provider,requestedModel:'fixture',contextId:'reviewer',
       payload:{reviewPackage:pkg,priorReview:null}}),provider);
@@ -512,25 +517,31 @@ test('approved specification carries the requirements text to the reviewer as re
     assert.match(reviewPrompt,/a statement that may continue past the cut excludes nothing/);
     assert.equal(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification.requirementsExcerpt,text);
   }
-  for(const invalid of [{requirementsExcerpt:42},{requirementsExcerpt:'x'.repeat(64*1024+1)},{requirementsTruncated:false},
-    {requirementsExcerpt:undefined,requirementsTruncated:true}]){
-    const value={...specification,...invalid};if(invalid.requirementsExcerpt===undefined&&'requirementsExcerpt' in invalid)delete value.requirementsExcerpt;
-    assert.throws(()=>readSpecificationMaterial(value,'T-001'),'an invalid requirements excerpt was accepted');
-  }
+  // Runtime checkboxes in the file do not change the excerpt, the package or the bound material.
+  const marked=path.join(f.specsRoot,f.feature,'requirements.md');
+  fs.writeFileSync(marked,fs.readFileSync(marked,'utf8').replace('[ ] [AC-001]','[x] [AC-001]'));
+  assert.equal(createReviewPackage({root:f.code,baseline,checks}).packageDigest,pkg.packageDigest);
+  const specification=pkg.specification;
+  for(const invalid of [{requirementsExcerpt:42},{requirementsExcerpt:'x'.repeat(64*1024+1)},{requirementsTruncated:false}])
+    assert.throws(()=>readSpecificationMaterial({...specification,...invalid},'T-001'),'an invalid requirements excerpt was accepted');
+  const {requirementsExcerpt,...bound}=specification;
+  assert.throws(()=>readSpecificationMaterial({...bound,requirementsTruncated:true},'T-001'));
 });
 
 test('a long requirements file is cut at a line or UTF-8 boundary and marked truncated',t=>{
   const f=specificationFixture(t);
+  const excerptOf=()=>{const baseline=f.capture();write(f.code,'code.js','after');
+    const {specification}=createReviewPackage({root:f.code,baseline,checks});write(f.code,'code.js','before');return specification;};
   // One line longer than the limit: cut inside it, on a character boundary.
   f.writeSpec('requirements.md','# Requirements\n- AC-001: x\n'+'需'.repeat(30000));f.approve();
-  const {requirementsExcerpt,requirementsTruncated}=f.capture().specification;
+  const {requirementsExcerpt,requirementsTruncated}=excerptOf();
   assert.equal(requirementsTruncated,true);
   assert(Buffer.byteLength(requirementsExcerpt)<=64*1024&&Buffer.byteLength(requirementsExcerpt)>64*1024-3);
   assert(!requirementsExcerpt.includes('�'));
   // Ordinary lines: cut after the last whole line, never mid-statement.
   const text='# Requirements\n- AC-001: x\n'+'- 明确不做：自动重试以外的恢复手段。自动重试必须支持。\n'.repeat(1200);
   f.writeSpec('requirements.md',text);f.approve();
-  const lines=f.capture().specification;
+  const lines=excerptOf();
   assert.equal(lines.requirementsTruncated,true);
   assert(text.startsWith(lines.requirementsExcerpt)&&lines.requirementsExcerpt.endsWith('必须支持。\n'));
   assert(Buffer.byteLength(lines.requirementsExcerpt)>64*1024-4096);
@@ -563,22 +574,28 @@ test('a package can drop the requirements excerpt: same code, resealed, and veri
     assert.throws(()=>verifyReviewPackage({root:f.code,baseline,checks,reviewPackage:pkg,expectedDigest:pkg.packageDigest}));
 });
 
-test('the requirements excerpt never pushes a specification that fit over the limit, and runs bound without it still verify',t=>{
+test('the requirements excerpt is counted apart from the 2 MiB material limit and never rejects a specification that fit',t=>{
   const f=specificationFixture(t);
   const lines=['# Requirements'];
   for(let i=1;i<=1000;i++)lines.push(`- AC-${String(i).padStart(4,'0')}: `+'y'.repeat(1000));
   f.writeSpec('requirements.md',lines.join('\n')+'\n');
   f.writeSpec('test-cases.json',JSON.stringify({cases:[{id:'TC-001',taskIds:['T-001'],acIds:['AC-0001'],description:'z'.repeat(1040000)}]}));
   f.approve();
-  const baseline=f.capture(),{requirementsExcerpt,requirementsTruncated,...rest}=baseline.specification;
-  assert.equal(requirementsTruncated,true);
-  // Without the excerpt the material is within 2 MiB; with it, it is not.
-  assert(Buffer.byteLength(JSON.stringify(rest))<=2*1024*1024);
-  assert(Buffer.byteLength(JSON.stringify(baseline.specification))>2*1024*1024);
+  const baseline=f.capture();
+  assert(Buffer.byteLength(JSON.stringify(baseline.specification))<=2*1024*1024);
   assert.deepEqual(verifySpecificationMaterial(baseline),baseline.specification);
-  const old={...baseline,specification:readSpecificationMaterial(rest,'T-001')};
-  assert.deepEqual(verifySpecificationMaterial(old),old.specification);
-  assert.equal(inspectSpecificationDrift(old),null);
+  assert.equal(inspectSpecificationDrift(baseline),null);
+  // With the excerpt beside it the material passes 2 MiB, and the package still builds.
+  write(f.code,'code.js','after');
+  const {specification}=createReviewPackage({root:f.code,baseline,checks});
+  assert.equal(specification.requirementsTruncated,true);
+  assert(Buffer.byteLength(JSON.stringify(specification))>2*1024*1024);
+  // A developer request Codex can only take with the earlier wording keeps that wording.
+  const developer=provider=>requestFor({invocationId:'dev',identity,role:'developer',provider,requestedModel:'fixture',contextId:'author',
+    payload:{scope:['code.js'],requirements:[],priorReview:null,specification:baseline.specification}});
+  const codex=buildDeveloperPrompt(developer('codex'),'codex'),claude=buildDeveloperPrompt(developer('claude'),'claude');
+  assert.equal(codex,buildReducedDeveloperPrompt(developer('codex'),'codex'));
+  assert(!codex.includes('Specification boundaries:')&&claude.includes('Specification boundaries:'));
 });
 
 for(const mutation of ['requirements.md','design.md','tasks.md','test-cases.json','missing approval','unapproved','inventory','symlink','status symlink'])

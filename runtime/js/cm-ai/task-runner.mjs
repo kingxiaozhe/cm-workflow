@@ -2487,7 +2487,9 @@ export function createTaskRunner(options) {
         identity:{...config.identity,attempt},learningInput:input,
         ...(Object.hasOwn(learningResult,'application')?{application:learningResult.application}:{}),
         retrospective:learningResult.retrospective,writeback:learningResult.writeback});
-      const pkg=createReviewPackage({root:config.root,baseline:base,checks:currentChecks,handoffPath});
+      // Recovery restores the package without the requirements excerpt: no
+      // develop checkpoint follows to measure it, and that form always fit.
+      const pkg=leanReviewPackage(createReviewPackage({root:config.root,baseline:base,checks:currentChecks,handoffPath}));
       if(reviewAccountingEnabled(responseFields()))checkReviewResponseEvidence(pkg,{...config.identity,attempt},reviewResponses);
       validateTaskLearningReviewPackage(pkg,learningResult.writeback,input,learningResult.bootstrap,metadata.bootstrap);
       const handoff=loadHandoff(handoffPath,{task:config.identity.taskId,attempt});

@@ -7,10 +7,13 @@ export const codexDeveloperSchemaPath=(version,learning)=>fileURLToPath(new URL(
 export const claudeDeveloperSchemaPath=version=>fileURLToPath(new URL(
   version===1?'./claude-developer-proposal-v2.schema.json':'./claude-developer-proposal.schema.json',import.meta.url));
 
+// Added to the developer instructions with the specification-boundary rule;
+// named so a prompt that cannot take it falls back to the earlier wording.
+export const DEVELOPER_DISPUTE_NOTE=`
+Exception: a prior finding whose failure needs a condition the approved specification explicitly excludes may be answered disputed instead, quoting the boundary in change. For that finding this replaces every instruction to resolve or fix it: change no code and add no test or defence for the excluded condition. When every prior P0–P2 finding is disputed, deliver the code unchanged with outcome implemented; the next review decides each dispute.`;
 export const DEVELOPER_REVIEW_ACCOUNTING=`
 Review accounting v1: also return reviewResponses. When priorReview has P0–P2 findings and outcome is implemented, answer each of their ids exactly once.
-For each finding you answer fixed, fix the rule it states across its input class, add a regression test for the rule and search the task scope for other paths that could violate it.
-A prior finding whose failure needs a condition the approved specification explicitly excludes may be answered disputed instead, quoting the boundary in change. For that finding this replaces every instruction to resolve or fix it: change no code and add no test or defence for the excluded condition. When every prior P0–P2 finding is disputed, deliver the code unchanged with outcome implemented; the next review decides each dispute.
+Fix the rule stated in each finding across its input class. Add a regression test for the rule and search the task scope for other paths that could violate it.${DEVELOPER_DISPUTE_NOTE}
 Each response has id, status ("fixed" or "disputed"), paths (1–16 relative paths inside task scope), change (what changed or the grounds for dispute, at most 1000 UTF-8 bytes), verification (the specific test, check or walkthrough, at most 500 bytes), and siblings (where you looked for other violations and how you handled them, at most 1000 bytes). Name the places searched even when you find no other violations. Keep the serialized list within 64 KiB.
 With no prior blocking findings, use null or an empty list. A blocked outcome may use null.`;
 

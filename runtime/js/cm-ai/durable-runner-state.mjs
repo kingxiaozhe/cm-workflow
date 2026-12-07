@@ -842,9 +842,8 @@ function packageLink(pkg,original,attempt,checks) {
     same(p.unchangedScope,b.scope.filter(path=>!changed.has(path)&&files.has(path))
       .map(path=>unchangedScopeRecord(b,files.get(path))));
   }
-  // A package may omit the requirements excerpt its baseline carries (leanReviewPackage).
-  need(digest(p.specification??null)===digest(b.specification??null)
-    ||Object.hasOwn(b,'specification')&&digest(p.specification??null)===digest(leanSpecificationMaterial(b.specification)),'runner_history_mismatch');
+  // Beside the bound material a package may carry the requirements excerpt.
+  same(Object.hasOwn(p,'specification')?leanSpecificationMaterial(p.specification):null,b.specification??null);
   same(p.requirements,b.requirements.map(path=>files.get(path)??null));
   same(p.codeProjectPaths??null,b.codeProjectPaths??null);
   same(p.ignorePolicy??null,b.ignorePolicy??null);

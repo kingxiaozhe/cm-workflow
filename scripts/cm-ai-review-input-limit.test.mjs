@@ -101,8 +101,23 @@ test('a delivery that only fits the review without the requirements excerpt is d
   if(state.state!=='fixture_completed')state=out(drive(plan({mode:'resume',packageDigest:state.packageDigest}),'complete'));
   assert.equal(state.state,'fixture_completed');
   const list=rows(),init=list.find(row=>row.payload.type==='init').payload;
-  assert(Buffer.byteLength(init.baseline.specification.requirementsExcerpt)>60000,'the run is bound to the excerpt');
+  assert.equal(Object.hasOwn(init.baseline.specification,'requirementsExcerpt'),false,'the bound material never holds the excerpt');
   const packages=list.map(row=>row.payload.checkpoint?.reviewPackage).filter(Boolean);
   assert(packages.length>0&&packages.every(pkg=>!Object.hasOwn(pkg.specification,'requirementsExcerpt')),'every stored package is the lean form');
+  assert(packages.every(pkg=>JSON.stringify(pkg.specification)===JSON.stringify(init.baseline.specification)));
   assert.equal(readRunnerHistory(list,init.config,3).state.state,'fixture_completed');
 },'# B1\n- AC-001: b1\n'+('- 明确不做: '+'r'.repeat(88)+'\n').repeat(700)));
+
+test('a delivery with room carries the requirements excerpt in its review package and replays',()=>scenario(2000,({drive,plan,out,rows,reviewer})=>{
+  reviewer('approved');
+  let state=out(drive(plan({}),'advance'));
+  for(let i=0;i<3&&!['approved','fixture_completed'].includes(state.state);i++)
+    state=out(drive(plan({mode:'resume',...(state.packageDigest?{packageDigest:state.packageDigest}:{})}),state.state==='awaiting_review'?'decision':'advance'));
+  if(state.state!=='fixture_completed')state=out(drive(plan({mode:'resume',packageDigest:state.packageDigest}),'complete'));
+  assert.equal(state.state,'fixture_completed');
+  const list=rows(),init=list.find(row=>row.payload.type==='init').payload;
+  assert.equal(Object.hasOwn(init.baseline.specification,'requirementsExcerpt'),false);
+  const packages=list.map(row=>row.payload.checkpoint?.reviewPackage).filter(Boolean);
+  assert(packages.length>0&&packages.every(pkg=>pkg.specification.requirementsExcerpt.includes('明确不做: 目录被外部程序替换')));
+  assert.equal(readRunnerHistory(list,init.config,3).state.state,'fixture_completed');
+},'# B1\n- AC-001: b1\n- 明确不做: 目录被外部程序替换\n'));
