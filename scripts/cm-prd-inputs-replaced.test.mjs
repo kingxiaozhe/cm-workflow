@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {spawn} from 'node:child_process';
+import {spawn,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
@@ -154,11 +154,24 @@ test('successor binds exact new inputs and predecessor, inherits no approvals an
 
 });
 
-async function client(t,f,{specs=f.entry.specs,sessionId=f.sessionId,predecessor}={}){
+// The successor batch's owed split reviews, as an independent reviewer would record them.
+async function reviewSplits(specs,analysis,features=['1.alpha','2.beta']){
+  for(const feature of features){
+    const prepare=()=>analysis.prepareReview('split',feature);
+    await runPrdHostReview({specs,prepared:prepare(),authorContextId:'new-author',writeEnabled:true,mode:'independent',
+      revalidate:prepare,signal:new AbortController().signal,review:async p=>({reviewer:'codex-subagent',contextId:'new-reviewer',
+        independent:true,at:'2026-09-09T00:00:00.000Z',result:{verdict:'approved',packageDigest:p.package.packageDigest,
+          examinedPaths:p.examinedPaths,findings:[],summary:'New independent fixture review'}})});
+    const findings=inspectPrdFindings({specs,stage:'split',feature});
+    recordPrdHostDisposition({specs,stage:'split',feature,packageDigest:findings.packageDigest,
+      decisions:[],artifacts:findings.reviewedArtifacts,writeEnabled:true});
+  }
+}
+async function client(t,f,{specs=f.entry.specs,sessionId=f.sessionId,predecessor,change}={}){
   fs.mkdirSync(path.join(f.dir,'mirror'),{recursive:true});
   const child=spawn(process.execPath,[path.join(root,'scripts/cm-prd-host.mjs'),'serve','--skill-dir',f.entry.skillDir,
     '--project',f.dir,'--specs',specs,'--runtime','codex','--allow-log-write','--session',sessionId,
-    ...(predecessor?['--predecessor',predecessor]:[])],
+    ...(predecessor?['--predecessor',predecessor]:[]),...(change?['--change',change]:[])],
     {env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(f.dir,'mirror')},stdio:['pipe','pipe','pipe']});
   const closed=once(child,'close'),lines=createInterface({input:child.stdout}),queue=[],waiters=[];let stderr='',seq=0;
   child.stderr.on('data',chunk=>stderr+=chunk);
@@ -190,6 +203,35 @@ test('actual CLI: changed-input restart, authorized end, read after sources dele
   const next=(await c.request('status')).result;assert.equal(next.stage,'ready');assert.equal(next.selfCheckRound,0);
   assert.equal(next.predecessor.sessionId,'prd-old-fixture');assert.equal(next.reviewState,null);await c.close();
 });
+test('actual CLI: a later change session opens in a linked successor specs and keeps the link', {timeout:30000},async t=>{
+  const f=await fixture(t),{replacePrdInputs}=await replacementModule();f.change();replacePrdInputs(replaceArgs(f));f.close();
+  const predecessor=path.join(f.entry.specs,'.reviews/prd-sessions/prd-old-fixture/inputs-replaced.json');
+  let c=await client(t,f,{specs:f.successorSpecs,sessionId:'prd-new-fixture',predecessor});
+  const link=(await c.request('status')).result.predecessor;assert.equal(link.sessionId,'prd-old-fixture');await c.close();
+  // Stand-in for the first successor's own durable progress: its draft and checkpoint under its stored identity.
+  const entry={...f.entry,specs:f.successorSpecs},next=createCmPrdAnalysis({...f.options,input:entry});
+  await next.advance('Analyze');await next.plan('Draft');await next.verify();
+  savePrdDraft({specs:entry.specs,writeEnabled:true,getDraft:()=>next.currentDraftForSave()});
+  const first=openPrdSession({specs:entry.specs,sessionId:'prd-new-fixture',identity:{entry,runtime:'codex',predecessor:link}});
+  first.checkpoint({analysis:next.checkpoint(),change:null,started:true,routeTurn:0,reviewState:null,summaryState:null,publishedSummary:false});first.close();
+  // While the successor batch is unpublished, a change session cannot open on the link.
+  await assert.rejects(client(t,f,{specs:f.successorSpecs,sessionId:'prd-early-change',change:'1.alpha'}),/prd_predecessor_binding/);
+  // The successor's owed split reviews and its real summary publication.
+  await reviewSplits(entry.specs,next);
+  const {createPrdSummaryOwner,publishPrdAwaitingReview}=await import('../runtime/js/cm-prd/summary.mjs');
+  const owner=createPrdSummaryOwner({summarize:async({evidence,evidenceDigest})=>({evidenceDigest,deliveryForm:'Docs',estimatedTime:'Unknown',
+    openQuestions:'None',risks:'Synthetic',contextScope:'Fixture',platformReadiness:'N/A',uiBaseline:'N/A',
+    designRisk:evidence.features.map(f=>({feature:f.directory,evidence:['Existing documentation'],signals:{greenfieldAdr:false,
+      architectureOrDataFlow:false,newRuntimeDependencyOrToolchain:false,publicContractDataOrSecurity:false,fiveOrMoreFunctions:false}}))})});
+  const summary=await owner(entry.specs,{currentFeatures:['1.alpha','2.beta']});assert.equal(summary.readyForAwaitingReview,true);
+  assert.equal(publishPrdAwaitingReview({specs:entry.specs,summary,writeEnabled:true}).status,'awaiting_review');
+  const linkFile=path.join(entry.specs,'.reviews/prd-predecessor.json'),linkBytes=fs.readFileSync(linkFile),receiptBytes=fs.readFileSync(predecessor);
+  c=await client(t,f,{specs:f.successorSpecs,sessionId:'prd-change-fixture',change:'1.alpha'});
+  const status=(await c.request('status')).result;
+  assert.equal(status.predecessor.sessionId,'prd-old-fixture',JSON.stringify(status));assert.equal(status.runId,'prd-change-fixture');
+  await c.close();
+  assert.deepEqual(fs.readFileSync(linkFile),linkBytes);assert.deepEqual(fs.readFileSync(predecessor),receiptBytes);
+});
 test('replacement archives an interrupted review as unknown and never replays its pending call',async t=>{
   const f=await fixture(t),{replacePrdInputs}=await replacementModule();
   f.session.begin({requestId:'pending',operation:'final_review',stage:'split',feature:'2.beta',mode:'independent'},f.session.state.checkpoint);
@@ -216,6 +258,90 @@ test('successor link alone cannot accept later inputs before a durable session s
     predecessor:path.join(f.entry.specs,'.reviews/prd-sessions/prd-old-fixture/inputs-replaced.json')};
   bindPrdPredecessor(args);fs.appendFileSync(path.join(f.successorSpecs,'docs/input.md'),' drift after link write');
   assert.throws(()=>bindPrdPredecessor(args),/prd_predecessor_inputs_changed/);
+});
+
+test('later change session in a linked successor specs opens on the verified link without rewriting it',async t=>{
+  const f=await fixture(t),{replacePrdInputs,bindPrdPredecessor}=await replacementModule();f.change();replacePrdInputs(replaceArgs(f));
+  const predecessor=path.join(f.entry.specs,'.reviews/prd-sessions/prd-old-fixture/inputs-replaced.json');
+  const entry={...f.entry,specs:f.successorSpecs},first={entry,runtime:'codex',sessionId:'prd-new-fixture',predecessor};
+  const later={entry:{...entry,change:'1.alpha'},runtime:'claude',sessionId:'prd-change-fixture'};
+  const firstDir=path.join(entry.specs,'.reviews/prd-sessions/prd-new-fixture');
+  const start=({runtime='codex',input=entry,analysis=null}={})=>{
+    const s=openPrdSession({specs:entry.specs,sessionId:'prd-new-fixture',identity:{entry,runtime,predecessor:link}});
+    s.checkpoint({analysis:(analysis??createCmPrdAnalysis({...f.options,input})).checkpoint(),change:null,started:false,routeTurn:0,
+      reviewState:null,summaryState:null,publishedSummary:false});s.close();
+  };
+  const hex=c=>c.repeat(64),statusFile=path.join(entry.specs,'.cm-specs-status');
+  const specFiles=[{path:'1.alpha/requirements.md',sha256:hex('9')}];
+  const status=value=>fs.writeFileSync(statusFile,JSON.stringify({at:'2026-09-09T00:00:00.000Z',features:['1.alpha'],specFiles,...value})+'\n');
+  const archive=(digestHex,before)=>fs.writeFileSync(path.join(entry.specs,`.reviews/prd-change-${digestHex}.json`),
+    JSON.stringify({version:1,before:{status:before},proposal:{proposalDigest:digestHex},selected:['1.alpha']}));
+  const link=bindPrdPredecessor(first);
+  const linkFile=path.join(entry.specs,'.reviews/prd-predecessor.json'),linkBytes=fs.readFileSync(linkFile),receiptBytes=fs.readFileSync(predecessor);
+  // The link alone is not a takeover: a later session waits until the first successor session is durable.
+  assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  openPrdSession({specs:entry.specs,sessionId:'prd-new-fixture',identity:{entry,runtime:'codex',predecessor:link}}).close();
+  assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  // A durable first session with another identity, or with inputs other than the receipt's, does not count.
+  fs.rmSync(firstDir,{recursive:true});start({runtime:'claude'});assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  fs.rmSync(firstDir,{recursive:true});fs.appendFileSync(path.join(f.successorSpecs,'docs/input.md'),' drift before analysis');start();
+  assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  fs.rmSync(firstDir,{recursive:true});fs.writeFileSync(path.join(f.successorSpecs,'docs/input.md'),'Corrected synthetic requirement');
+  // Without a saved batch there is nothing whose reviews could be owed and settled.
+  start();status({status:'awaiting_review',summaryDigest:hex('d')});assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  fs.rmSync(statusFile);fs.rmSync(firstDir,{recursive:true});
+  const draft=createCmPrdAnalysis({...f.options,input:entry});await draft.advance('Analyze');await draft.plan('Draft');await draft.verify();
+  savePrdDraft({specs:entry.specs,writeEnabled:true,getDraft:()=>draft.currentDraftForSave()});start({analysis:draft});
+  // An unpublished successor batch is refused.
+  assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  fs.writeFileSync(statusFile,'null\n');assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  status({status:'in_progress'});assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  // A hand-written publication status cannot narrow the owed reviews to the features it lists.
+  status({status:'awaiting_review',summaryDigest:hex('d')});assert.throws(()=>bindPrdPredecessor(later),/prd_revision_original_split_required/);
+  await reviewSplits(entry.specs,draft,['1.alpha']);assert.throws(()=>bindPrdPredecessor(later),/prd_revision_original_split_required/);
+  await reviewSplits(entry.specs,draft,['2.beta']);
+  // With the owed reviews settled, a first publication through a controlled revision counts like a summary publication.
+  // A revision interrupted after its approval-revoking marker (empty specFiles) is not a publication yet.
+  archive(hex('a'),null);status({status:'awaiting_review',revisionDigest:hex('a'),specFiles:[]});
+  assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
+  status({status:'awaiting_review',revisionDigest:hex('a')});assert.deepEqual(bindPrdPredecessor(later),link);
+  const published=JSON.stringify({status:'awaiting_review',summaryDigest:hex('b'),at:'2026-09-09T00:00:00.000Z',features:['1.alpha'],specFiles})+'\n';
+  fs.writeFileSync(statusFile,published);assert.deepEqual(bindPrdPredecessor(later),link);
+  archive(hex('c'),published);status({status:'awaiting_review',revisionDigest:hex('c')});assert.deepEqual(bindPrdPredecessor(later),link);
+  // Another code root is refused; another worktree of the same repository is the same project.
+  const other=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-other-project-')));t.after(()=>fs.rmSync(other,{recursive:true,force:true}));
+  assert.throws(()=>bindPrdPredecessor({...later,entry:{...later.entry,project:other}}),/prd_predecessor_binding/);
+  const git=(...a)=>execFileSync('git',['-C',f.dir,'-c','user.email=fixture@example.invalid','-c','user.name=fixture',...a],{stdio:'pipe'});
+  git('init','-q');git('commit','-q','--allow-empty','-m','fixture');git('worktree','add','-q',path.join(f.dir,'wt'));
+  fs.mkdirSync(path.join(f.dir,'sub'));
+  assert.throws(()=>bindPrdPredecessor({...later,entry:{...later.entry,project:path.join(f.dir,'sub')}}),/prd_predecessor_binding/);
+  assert.deepEqual(bindPrdPredecessor({...later,entry:{...later.entry,project:path.join(f.dir,'wt')}}),link);
+  fs.appendFileSync(path.join(f.successorSpecs,'docs/input.md'),' later change input');
+  assert.deepEqual(bindPrdPredecessor(later),link);
+  // Once admitted and durable, the later session reopens even when a new session would no longer be admitted.
+  const own=openPrdSession({specs:entry.specs,sessionId:later.sessionId,identity:{entry:later.entry,runtime:later.runtime,predecessor:link}});
+  own.checkpoint({analysis:draft.checkpoint(),change:null,started:true,routeTurn:0,reviewState:null,summaryState:null,publishedSummary:false});own.close();
+  const statusBytes=fs.readFileSync(statusFile);status({status:'in_progress'});
+  assert.deepEqual(bindPrdPredecessor(later),link);
+  assert.throws(()=>bindPrdPredecessor({...later,sessionId:'prd-another-change'}),/prd_predecessor_binding/);
+  fs.writeFileSync(statusFile,statusBytes);
+  // A batch feature that a saved revision removed into its archive no longer has to be on disk; any other absence is refused.
+  const third={...later,sessionId:'prd-third-change'},parked=path.join(f.dir,'parked-beta');
+  fs.renameSync(path.join(entry.specs,'2.beta'),parked);assert.throws(()=>bindPrdPredecessor(third),/prd_predecessor_binding/);
+  const removedDir=path.join(entry.specs,`.reviews/prd-change-${hex('f')}-removed`);fs.mkdirSync(removedDir);
+  fs.renameSync(parked,path.join(removedDir,'2.beta'));assert.throws(()=>bindPrdPredecessor(third),/prd_predecessor_binding/);
+  fs.writeFileSync(path.join(entry.specs,`.reviews/prd-change-${hex('f')}.json`),
+    JSON.stringify({version:1,before:{status:null},proposal:{proposalDigest:hex('f'),removed:['2.beta']},selected:['1.alpha']}));
+  assert.deepEqual(bindPrdPredecessor(third),link);fs.renameSync(path.join(removedDir,'2.beta'),path.join(entry.specs,'2.beta'));
+  assert.deepEqual(bindPrdPredecessor({...later,predecessor}),link);
+  assert.deepEqual(fs.readFileSync(linkFile),linkBytes);assert.deepEqual(fs.readFileSync(predecessor),receiptBytes);
+  assert.throws(()=>bindPrdPredecessor({...later,predecessor:path.join(f.dir,'other/.reviews/prd-sessions/prd-x/inputs-replaced.json')}),/prd_predecessor_binding/);
+  // An explicit empty predecessor is not "no predecessor".
+  assert.throws(()=>bindPrdPredecessor({...later,predecessor:''}),/prd_predecessor_binding/);
+  // The first successor keeps the original strict binding.
+  assert.throws(()=>bindPrdPredecessor({...first,entry:later.entry}),/prd_predecessor_binding/);
+  fs.writeFileSync(linkFile,JSON.stringify({...link,reason:'Forged predecessor reason'}));
+  assert.throws(()=>bindPrdPredecessor(later),/prd_predecessor_binding/);
 });
 
 test('effective configuration changes can terminate without rebasing the restored checkpoint',async t=>{
