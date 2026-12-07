@@ -11,14 +11,43 @@ import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {buildAcceptanceContract,readAcceptanceContract} from './acceptance-contract.mjs';
 
 const DESIGN_LIMIT=64*1024;
+// The approved requirements.md text (runtime marks normalized), so reviewers
+// read its non-goals / out-of-scope / 「明确不做」 statements in place instead of
+// a keyword extraction. It is never part of the bound material: the baseline,
+// the developer request and every stored record stay as they were. Only a
+// review package carries it, read from the approved file when the package is
+// built (verifySpecificationMaterial), and bounded on its own.
+const REQUIREMENTS_LIMIT=64*1024,MATERIAL_LIMIT=2*1024*1024,LINE_SEARCH=4096;
+const EXCERPT_FIELDS=['requirementsExcerpt','requirementsTruncated'];
+// The same material without the excerpt: the bound material itself. A review
+// package carries the excerpt only when the delivery still fits every size
+// budget with it; otherwise it takes this form, the package it always was.
+export function leanSpecificationMaterial(specification){
+  if(!EXCERPT_FIELDS.some(key=>Object.hasOwn(specification,key)))return specification;
+  return freeze(Object.fromEntries(Object.entries(specification).filter(([key])=>!EXCERPT_FIELDS.includes(key))));
+}
+function utf8Prefix(text,limit){
+  const bytes=Buffer.from(text,'utf8');
+  if(bytes.length<=limit)return {excerpt:text,truncated:false};
+  let end=limit;while(end>0&&(bytes[end]&0xc0)===0x80)end--;
+  // Prefer whole lines, so the cut does not leave half a statement behind.
+  const line=bytes.lastIndexOf(0x0a,end-1);
+  if(line>=end-LINE_SEARCH)end=line+1;
+  return {excerpt:bytes.subarray(0,end).toString('utf8'),truncated:true};
+}
 const filenames=['requirements.md','design.md','tasks.md','test-cases.json'];
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const featureName=value=>need(typeof value==='string'&&/^\d+\.[^/\\\x00-\x1f]+$/.test(value));
 
 export function readSpecificationMaterial(raw,taskId){
-  const v=json(raw,2*1024*1024);
+  const v=json(raw,MATERIAL_LIMIT+8*REQUIREMENTS_LIMIT);
   shape(v,['feature','task','acceptanceCriteria','designExcerpt','testCases','sources',
-    ...['truncated','taskScopeDigest','acceptanceContract'].filter(key=>Object.hasOwn(v,key))]);
+    ...['truncated','taskScopeDigest','acceptanceContract',...EXCERPT_FIELDS].filter(key=>Object.hasOwn(v,key))]);
+  need(Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.entries(v)
+    .filter(([key])=>!EXCERPT_FIELDS.includes(key)))))<=MATERIAL_LIMIT,'limit_exceeded');
+  if(Object.hasOwn(v,'requirementsExcerpt'))need(typeof v.requirementsExcerpt==='string'
+    &&Buffer.byteLength(v.requirementsExcerpt)<=REQUIREMENTS_LIMIT);
+  if(Object.hasOwn(v,'requirementsTruncated'))need(v.requirementsTruncated===true&&Object.hasOwn(v,'requirementsExcerpt'));
   if(Object.hasOwn(v,'acceptanceContract')){
     readAcceptanceContract(v.acceptanceContract);need(v.acceptanceContract.taskId===taskId);
   }
@@ -128,7 +157,7 @@ export function buildTaskAcceptanceContract({texts,taskId,grammar=TASK_GRAMMAR})
     requirementsText:requirements,testCases:cases.filter(item=>item.taskIds.includes(taskId))});
 }
 
-export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true}){
+export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true,requirementsExcerpt=false}){
   try{
     featureName(feature);
     need(path.isAbsolute(specsRoot)&&fs.realpathSync(specsRoot)===specsRoot);
@@ -168,7 +197,9 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
     const cases=texts['test-cases.json']===undefined?[]:JSON.parse(texts['test-cases.json']).cases;
     need(Array.isArray(cases)&&cases.every(item=>item&&Array.isArray(item.taskIds)));
     const acceptanceContract=acceptance?buildTaskAcceptanceContract({texts,taskId,grammar}):null;
+    const requirements=requirementsExcerpt?utf8Prefix(texts['requirements.md'],REQUIREMENTS_LIMIT):null;
     return readSpecificationMaterial({feature,task,acceptanceCriteria,designExcerpt:design.excerpt,
+      ...(requirements?{requirementsExcerpt:requirements.excerpt,...(requirements.truncated?{requirementsTruncated:true}:{})}:{}),
       ...(design.truncated?{truncated:true}:{}),testCases:cases.filter(item=>item.taskIds.includes(taskId)),sources,
       taskScopeDigest:taskScopeDigest(texts,taskId,grammar),
       ...(acceptanceContract?{acceptanceContract}:{})},taskId);
@@ -179,7 +210,7 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
 // capture in the bound representation so their runs keep verifying.
 const asBound=(bound,current)=>{
   const result={...current};
-  for(const key of ['taskScopeDigest','acceptanceContract'])if(!Object.hasOwn(bound,key))delete result[key];
+  for(const key of ['taskScopeDigest','acceptanceContract',...EXCERPT_FIELDS])if(!Object.hasOwn(bound,key))delete result[key];
   // Stored contracts are data in the original validated baseline, not executable
   // parser rules. The source digests and all other material still compare below.
   if(Object.hasOwn(bound,'acceptanceContract'))result.acceptanceContract=bound.acceptanceContract;
@@ -236,11 +267,15 @@ const accepted=(baseline,captured)=>{
   return rebound!==null&&digest(current)===digest(rebound);
 };
 
-export function verifySpecificationMaterial(baseline){
+// With requirementsExcerpt the verified bound material is returned with the
+// excerpt of the approved requirements.md beside it (for a review package).
+export function verifySpecificationMaterial(baseline,{requirementsExcerpt=false}={}){
   const current=captureSpecificationMaterial({specsRoot:baseline.specificationRoot,
-    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false});
+    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false,requirementsExcerpt});
   need(accepted(baseline,current),'spec_drift');
-  return baseline.specification;
+  if(!requirementsExcerpt)return baseline.specification;
+  return readSpecificationMaterial({...baseline.specification,
+    ...Object.fromEntries(EXCERPT_FIELDS.filter(key=>Object.hasOwn(current,key)).map(key=>[key,current[key]]))},baseline.identity.taskId);
 }
 
 // A freshly captured material equal to the bound (or explicitly rebound) one is

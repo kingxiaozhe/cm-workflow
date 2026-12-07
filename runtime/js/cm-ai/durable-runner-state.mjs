@@ -24,7 +24,7 @@ import {validateAcceptedFix} from './accepted-fix.mjs';
 import {readBootstrapEvidence,validateBootstrapReviewPackage} from './host-bootstrap.mjs';
 import {validateCodeProjectPaths,assertCodeProjectSelections,MAX_CODE_PROJECTS} from './code-projects.mjs';
 import {identifyApprovedBootstrapFeature} from './bootstrap-feature.mjs';
-import {readSpecificationRebind} from './specification-material.mjs';
+import {readSpecificationRebind,leanSpecificationMaterial} from './specification-material.mjs';
 import {protectedScopePaths} from './developer-adapter.mjs';
 import {validWorkerPid,validStartTime} from './worker-process-identity.mjs';
 
@@ -842,7 +842,8 @@ function packageLink(pkg,original,attempt,checks) {
     same(p.unchangedScope,b.scope.filter(path=>!changed.has(path)&&files.has(path))
       .map(path=>unchangedScopeRecord(b,files.get(path))));
   }
-  same(p.specification??null,b.specification??null);
+  // Beside the bound material a package may carry the requirements excerpt.
+  same(Object.hasOwn(p,'specification')?leanSpecificationMaterial(p.specification):null,b.specification??null);
   same(p.requirements,b.requirements.map(path=>files.get(path)??null));
   same(p.codeProjectPaths??null,b.codeProjectPaths??null);
   same(p.ignorePolicy??null,b.ignorePolicy??null);

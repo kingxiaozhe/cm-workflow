@@ -260,7 +260,7 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 **v2：**只读 specification 和原批准清单仍绑定同一任务。恢复只能使用本节前述已批准材料换绑入口，不因 control policy 替换 scope、任务身份或当前冻结材料。
 
-新 run 的开发请求与审查包携带同一份只读 `specification`：`feature`、`task:{id,description,verification?}`、全部 `acceptanceCriteria:[{id,text}]`、`designExcerpt`、本任务 `taskIds` 匹配的 `testCases`、`sources:[{path,sha256}]`。任务描述保留 `~预估`，verification 保留「验证要求」中本任务的行；设计按 UTF-8 最多 64 KiB，超限加 `truncated:true`，未提供 test-cases.json 时用空数组及三项来源。
+新 run 的开发请求与审查包携带同一份只读 `specification`：`feature`、`task:{id,description,verification?}`、全部 `acceptanceCriteria:[{id,text}]`、`designExcerpt`、本任务 `taskIds` 匹配的 `testCases`、`sources:[{path,sha256}]`。任务描述保留 `~预估`，verification 保留「验证要求」中本任务的行；设计按 UTF-8 最多 64 KiB，超限加 `truncated:true`，未提供 test-cases.json 时用空数组及三项来源。审查包里的 `specification` 另带 `requirementsExcerpt`：生成审查包时从已批准的 requirements.md 读入（去掉运行标记后的前 64 KiB；超限加 `requirementsTruncated:true`，截点前 4 KiB 内有换行就落在行尾，否则落在字符边界）。它只在审查包里，运行绑定的规格材料、开发请求和初始化记录都不含它，规格材料的 2 MiB 上限也不计它。交付带着它放不进检查点预算或审查输入上限、或审查提示词因此要退回旧版规则文本时，审查包不带它（其 `specification` 就是绑定的规格材料），核对与重放按已审形式进行；`bootstrap_review_recover` 恢复的审查包一律不带。审查或开发提示词放不下新增的规则说明时，退回新增前的文本。
 
 宿主复用 `.cm-specs-status.specFiles` manifest 校验完整批准清单及读取字节；来源路径相对 specsDir，哈希沿用 manifest 的任务/AC 运行期勾选规范化规则，其他正文保持精确绑定。新建、开发派发、受保护提案写入、审查及完成前发现不一致以 `spec_drift` 阻断；已有 run 即使规格重新批准也不能替换其原始材料。baseline 保存材料及私有规格根供回放和重验，审查包只携带材料，参与 `packageDigest`。
 

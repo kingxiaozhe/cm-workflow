@@ -1,5 +1,5 @@
 import {reviewAccountingEnabled,relativeReviewResponsePath,validateReviewResponses} from './review-accounting.mjs';
-import {DEVELOPER_REVIEW_ACCOUNTING} from './review-accounting-schema.mjs';
+import {DEVELOPER_REVIEW_ACCOUNTING,DEVELOPER_DISPUTE_NOTE} from './review-accounting-schema.mjs';
 // Host-owned adapter; the worker must supply coding tools separately from review.
 // Request validation is not permission to dispatch a provider or write a project.
 import {digest,need,shape,id,text,hex,json,validIdentity,validTaskLearningInput,terminalFor} from './effect-contract.mjs';
@@ -8,7 +8,7 @@ import {createCmAiTaskLearningApplication,createCmAiTaskLearningRetrospective} f
 import {readSpecificationMaterial} from './specification-material.mjs';
 import {readCarriedReview} from './reviewed-evidence-supersession-record.mjs';
 import {splitRequirementReport} from './requirement-evidence.mjs';
-import {VERDICT_RULES} from './review-verdict-rules.mjs';
+import {VERDICT_RULES,BOUNDARY_RULE} from './review-verdict-rules.mjs';
 
 const LIMIT=10*1024*1024;
 // The independent reviewer rejects on the same rules (VERDICT_RULES). Real runs
@@ -97,11 +97,32 @@ export function readDeveloperRequest(raw,provider) {
   return r;
 }
 
-export function buildDeveloperPrompt(raw,provider) {
+function developerPromptParts(raw,provider){
   const r=readDeveloperRequest(raw,provider);
   const reporting=Object.hasOwn(r.payload,'reviewResponseScope')
     ?'\nFor reviewResponses paths, use the supplied reviewResponseScope. Writing is still limited to scope. The host generates and verifies the project instructions separately.': '';
-  return `${INSTRUCTIONS}${reviewAccountingEnabled(r.payload)?DEVELOPER_REVIEW_ACCOUNTING:''}${reporting}\n<cm-developer-data-json>\n${JSON.stringify({identity:r.identity,...r.payload})}`;
+  return {head:`${INSTRUCTIONS}${reviewAccountingEnabled(r.payload)?DEVELOPER_REVIEW_ACCOUNTING:''}${reporting}`,
+    tail:`\n<cm-developer-data-json>\n${JSON.stringify({identity:r.identity,...r.payload})}`};
+}
+const CODEX_INPUT_LIMIT=1024*1024;
+const reducedDeveloperInstructions=text=>text.replace(BOUNDARY_RULE+'\n','').replace(DEVELOPER_DISPUTE_NOTE,'');
+export function buildDeveloperPrompt(raw,provider) {
+  const {head,tail}=developerPromptParts(raw,provider);
+  // Codex takes at most 1 MiB of input. A prompt that only passes that with the
+  // wording that preceded the specification-boundary rule keeps that wording,
+  // so a request Codex could take before the rule existed is still taken.
+  if(provider==='codex'&&Buffer.byteLength(head+tail,'utf8')>CODEX_INPUT_LIMIT)return reducedDeveloperInstructions(head)+tail;
+  return head+tail;
+}
+// A host that puts its own text before the Codex prompt chooses again with that
+// text counted, so what Codex is finally sent still fits whenever it did before.
+export function prefixedCodexDeveloperPrompt(prefix,prompt,reducedPrompt){
+  return Buffer.byteLength(prefix+prompt,'utf8')>CODEX_INPUT_LIMIT&&typeof reducedPrompt==='string'?prefix+reducedPrompt:prefix+prompt;
+}
+// The fallback wording as a whole prompt; tests pin it to the earlier bytes.
+export function buildReducedDeveloperPrompt(raw,provider){
+  const {head,tail}=developerPromptParts(raw,provider);
+  return reducedDeveloperInstructions(head)+tail;
 }
 
 // Pure local validation shared by the adapter and the protected pre-write path.

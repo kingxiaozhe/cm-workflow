@@ -1,5 +1,5 @@
 import {REVIEW_ACCOUNTING_VERSION,reviewAccountingEnabled,reviewAccountingPayload,validateReviewResponses,
-  encodeReviewResponses,checkReviewResponseEvidence} from './review-accounting.mjs';
+  encodeReviewResponses,checkReviewResponseEvidence,allBlockingDisputed} from './review-accounting.mjs';
 import {packageMaterialEligible,checkpointStoragePlan,checkpointPackageBudget,packageMaterialReference,INLINE_PACKAGE_LIMIT} from './checkpoint-package-material.mjs';
 import {reviewInputFit} from './codex-review-adapter.mjs';
 import {taskDeclarations,approvedTaskGrammar} from '../spec-task-line.mjs';
@@ -20,7 +20,7 @@ import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
   readSpecificationRebind} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
+import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, leanReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
   JOURNAL_PAYLOAD_LIMIT,JOURNAL_REASON_LIMIT,developCheckpointReserve,taskReviewScope,boundedReason } from './effect-contract.mjs';
 import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review-runner.mjs';
@@ -1390,6 +1390,7 @@ export function createTaskRunner(options) {
   // last review round; the same attempt may deliver again under a new effect id.
   function unchangedSinceRejection(){
     if(attempt!==2||!['changes_requested','approved'].includes(priorReview?.verdict))return null;
+    if(reviewAccountingEnabled(responseFields())&&allBlockingDisputed(priorReview,reviewResponses))return null;
     const rejected=receipts.findLast(item=>item.identity.attempt===(continuation!==null?2:1)&&['changes_requested','approved'].includes(item.result.verdict));
     if(!rejected)return null;
     const candidate=createReviewPackage({root:config.root,baseline:base,checks:currentChecks});
@@ -1873,19 +1874,32 @@ export function createTaskRunner(options) {
       // was written. Measure the exact checkpoint first; if it (plus room for the
       // review and completion checkpoints) does not fit, the delivery is redone.
       if(store&&v.kind==='develop'&&state==='awaiting_review'&&reviewPackage!==packageBefore){
-        const bytes=payloadBytes('effect-checkpoint',{effectId:v.id,checkpoint:frame()});
         const size=value=>Buffer.byteLength(JSON.stringify(value??null));
-        const reserve=developCheckpointReserve({examinedPathsBytes:size(reviewPaths(reviewPackage)),
-          receiptsBytes:size(receipts),callsBytes:size(calls),writebackBytes:size(learningResult?.writeback)});
-        const enabled=packageMaterialEnabled();
-        // One budget for both: without a material archive the package repeats in
-        // every later checkpoint, so it keeps the original inline budget.
-        const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes:size(reviewPackage),reserve,enabled,
-          referenced:enabled&&packageMaterialReference(journal,reviewPackage,{...config.identity,attempt})!==null});
-        const budget=capacity.budget;
         const reviewer=reviewers.find(candidate=>candidate.allowed&&candidate.available);
-        const input=capacity.fits&&reviewer?reviewInputFit({reviewPackage,payload:{priorReview,...responseFields(),...supersededReviewPayload(carriedReview,attempt)},
-          provider:reviewer.provider,executionPolicy:metadata.executionPolicy??null}):null;
+        const measure=()=>{
+          const bytes=payloadBytes('effect-checkpoint',{effectId:v.id,checkpoint:frame()});
+          const reserve=developCheckpointReserve({examinedPathsBytes:size(reviewPaths(reviewPackage)),
+            receiptsBytes:size(receipts),callsBytes:size(calls),writebackBytes:size(learningResult?.writeback)});
+          // One budget for both: without a material archive the package repeats in
+          // every later checkpoint, so it keeps the original inline budget.
+          const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes:size(reviewPackage),reserve,enabled,
+            referenced:enabled&&packageMaterialReference(journal,reviewPackage,{...config.identity,attempt})!==null});
+          const input=capacity.fits&&reviewer?reviewInputFit({reviewPackage,payload:{priorReview,...responseFields(),...supersededReviewPayload(carriedReview,attempt)},
+            provider:reviewer.provider,executionPolicy:metadata.executionPolicy??null}):null;
+          return {bytes,reserve,capacity,input};
+        };
+        const enabled=packageMaterialEnabled();
+        let measured=measure();
+        // The requirements excerpt rides in the package only when the delivery
+        // fits every budget with it and the review prompt keeps its current
+        // instructions. Otherwise the package is delivered without it, exactly
+        // the size it had before the excerpt existed, and measured again.
+        const lean=leanReviewPackage(reviewPackage);
+        if(lean!==reviewPackage&&(!measured.capacity.fits||measured.input&&(!measured.input.fits||measured.input.reduced))){
+          reviewPackage=lean;result=privateStatus();cache.set(v.id,{effect:v,digest:digest(v),result});
+          measured=measure();
+        }
+        const {bytes,reserve,capacity,input}=measured,budget=capacity.budget;
         if(input&&!input.fits){
           const changed=reviewPackage.changes.filter(change=>change.after).map(change=>change.after);
           reviewPackage=packageBefore;
@@ -2473,7 +2487,9 @@ export function createTaskRunner(options) {
         identity:{...config.identity,attempt},learningInput:input,
         ...(Object.hasOwn(learningResult,'application')?{application:learningResult.application}:{}),
         retrospective:learningResult.retrospective,writeback:learningResult.writeback});
-      const pkg=createReviewPackage({root:config.root,baseline:base,checks:currentChecks,handoffPath});
+      // Recovery restores the package without the requirements excerpt: no
+      // develop checkpoint follows to measure it, and that form always fit.
+      const pkg=leanReviewPackage(createReviewPackage({root:config.root,baseline:base,checks:currentChecks,handoffPath}));
       if(reviewAccountingEnabled(responseFields()))checkReviewResponseEvidence(pkg,{...config.identity,attempt},reviewResponses);
       validateTaskLearningReviewPackage(pkg,learningResult.writeback,input,learningResult.bootstrap,metadata.bootstrap);
       const handoff=loadHandoff(handoffPath,{task:config.identity.taskId,attempt});

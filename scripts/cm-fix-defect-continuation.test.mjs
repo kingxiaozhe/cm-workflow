@@ -12,7 +12,7 @@ import {fixProgress} from '../runtime/js/cm-fix/progress.mjs';
 import {readFixCausePackage} from '../runtime/js/cm-fix/cause-package.mjs';
 import {startFixRun} from '../runtime/js/cm-fix/start.mjs';
 import {createHostReviewAuthority} from '../runtime/js/cm-ai/host-review-authority.mjs';
-import {buildCauseReviewPrompt,createCauseReviewRun} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildCauseReviewPrompt,buildReducedReviewPrompt,createCauseReviewRun} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 
 const LIMIT='rediagnosis_review_limit_reached';
@@ -107,12 +107,18 @@ test('an ordinary cm-fix keeps cause-package, review-prompt and diagnosis reques
   };
   // Captured from the pre-change owner. The diagnosis hash normalizes only the
   // temporary project path, so field order and all other bytes stay covered.
+  // The two prompt hashes were re-pinned deliberately when the shared verdict rules
+  // gained the specification-boundary rule; the fallback wording below is still the
+  // earlier bytes, so a cause package that only fits those is reviewed as before.
   assert.deepEqual(hashes,{
     causePackage:'54dd197363faa8a3be21e0f5e78b649d81c917cd826b9126a3d85192d9967831',
-    codexPrompt:'3458fa96e4c3faf883eedeeb421b1cc79c4d2f8b71b937b94060a6a7cc994654',
-    claudePrompt:'3458fa96e4c3faf883eedeeb421b1cc79c4d2f8b71b937b94060a6a7cc994654',
+    codexPrompt:'3020b2f325524429415d783a7e8f1d8b90093e5cea75fb9de63c7825287b73e8',
+    claudePrompt:'3020b2f325524429415d783a7e8f1d8b90093e5cea75fb9de63c7825287b73e8',
     diagnose:'e19d35aeaeb70c639ede21b8f28d466ac936570c7339c9b3f226753b571313c5',
   });
+  for(const provider of ['codex','claude'])
+    assert.equal(hash(buildReducedReviewPrompt(request(pkg,provider),provider,null,{cause:true})),
+      '3458fa96e4c3faf883eedeeb421b1cc79c4d2f8b71b937b94060a6a7cc994654');
   assert.equal(Object.hasOwn(pkg,'priorDefectReviews'),false);
   assert.equal(Object.hasOwn(run.diagnoses[0],'priorDefectReviews'),false);
 });

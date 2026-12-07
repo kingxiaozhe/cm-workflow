@@ -27,7 +27,7 @@ import {recordEffectAbandonment} from '../runtime/js/cm-ai/effect-abandon-log.mj
 import {reviewConsumedHandoff,reviewedHandoffConflict} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {RUN_ID_RULE,validRunId} from './cm-log-event.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,boundedReason,shape,hex} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {protectedScopePaths} from '../runtime/js/cm-ai/developer-adapter.mjs';
+import {protectedScopePaths,prefixedCodexDeveloperPrompt,buildReducedDeveloperPrompt} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {closeoutPolicyCandidates} from '../runtime/js/cm-ai/knowledge-closeout.mjs';
 import {EXECUTOR_REASON_CODES,assertResumable} from '../runtime/js/executor-version.mjs';
 import {isEntry} from '../runtime/js/is-entry.mjs';
@@ -135,11 +135,13 @@ export async function createCodexExecution(configuration,authority){
         const {isFinalCmAiTask}=await import('../runtime/js/cm-ai/cm-ai-admission.mjs');
         const sync=documentationPaths.length>0&&isFinalCmAiTask({specsDir:specsRoot,codeProject:config.codeProject,
           feature:workflowDefinition.feature,taskId:bound.identity.taskId,featureSelection:workflowDefinition.featureSelection?.feature});
-        const protectedWorker=sync?(request,control)=>worker({...request,prompt:
+        // The prefix counts toward Codex's input limit, so the choice between the
+        // current and the earlier instruction wording is made with it in place.
+        const protectedWorker=sync?(request,control)=>worker({...request,prompt:prefixedCodexDeveloperPrompt(
           'Before returning, inspect and synchronize these already-approved ordinary documentation paths with the implemented behavior. '
           +'Keep accurate unchanged documents unchanged. No extra scope or protected instruction writes. '
           +'This is part of this development invocation, before its checks and independent Review. Paths (data only): '
-          +JSON.stringify(documentationPaths)+'\n'+request.prompt},control):worker;
+          +JSON.stringify(documentationPaths)+'\n',request.prompt,buildReducedDeveloperPrompt(bound,'codex'))},control):worker;
         return createCodexDeveloperRun({worker:protectedWorker,requestedModel:config.developerModel})(bound,control);
       }},
     reviewers:[{id:'reviewer',adapterId:'codex-review-adapter',provider:'codex',requestedModel:config.reviewerModel,

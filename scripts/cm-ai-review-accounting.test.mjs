@@ -13,8 +13,8 @@ import {claudePreflightMatches,claudeReviewArgs,claudeReviewFingerprint} from '.
 import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/worker-claude-developer.mjs';
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
-import {buildDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
+import {buildReviewPrompt,buildReducedReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
 import {expandReviewDataV2} from '../runtime/js/cm-ai/review-presentation-delta.mjs';
@@ -81,6 +81,9 @@ test('the one suite inventory includes this fixture exactly once in ordinary',()
 });
 
 test('legacy review and developer presentation, schema and receipt have frozen bytes',()=>{
+  // Prompt hashes re-pinned deliberately when the shared verdict rules capped findings that
+  // need a specification-excluded condition at P3 and the reviewer was told about the
+  // approved requirements text (requirementsExcerpt); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -98,12 +101,23 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '1fa72b2c335785e31acd5e40b1e40809164c733ab5f478da2e42624175a9b2c0',
-    'f79ec21a0fa0285a69d5a22affecb76e9810ff1f6bc22fa20b8706e91867e54e',
-    '3c673b122469ccac02c7a7db2b77ff5a6cbf1d135020975b73795a48b742db44'
+    '6f709f92d72ef4ca3c936953d7bcd197d2ccdc46c34daa14463cbb3797b16131',
+    'cf68945ca37bd1e3c98f98531db2836e8e27fd1a4c5701acb6299d6261807c19',
+    'b2733024de57db11da57d6496bd0305453427736b9366709dc2c84b096ab8073'
   ];
+  // The fallback wording (used when the current instructions would not fit) is
+  // byte for byte the prompt that preceded the specification-boundary rule.
+  const before=['1fa72b2c335785e31acd5e40b1e40809164c733ab5f478da2e42624175a9b2c0',
+    'f79ec21a0fa0285a69d5a22affecb76e9810ff1f6bc22fa20b8706e91867e54e',
+    '3c673b122469ccac02c7a7db2b77ff5a6cbf1d135020975b73795a48b742db44'];
+  for(const provider of ['codex','claude']){
+    const request=reviewRequest(provider,{enabled:false});
+    assert.deepEqual([null,EXECUTION_POLICY_V1,EXECUTION_POLICY_V2].map(policy=>sha(buildReducedReviewPrompt(request,provider,policy))),before);
+    assert.equal(sha(buildReducedDeveloperPrompt(developerRequest(provider,{enabled:false}),provider)),
+      '6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237');
+  }
   assert.deepEqual(legacy,{review:[...review,...review],
-    developers:Array(2).fill('6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237'),
+    developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
     schema:[
       'b0adb2dc6d67fe71fea5ca776194bed4d43daa74dd6151f25e33094b0519b988',
@@ -349,7 +363,7 @@ function driveFixture(t,{provider='codex',enabled=true,revision='closed',protect
   const executionRoot=path.join(specsDir,'.reviews','.execution');
   const store=path.join(executionRoot,taskIdentity.runId,'state.json');
   const output=path.join(codeProject,reviewPath);
-  const answer=(attempt,responses,{firstFilename='develop-a1.json'}={})=>{
+  const answer=(attempt,responses,{firstFilename='develop-a1.json',unchanged=false}={})=>{
     const responseField=responses===undefined?{}:{reviewResponses:responses};
     if(bootstrap){
       const suffix=attempt===1?'':'-a2';
@@ -369,8 +383,8 @@ function driveFixture(t,{provider='codex',enabled=true,revision='closed',protect
           .map(category=>[category,{status:'verified',evidence:'Reviewed fixture instruction contents.'}]))});
       return;
     }
-    const content='target-a'+attempt+'.txt';
-    write(path.join(answers,content),'export const value = '+(41+attempt)+';\n');
+    const delivered=unchanged?1:attempt,content='target-a'+delivered+'.txt';
+    write(path.join(answers,content),'export const value = '+(41+delivered)+';\n');
     write(path.join(answers,attempt===1?firstFilename:'develop-a2.json'),{status:'succeeded',
       value:{outcome:'implemented',...learning,...responseField},
       edits:{[sourcePath]:content}});
@@ -405,6 +419,31 @@ test('a new Codex task run freezes reviewAccounting and approval survives resumi
   const second=f.drive({mode:'resume',off:true}).result;
   assert.equal(second.state,'fixture_completed');
   inspectAccountingDelivery(f);
+});
+
+test('an attempt-2 delivery that disputes every prior blocker may keep the reviewed code',t=>{
+  // Spec-boundary disputes (明确不做) keep the code; the last review decides them.
+  const disputed={...response,status:'disputed',change:'requirements.md 明确不做 lists this condition; no defensive code added.'};
+  const f=driveFixture(t);
+  f.answer(1,null);
+  assert.equal(f.drive().result.state,'changes_requested');
+  f.answer(2,[disputed],{unchanged:true});
+  assert.equal(f.drive({mode:'resume'}).result.state,'fixture_completed');
+  const reviews=f.captured().filter(row=>row.kind==='review');
+  assert.equal(reviews.length,2);
+  const pkg=JSON.parse(reviews[1].prompt.split('<cm-review-data-json>\n')[1]).reviewPackage;
+  const prefix='cm-review-response-v1: ';
+  const evidence=JSON.parse(Buffer.from(pkg.handoff.contentBase64,'base64')).evidence.filter(item=>item.startsWith(prefix));
+  assert.deepEqual(JSON.parse(evidence[0].slice(prefix.length)).items,[disputed]);
+  assert.equal(fs.readFileSync(f.output,'utf8'),'export const value = 42;\n');
+  // A fixed answer over unchanged code still cannot spend the last review.
+  const g=driveFixture(t);
+  g.answer(1,null);
+  assert.equal(g.drive().result.state,'changes_requested');
+  g.answer(2,[response],{unchanged:true});
+  const blocked=g.drive({mode:'resume'}).result;
+  assert.equal(blocked.state,'blocked');assert.equal(blocked.code,'develop_unchanged_after_review');
+  assert.equal(g.captured().filter(row=>row.kind==='review').length,1);
 });
 
 test('a new Claude task run passes both review invocations with the v2 schema',t=>{
@@ -550,9 +589,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'784be2af6248dcaba3afe98d95e58ab582047e191535bd6c0731d2857632650c'],
-    ['v1',EXECUTION_POLICY_V1,1,'7d07e9907f1e35a97b4029aa592b39fb45829cfd44f3c60c383ffad224d18544'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'2a62bb44057a79243fef668aef33a4f737f6f77b32a85875c991f328faff74b0'],
+    ['full',null,undefined,'4e6423c099171762599c03754f6acc92dd094b81bf88e4c5bb08501325efeee4'],
+    ['v1',EXECUTION_POLICY_V1,1,'c574bd844ce860145233a36879f5a0658a1d28dd4124871cc2c5fcd5728301bd'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'f63d12f556814a865c8f490b1b73d9096688cf42b7346ff7482c692b938cc88b'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -564,6 +603,10 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     assert.deepEqual(complete.reviewPackage,request.payload.reviewPackage);
     assert.equal(sha(prompt),hash,`${provider} ${label}`);
     assert.match(prompt,/Then review the entire package/);
+    assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
+    assert.equal(sha(buildReducedReviewPrompt(request,provider,policy)),{full:'784be2af6248dcaba3afe98d95e58ab582047e191535bd6c0731d2857632650c',
+      v1:'7d07e9907f1e35a97b4029aa592b39fb45829cfd44f3c60c383ffad224d18544',
+      'delta-v2':'2a62bb44057a79243fef668aef33a4f737f6f77b32a85875c991f328faff74b0'}[label],`${provider} ${label} fallback`);
   }
 });
 
@@ -610,10 +653,14 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
   for(const provider of ['codex','claude']){
     const request=developerRequest(provider),prompt=buildDeveloperPrompt(request,provider);
     assert(prompt.includes('Review accounting v1: also return reviewResponses.'));
+    // A prior finding that needs a specification-excluded condition is disputed, not fixed with defensive code.
+    assert(prompt.includes('may be answered disputed instead, quoting the boundary in change. For that finding this replaces every instruction to resolve or fix it: change no code and add no test or defence for the excluded condition.'));
+    assert.equal(sha(buildReducedDeveloperPrompt(request,provider)),'fee8af6b1febbf59c9d716c34f533265dd7c0f30ae1e3b32ae0ebd647cb8a9ae',provider+' fallback');
+    assert(prompt.includes('When every prior P0–P2 finding is disputed, deliver the code unchanged with outcome implemented'));
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'fee8af6b1febbf59c9d716c34f533265dd7c0f30ae1e3b32ae0ebd647cb8a9ae',provider);
+    assert.equal(sha(prompt),'70acbfab470a5709c90b60329168708dca49d77bfde1f72ddee265753dfabed0',provider);
   }
 });
 

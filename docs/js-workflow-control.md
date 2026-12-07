@@ -780,7 +780,7 @@ node scripts/cm-ai-host.mjs serve --config /absolute/run.json --mode create \
   --host-context actual-current-conversation-id --allow-development --review-config /absolute/review.json
 ```
 
-`cm-ai-drive.mjs` 的 create/advance 直接审查。尚无 `develop-a2.json` 时，驾驶员加 `--hold-revision`：首轮审查要求修改后停在 `changes_requested/revision_answer_required`，不写第 2 轮开发 intent。先读真实 r1 findings，再写第 2 轮答案并沿原 run advance。第二轮交付与第一轮逐字节相同（artifactDigest 相同）时仍停在可重试的 `blocked/develop_unchanged_after_review`，不消耗第二轮审查；修正后以新 develop effect id 交付。resume 时驾驶员从存档选当前轮次，不手改 identity。
+`cm-ai-drive.mjs` 的 create/advance 直接审查。尚无 `develop-a2.json` 时，驾驶员加 `--hold-revision`：首轮审查要求修改后停在 `changes_requested/revision_answer_required`，不写第 2 轮开发 intent。先读真实 r1 findings，再写第 2 轮答案并沿原 run advance。第二轮交付与第一轮逐字节相同（artifactDigest 相同）时仍停在可重试的 `blocked/develop_unchanged_after_review`，不消耗第二轮审查；启用审查记账且对第一轮全部 P0–P2 都答 `disputed` 时例外，照常送审，由第二轮审查裁定异议；修正后以新 develop effect id 交付。resume 时驾驶员从存档选当前轮次，不手改 identity。
 
 批次驾驶员同样直接审查；缺第二轮答案时为该任务加 `--hold-revision FEATURE/TASK`。旗标只缩小本次启动能力，不持久化、不进入指纹；审查批准时不受影响。
 

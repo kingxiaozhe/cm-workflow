@@ -192,6 +192,7 @@ v2 的 `advance` 自动执行常规审查。首次审查要求修改时才进入
 
 纯 bootstrap 规范任务首轮始终 hold，先读真实 r1，再准备第 2 轮答案。
 第 2 轮代码逐字节未变时仍停在 `blocked/develop_unchanged_after_review`，不送审、不耗第 2 轮审查。
+例外：启用审查记账且对第 1 轮全部 P0–P2 都答 `disputed`（如引用规格「明确不做」），照常送审，由第 2 轮审查裁定。
 旧入口的能力开关与答案预检见文末已有小节。
 其余人工文件为
 `qa-assess.json`、`documentation-inspect.json`、`documentation-sync.json`；QA 修复子运行沿用
@@ -420,4 +421,4 @@ JS 返回阻断、待授权、失败、取消、unknown 或补正要求时，报
 `--allow-development`、`--allow-qa` 等保留为运行能力开关，不是身份或人工交互凭据。
 QA 仍由原 `--workflow-config` 与 `--allow-qa` 接入，不因加载配置自动开启。
 
-首次审查要求修改时，读取真实 r1 findings 后再准备 `develop-a2.json`，并沿原 run advance。尚无第二轮答案时驾驶员 hold 在 changes_requested/revision_answer_required，不写第二轮开发 intent。第二轮内容未变仍由 develop_unchanged_after_review 阻断。
+首次审查要求修改时，读取真实 r1 findings 后再准备 `develop-a2.json`，并沿原 run advance。尚无第二轮答案时驾驶员 hold 在 changes_requested/revision_answer_required，不写第二轮开发 intent。第二轮内容未变仍由 develop_unchanged_after_review 阻断，全部答 disputed 时除外。

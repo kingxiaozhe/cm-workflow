@@ -123,7 +123,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan PLAN.json advance
 自动审查可能要求第 2 轮开发。尚无 a2 答案时驾驶员 hold，在 `changes_requested/revision_answer_required` 停住，不写第二轮开发 intent。
 读取原 r1 的真实 findings 后准备修订答案，再沿同一 run resume；不复用首轮答案。
 纯 bootstrap 规范任务首轮始终 hold，先读真实 r1，再准备第 2 轮规范答案。
-`develop-a2.json` 与首轮被要求修改的实现逐字节相同时仍由原门禁拒绝，不靠再次推进耗掉审查轮次。
+`develop-a2.json` 与首轮被要求修改的实现逐字节相同时仍由原门禁拒绝，不靠再次推进耗掉审查轮次。例外：启用审查记账且对首轮全部 P0–P2 都答 `disputed` 时照常送第二轮审查，由审查方裁定异议。
 
 普通 resume 的 `advance` 不需要 `expectedControl`。create 禁止 `expectedControl`。
 换会话 resume 仍提供当前 `hostContext` 与创建时的 `originalHostContext`，不冒用旧会话、不换 runtime。

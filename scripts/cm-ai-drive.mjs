@@ -49,7 +49,7 @@ import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-contex
 import {inspectFixInvestigation} from '../runtime/js/cm-fix/investigation.mjs';
 import {readRunDefinition,assertCreatableRunId} from './cm-ai-run.mjs';
 import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
-import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
+import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage,leanReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {validateReviewResponses} from '../runtime/js/cm-ai/review-accounting.mjs';
@@ -403,7 +403,7 @@ export function projectDevelopCheckpoint({preview,codeProject,attempt,value,proj
   }
   const baseline=attemptBaseline(preview.baseline,attempt),scopeFiles=[...files.values()];
   let initial;
-  try{initial=projectedReviewPackage({root:codeProject,baseline,checks,scopeFiles});}
+  try{initial=leanReviewPackage(projectedReviewPackage({root:codeProject,baseline,checks,scopeFiles}));}
   catch(error){if(['empty_changes','out_of_scope','read_failed'].includes(error.code))return null;throw error;}
   const implementationSha256=baseline.version===SYMLINK_BASELINE_VERSION
     ?projectedImplementationSha256(initial.changes):'0'.repeat(64);
@@ -555,15 +555,23 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
       }
       const projection=preview.exact?projectDevelopCheckpoint({preview,codeProject,attempt,value,projected,checks}):null;
       if(projection){
-        const {pkg}=projection,packageBytes=size(pkg);
-        const bytes=packageBytes+preview.restBytes+preview.resultBytes+projection.learningBytes
-          +FRAME_ALLOWANCE+CHECK_EVIDENCE_ALLOWANCE*checks.length;
-        const reserve=developCheckpointReserve({examinedPathsBytes:size(reviewPaths(pkg)),receiptsBytes:preview.receiptsBytes,
-          callsBytes:preview.callsBytes+1024,writebackBytes:1024});
         const enabled=preview.packageMaterialEnabled===true;
-        // Same budget as the runner (checkpointPackageBudget), archive or not.
-        const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes,reserve,enabled,
-          referenced:enabled&&preview.archivedPackageDigests.includes(pkg.packageDigest)});
+        const measure=pkg=>{
+          const packageBytes=size(pkg);
+          const bytes=packageBytes+preview.restBytes+preview.resultBytes+projection.learningBytes
+            +FRAME_ALLOWANCE+CHECK_EVIDENCE_ALLOWANCE*checks.length;
+          const reserve=developCheckpointReserve({examinedPathsBytes:size(reviewPaths(pkg)),receiptsBytes:preview.receiptsBytes,
+            callsBytes:preview.callsBytes+1024,writebackBytes:1024});
+          // Same budget as the runner (checkpointPackageBudget), archive or not.
+          const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes,reserve,enabled,
+            referenced:enabled&&preview.archivedPackageDigests.includes(pkg.packageDigest)});
+          return {pkg,packageBytes,bytes,reserve,capacity};
+        };
+        // Like the runner: a delivery that only fits without the requirements
+        // excerpt is delivered without it, so only that form can refuse it.
+        let measured=measure(projection.pkg);
+        if(!measured.capacity.fits)measured=measure(leanReviewPackage(projection.pkg));
+        const {pkg,packageBytes,bytes,reserve,capacity}=measured;
         const budget=capacity.budget;
         if(!capacity.fits){
           const largest=pkg.changes.filter(change=>change.after).map(change=>change.after).sort((a,b)=>b.size-a.size).slice(0,3)
