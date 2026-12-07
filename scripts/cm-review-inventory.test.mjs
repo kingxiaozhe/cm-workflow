@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
 import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
@@ -615,17 +616,48 @@ test('committed environment placeholders are inventoried while real secret files
 // the policy fell back to builtin_limit and the walk then refused .env itself.
 // Ignored secrets are skipped unread; an unignored one is still refused.
 // The serialized-baseline check alone misses an implementation that reads a secret
-// and then drops it, so every scan below also records any open of the .env files.
+// and then drops it, so every scan below also records opens of the .env files
+// through the shared default `fs` object. That only works while the scanner
+// reaches files through that object, which the next test pins.
+const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open'];
 function secretOpens(root,secrets,fn){
   const watched=new Set(secrets.map(p=>path.join(root,p))),opened=[];
-  const seen=p=>{if(typeof p!=='number'&&watched.has(path.resolve(String(p))))opened.push(path.relative(root,path.resolve(String(p))));};
-  const original={openSync:fs.openSync,readFileSync:fs.readFileSync,createReadStream:fs.createReadStream};
-  fs.openSync=(p,...a)=>{seen(p);return original.openSync.call(fs,p,...a);};
-  fs.readFileSync=(p,...a)=>{seen(p);return original.readFileSync.call(fs,p,...a);};
-  fs.createReadStream=(p,...a)=>{seen(p);return original.createReadStream.call(fs,p,...a);};
-  try{fn();}finally{Object.assign(fs,original);}
+  const seen=p=>{
+    if(typeof p==='number'||p===undefined||p===null)return;
+    const file=p instanceof URL||String(p).startsWith('file:')?fileURLToPath(p):path.resolve(String(p));
+    if(watched.has(file))opened.push(path.relative(root,file));
+  };
+  const original=Object.fromEntries(FS_OPENERS.map(name=>[name,fs[name]]));
+  const promises={open:fs.promises.open,readFile:fs.promises.readFile};
+  try{
+    for(const name of FS_OPENERS)fs[name]=(p,...a)=>{seen(p);return original[name].call(fs,p,...a);};
+    for(const name of Object.keys(promises))fs.promises[name]=(p,...a)=>{seen(p);return promises[name].call(fs.promises,p,...a);};
+    fn();
+  }finally{Object.assign(fs,original);Object.assign(fs.promises,promises);}
   return opened;
 }
+
+// Pins what the open counter relies on: the review scanner and the local modules
+// it imports reach files only through the default `fs` object. A named or
+// promises import from node:fs would bypass it. Child processes (Git listings)
+// are outside what the counter can see.
+test('the review scanner reads files only through the default fs object the .env open counter watches',()=>{
+  const root=path.resolve(import.meta.dirname,'../runtime/js/cm-ai');
+  const pending=['review-package.mjs'],visited=new Set(),offenders=[];
+  while(pending.length){
+    const file=path.resolve(root,pending.pop());
+    if(visited.has(file))continue;visited.add(file);
+    const source=fs.readFileSync(file,'utf8');
+    for(const [,spec] of source.matchAll(/from\s*'([^']+)'/g)){
+      if(spec.startsWith('.'))pending.push(path.relative(root,path.resolve(path.dirname(file),spec)));
+    }
+    if(/import\s*\{[^}]*\}\s*from\s*'(node:)?fs(\/promises)?'/.test(source)
+      ||/from\s*'(node:)?fs\/promises'/.test(source)
+      ||/import\s*\*\s*as\s*\w+\s*from\s*'(node:)?fs'/.test(source))offenders.push(`${path.relative(root,file)}: import fs only as \`import fs from 'node:fs'\``);
+  }
+  assert.ok(visited.size>1,'the import walk found no local modules');
+  assert.deepEqual(offenders,[],'the .env open counter can no longer see every file read');
+});
 
 test('a Git-ignored .env is skipped unread so the baseline captures, while an unignored .env stays refused',()=>fixture(root=>{
   assert.equal(spawnSync('git',['init','-q',root]).status,0);
