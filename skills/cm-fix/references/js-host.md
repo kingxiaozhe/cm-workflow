@@ -152,6 +152,23 @@ standalone cm-fix 可在原配置、原 run、原 task attempt 下显式 `rediag
 新审查中断或没有结论时停 `unknown`，不自动重派、不提供第三次审查；可按下文「原因审查与第二轮最终审查无结果时的一次性放弃」用 `abandon_review` 在同一第二轮重审一次。QA-fix 子运行经父宿主的 `fix_action` 走同一操作，见下文「QA 修复子流程的恢复操作」。
 这项恢复需要实际新诊断和独立审查；合成夹具成功不表示真实产品已恢复或已修复。
 
+### 同一缺陷换新运行重开
+
+用户决定换方案后，用新的 runId 和未占用的任务编号创建运行。在宿主配置加上
+`"continues":{"runId":"上一运行 ID"}`。上一运行须在同一规格目录、同一 `repositoryId`，尚未完成且已有根因审查结论。
+最多接续 64 个旧运行，链上不得重复。防漏接只检查首条 `fix-configuration` 带有 `defectLinks: 1`、
+尚无接续且停在 `rediagnosis_review_limit_reached` 的运行。同一缺陷用 `continues` 指向对应的运行。
+若这次是无关缺陷，用 `"independentOf":["运行 ID", "另一运行 ID"]` 逐个列全。每个 ID 都须对应同一规格目录内带标记、停在该阶段的运行。
+用户已决定放弃时，也可先对原运行执行 `cancel`。`cancelled` 不计入拦截。无标记的旧运行仍可用 `continues` 接续，无需也不能列入 `independentOf`。
+
+首次诊断请求和根因审查包带上 `priorDefectReviews`。其中有旧运行数、根因审查总数，以及最近 5 个旧运行各自最后一次结论的轮次、
+结果和意见（编号、等级、内容，以及原记录中存在的规则）。超过 64 KiB 时，从最旧的整条结果开始省略，`omitted` 记录因此省略的条数。
+使用驾驶员时，可先以 `mode:"create"` 执行 `status`，读取其中的 `priorDefectReviews`，再写 `diagnosis.json` 并以
+`mode:"resume"` 执行 `advance`。诊断和审查据此逐条核对旧阻断，每轮仍按当前材料独立定级。
+
+接续配置和带入的意见在创建时冻结。恢复时沿用原配置，防漏接只在创建新运行时检查，旧运行记录无需迁移。
+接续后再达到根因审查上限时，`status` 显示运行次数和累计审查次数。第三次运行起，先考虑缩小修复范围、独立安排人工验收或用 cm-prd 改设计。
+
 ### 同仓 specs 的受保护修复
 
 在原fix启动配置显式设置`"protectSpecs":true`，QA子运行则设在原owner/template的configuration内。

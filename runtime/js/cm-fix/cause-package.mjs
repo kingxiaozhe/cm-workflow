@@ -8,6 +8,7 @@ import {inspectFixTestAuthor} from './test-author.mjs';
 import {inventory} from './test-extension.mjs';
 import {inspectVisualCarrier} from './visual.mjs';
 import {inspectFixDiagnosis} from './diagnosis.mjs';
+import {readPriorDefectReviews} from './defect-continuation.mjs';
 
 // A module-only correction is separate evidence, never a rewritten diagnosis or
 // permission to change the code scope. The owner binds the target to history;
@@ -61,7 +62,7 @@ function readContextFiles(codeProject,feedback,affectedPaths){
   return files;
 }
 
-export function createFixCausePackage({codeProject,defect,status,context=true}){
+export function createFixCausePackage({codeProject,defect,status,context=true,priorDefectReviews}){
   need((status.stage==='cause_review_required'||status.stage==='observation_cause_review_correction_required'&&status.causeReviewCorrection)
     &&status.reproduction?.status==='reproduced'
     &&status.diagnosis!==null,'fix_cause_review_unavailable');
@@ -72,6 +73,7 @@ export function createFixCausePackage({codeProject,defect,status,context=true}){
     ...(status.rediagnosis?{rediagnosis:rediagnosisPackage(status.rediagnosis)}:{}),
     ...(status.causeReviewCorrection?{correction:status.causeReviewCorrection}:{}),
     ...(status.sourceRevision?{sourceRevision:status.sourceRevision}:{}),
+    ...(priorDefectReviews===undefined?{}:{priorDefectReviews:readPriorDefectReviews(priorDefectReviews,status.identity.runId)}),
     files:readReviewSourceFiles(codeProject,status.diagnosis.affectedPaths),...(contextFiles.length?{contextFiles}:{})},4*1024*1024);
   return json({...value,packageDigest:digest(value)},4*1024*1024);
 }
@@ -81,6 +83,7 @@ export function readFixCausePackage(raw){
   shape(value,['version','kind','identity','defect','reproduction','diagnosis','learning','files','packageDigest',
     ...(Object.hasOwn(value,'correction')?['correction']:[]),...(Object.hasOwn(value,'rediagnosis')?['rediagnosis']:[]),
     ...(Object.hasOwn(value,'contextFiles')?['contextFiles']:[]),...(Object.hasOwn(value,'sourceRevision')?['sourceRevision']:[]),
+    ...(Object.hasOwn(value,'priorDefectReviews')?['priorDefectReviews']:[]),
     ...(Object.hasOwn(value,'diagnosisModuleCorrection')?['diagnosisModuleCorrection']:[])]);
   if(Object.hasOwn(value,'diagnosisModuleCorrection'))readDiagnosisModuleCorrection(value.diagnosisModuleCorrection,{identity:value.identity,...(!value.rediagnosis?{diagnosis:value.diagnosis}:{})});
   if(value.sourceRevision){
@@ -115,6 +118,7 @@ export function readFixCausePackage(raw){
       &&[value.correction.resumeDigest,value.correction.historyDigest].every(item=>typeof item==='string'&&/^[a-f0-9]{64}$/.test(item)),'invalid_package');
   }
   need(value.version===1&&value.kind==='cm-fix-cause-review-package','invalid_package');validIdentity(value.identity);text(value.defect);
+  if(Object.hasOwn(value,'priorDefectReviews'))readPriorDefectReviews(value.priorDefectReviews,value.identity.runId);
   const {packageDigest,...body}=value;need(packageDigest===digest(body),'invalid_package');
   const files=readReviewSourceRecords(value.files),d=value.diagnosis,r=value.reproduction;
   shape(d,['status','rootCause','affectedPaths','plan','crossLayer','affectedModules',...(Object.hasOwn(d,'investigation')?['investigation']:[])]);

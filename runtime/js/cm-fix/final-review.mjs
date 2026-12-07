@@ -48,12 +48,12 @@ function reviewDiagnostic(phase,error,event=null){
   }
   return result;
 }
-export function inspectFixFinalRegistration(raw,configuration){
+export function inspectFixFinalRegistration(raw,configuration,options){
   const value=json(raw,12*1024*1024);shape(value,['request','authorizationAt','registeredAt','grant']);
   const reviewer=validateCauseReviewer(configuration.reviewer,fixHostContexts(configuration),configuration.reviewFeedback?35:34),request=value.request;
   need(request.provider===reviewer.provider&&request.requestedModel===reviewer.requestedModel&&request.contextId===reviewer.contextId,'final_registration_mismatch');
   const pkg=readReviewPackage(request.payload.reviewPackage);
-  const previous=configuration.reviewFeedback?inspectFixRepairReview(configuration.reviewFeedback,pkg.identity):null;
+  const previous=configuration.reviewFeedback?inspectFixRepairReview(configuration.reviewFeedback,pkg.identity,options):null;
   need(pkg.handoff&&digest(request.payload.priorReview)===digest(previous?.review??null),'final_handoff_required');
   if(previous)need(reviewer.excludedThreadIds.includes(previous.providerThreadId),'final_context_mismatch');
   validateReviewDispatchGrant(value.grant,{request,reviewerId:reviewer.reviewerId,adapterId:reviewer.adapterId,
@@ -86,7 +86,7 @@ export function inspectFixFinalResult(raw,registration,configuration,started){
 
 // Read-only feedback for the next repair; registration is still supplied by the
 // serial owner. This is neither a dispatch grant nor a completion receipt.
-export function inspectFixRepairReview(raw,nextIdentity){
+export function inspectFixRepairReview(raw,nextIdentity,{historical=false}={}){
   validIdentity(nextIdentity);
   const value=json(raw,12*1024*1024);
   shape(value,['configuration','registration','started','result',...(Object.hasOwn(value,'walkthroughFailure')?['walkthroughFailure']:[]),
@@ -109,7 +109,7 @@ export function inspectFixRepairReview(raw,nextIdentity){
     need(checked.review.verdict==='approved','fix_review_repair_unavailable');
     const pkg=registered.request.payload.reviewPackage;
     inspectFixRegressionFailure(value.regressionFailure,{identity:previous,packageDigest:pkg.packageDigest,
-      priorHandoff:JSON.parse(Buffer.from(pkg.handoff.contentBase64,'base64').toString('utf8'))});
+      priorHandoff:JSON.parse(Buffer.from(pkg.handoff.contentBase64,'base64').toString('utf8')),historical});
   }else need(checked.review.verdict==='changes_requested','fix_review_repair_unavailable');
   return json({identity:previous,review:checked.review,providerThreadId:checked.providerThreadId,
     registrationDigest:digest(registered),observationDigest:checked.observationDigest,
@@ -119,8 +119,8 @@ export function inspectFixRepairReview(raw,nextIdentity){
 
 // The persisted feedback carries the configuration of the session that recorded
 // it. A later session passes its own host contexts so its grants are accepted too.
-export function fixRevisionReviewConfiguration(feedback,nextIdentity,hostContextIds=null){
-  const previous=inspectFixRepairReview(feedback,nextIdentity),config=json(feedback.configuration);
+export function fixRevisionReviewConfiguration(feedback,nextIdentity,hostContextIds=null,options){
+  const previous=inspectFixRepairReview(feedback,nextIdentity,options),config=json(feedback.configuration);
   return {...config,...(hostContextIds&&hostContextIds.length>1?{hostContextIds}:{}),reviewer:{...config.reviewer,excludedThreadIds:[...new Set([...config.reviewer.excludedThreadIds,previous.providerThreadId])]},reviewFeedback:feedback};
 }
 

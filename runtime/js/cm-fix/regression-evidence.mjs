@@ -5,12 +5,12 @@ import {inspectFixBaseline} from './baseline.mjs';
 import {digest,json,need,shape,text} from '../cm-ai/effect-contract.mjs';
 import {isVisual,inspectVisualAfter} from './visual.mjs';
 
-export function inspectFixRegression(raw,{redTest,baseline,beforeBaseline,testExtension=null,testTypeCorrection=null}){
+export function inspectFixRegression(raw,{redTest,baseline,beforeBaseline,testExtension=null,testTypeCorrection=null,historical=false}){
   const value=json(raw);shape(value,['status','red','baseline','comparison','completionEligible',...(testExtension?['testExtension']:[])]);
   beforeBaseline={...beforeBaseline,testFiles:currentTestFiles(typeFiles(beforeBaseline.testFiles,testTypeCorrection),testExtension)};
   const extra=testExtension?inspectExtensionCheck(value.testExtension,{redTest},testExtension.plan,testExtension.files):null;
   if(isVisual(redTest)){
-    const observed=inspectVisualAfter(value.red,redTest),comparison=compareFixBaseline(beforeBaseline,value.baseline,baseline);
+    const observed=inspectVisualAfter(value.red,redTest),comparison=compareFixBaseline(beforeBaseline,value.baseline,baseline,{historical});
     const status=observed.verdict==='BLOCKED'?'blocked':observed.verdict==='FAIL'?'defect_remaining':comparison.status;
     need(value.status===status&&digest(value.comparison)===digest(comparison)&&value.completionEligible===false,'regression_mismatch');return value;
   }
@@ -18,15 +18,15 @@ export function inspectFixRegression(raw,{redTest,baseline,beforeBaseline,testEx
   need(red.id==='red-test'&&digest(red.command)===digest(redTest.command),'regression_mismatch');text(red.evidence);
   need(red.outcome==='unavailable'?red.exitCode===null:Number.isInteger(red.exitCode)&&red.exitCode>=0&&red.exitCode<=255
     &&red.outcome===(red.exitCode===0?'passed':'failed'),'regression_mismatch');
-  const comparison=compareFixBaseline(beforeBaseline,value.baseline,baseline);
+  const comparison=compareFixBaseline(beforeBaseline,value.baseline,baseline,{historical});
   const status=extra&&extra.observations[0].outcome!=='passed'?(extra.status==='blocked'?'blocked':'defect_remaining'):red.outcome==='unavailable'?'blocked':red.outcome!=='passed'?'defect_remaining':comparison.status;
   need(value.status===status&&digest(value.comparison)===digest(comparison)&&value.completionEligible===false,'regression_mismatch');
   return value;
 }
 
-export function compareFixBaseline(beforeRaw,afterRaw,config){
-  const before=inspectFixBaseline(beforeRaw,config,beforeRaw.testFiles);
-  const after=inspectFixBaseline(afterRaw,config,before.testFiles);
+export function compareFixBaseline(beforeRaw,afterRaw,config,options){
+  const before=inspectFixBaseline(beforeRaw,config,beforeRaw.testFiles,options);
+  const after=inspectFixBaseline(afterRaw,config,before.testFiles,options);
   need(before.status==='recorded','baseline_unavailable');
   const comparisons=before.observations.map((previous,index)=>{
     const current=after.observations[index];
@@ -43,7 +43,7 @@ export function compareFixBaseline(beforeRaw,afterRaw,config){
   return json({status,comparisons,completionEligible:false});
 }
 
-export function inspectFixRegressionFailure(raw,{identity,packageDigest,priorHandoff}){
+export function inspectFixRegressionFailure(raw,{identity,packageDigest,priorHandoff,historical=false}){
   const value=json(raw);shape(value,['identity','packageDigest','redTest','baseline','beforeBaseline','result']);
   need(digest(value.identity)===digest(identity)&&value.packageDigest===packageDigest,'fix_regression_failure_mismatch');
   if(isVisual(value.redTest)){
@@ -55,14 +55,14 @@ export function inspectFixRegressionFailure(raw,{identity,packageDigest,priorHan
     need(priorHandoff.status==='ready_for_review'&&digest(defect.visualBefore)===digest(value.redTest.before)
       &&digest(defect.visualConfiguration)===digest(value.redTest)&&digest(defect.baselineConfiguration)===digest(value.baseline)
       &&defect.automationUnavailable===value.redTest.reason,'fix_regression_failure_mismatch');
-    const result=inspectFixRegression(value.result,{redTest:value.redTest,baseline:value.baseline,beforeBaseline:value.beforeBaseline});
+    const result=inspectFixRegression(value.result,{redTest:value.redTest,baseline:value.baseline,beforeBaseline:value.beforeBaseline,historical});
     need(['defect_remaining','regressed'].includes(result.status)&&result.baseline.status==='recorded','fix_regression_failure_unavailable');return value;
   }
   const commands=priorHandoff.verification.map(row=>JSON.parse(row.command));
   need(priorHandoff.status==='ready_for_review'&&priorHandoff.verification.every(row=>row.status==='passed')
     &&digest(value.redTest.command)===digest(commands[0])
     &&digest(value.baseline.commands.map(row=>row.command))===digest(commands.slice(1)),'fix_regression_failure_mismatch');
-  const result=inspectFixRegression(value.result,{redTest:value.redTest,baseline:value.baseline,beforeBaseline:value.beforeBaseline});
+  const result=inspectFixRegression(value.result,{redTest:value.redTest,baseline:value.baseline,beforeBaseline:value.beforeBaseline,historical});
   need(['defect_remaining','regressed'].includes(result.status)&&result.baseline.status==='recorded','fix_regression_failure_unavailable');
   return value;
 }

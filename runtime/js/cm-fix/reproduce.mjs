@@ -22,11 +22,11 @@ export function inspectFixReproductionAttempts(value,{requireAttempts=false}={})
     need(value.attempts?.length>0,'fix_reproduction_attempts_required');
 }
 
-export function inspectFixReproduction(raw,config,{requireAttempts=false}={}){
+export function inspectFixReproduction(raw,config,{requireAttempts=false,historical=false}={}){
   const value=json(raw);shape(value,['status','next','observation',...(Object.hasOwn(value,'attempts')?['attempts']:[])]);
   inspectFixReproductionAttempts(value,{requireAttempts});
   if(isVisual(config)){
-    inspectVisualBefore(value.observation,config);
+    inspectVisualBefore(value.observation,config,{historical});
     need(value.status==='reproduced'&&value.next==='diagnose','reproduction_mismatch');return value;
   }
   const observed=value.observation;

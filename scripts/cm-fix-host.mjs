@@ -6,6 +6,7 @@ import {readFixExternalModels} from '../runtime/js/cm-ai/external-group-models.m
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {openFixExecution} from '../runtime/js/cm-fix/execution.mjs';
+import {FIX_CONTINUATION_ERRORS} from '../runtime/js/cm-fix/defect-continuation.mjs';
 import {checkNewFixCloseoutPlan} from '../runtime/js/cm-fix/finish.mjs';
 import {createFixHost} from '../runtime/js/cm-fix/host.mjs';
 import {createFixLearningPreparation} from '../runtime/js/cm-fix/learning.mjs';
@@ -72,6 +73,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     need(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<=64*1024,'invalid_fix_config');
     const config=json(JSON.parse(fs.readFileSync(argv[2],'utf8')),64*1024);
     shape(config,['identity','defect','reproduction',...(Object.hasOwn(config,'specsRoot')?['specsRoot']:[]),...(Object.hasOwn(config,'applicableAgentFiles')?['applicableAgentFiles']:[]),
+      ...(Object.hasOwn(config,'continues')?['continues']:[]),...(Object.hasOwn(config,'independentOf')?['independentOf']:[]),
       ...(Object.hasOwn(config,'reviewVerification')?['reviewVerification']:[]),
       ...(Object.hasOwn(config,'protectSpecs')?['protectSpecs']:[]),
       ...(Object.hasOwn(config,'qaSource')?['qaSource']:[]),
@@ -103,6 +105,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     owner=openFixExecution({specsRoot:config.specsRoot??null,identity:config.identity,create:argv[4]==='create',
       hostContextId:argv[6],
       configuration:{...(executionPolicy?{executionPolicy}:{}),...(externalModels?{externalModels}:{}),hostContextId:originalHostContext??argv[6],defect:config.defect,reproduction:config.reproduction,
+        ...(Object.hasOwn(config,'continues')?{continues:config.continues}:{}),
+        ...(Object.hasOwn(config,'independentOf')?{independentOf:config.independentOf}:{}),
         ...(Object.hasOwn(config,'protectSpecs')?{protectSpecs:config.protectSpecs}:{}),
         ...(Object.hasOwn(config,'qaSource')?{qaSource:config.qaSource}:{}),
         ...(runtime==='claude'?{runtime}:{}),
@@ -127,7 +131,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
   }catch(cause){
     const code=typeof cause?.code==='string'&&/^[a-z][a-z0-9_]{0,63}$/.test(cause.code)?cause.code:'fix_host_failed';
     error.write(JSON.stringify({error:{code,...(code==='request_too_large'?{reason:inputLimitReason(cause.limit)}:code==='fix_review_runtime_mismatch'?{reason:'执行宿主与审查工具须匹配项目 coder/reviewer 角色；恢复时保留原审查配置。'}:code==='invalid_workflow_config'?{reason:'请检查项目 .cm-workflow 配置及继承的用户默认配置，确认 coder/reviewer 与 runtimes 声明一致。'}:code==='walkthrough_configuration_required'?{reason:'新建完整修复运行前，请在宿主配置的 walkthrough.flows 声明覆盖受影响模块的走查。'}:code==='tool_preflight_missing'?{reason:'请为选定审查工具在相同项目、模型与配置下重新运行 preflight；另一工具的诊断不能复用。'}
-      :EXECUTOR_REASON_CODES.has(code)&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;
+      :(EXECUTOR_REASON_CODES.has(code)||FIX_CONTINUATION_ERRORS.has(code))&&typeof cause.reason==='string'?{reason:cause.reason}:{})}})+'\n');return 1;
   }finally{bridge?.close();owner?.close();}
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=await main();
