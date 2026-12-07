@@ -626,12 +626,15 @@ import assert from 'node:assert/strict';
 import {syncBuiltinESMExports} from 'node:module';
 import {fileURLToPath} from 'node:url';
 const [root,secrets,source,packageUrl]=process.argv.slice(1);
-const watched=new Set(JSON.parse(secrets).map(p=>path.join(root,p))),opened=[];
+const watched=new Set(JSON.parse(secrets).map(p=>path.join(root,p)));
+// Each hit is written at once, synchronously, so an open from a late callback
+// (a timer, beforeExit or exit handler) still reaches the parent.
+const report=line=>fs.writeSync(1,line+'\\n');
 const seen=p=>{
   if(typeof p==='number'||p===undefined||p===null)return;
   // Node treats a string as a plain path even when it starts with file:.
   const file=p instanceof URL?fileURLToPath(p):path.resolve(String(p));
-  if(watched.has(file))opened.push(path.relative(root,file));
+  if(watched.has(file))report('OPEN '+JSON.stringify(path.relative(root,file)));
 };
 // openAsBlob exists from Node 19.8; on Node 18 there is nothing to wrap.
 for(const name of ['openSync','readFileSync','createReadStream','readFile','open','openAsBlob']){
@@ -643,18 +646,20 @@ for(const name of ['open','readFile']){
   fs.promises[name]=(p,...a)=>{seen(p);return original.call(fs.promises,p,...a);};
 }
 syncBuiltinESMExports();
-let reported=false;
-process.on('beforeExit',()=>{if(!reported){reported=true;process.stdout.write(JSON.stringify(opened));}});
 const scenario=(0,eval)('('+source+')');
 await scenario({root,assert,fs,path,reviewPackage:await import(packageUrl)});
+report('DONE');
 `;
 const REVIEW_PACKAGE_URL=new URL('../runtime/js/cm-ai/review-package.mjs',import.meta.url).href;
 // The scenario runs in the child: it must be self-contained, using only its argument.
 function countSecretOpens(root,secrets,scenario){
   const result=spawnSync(process.execPath,['--input-type=module','-e',OPEN_COUNTER,root,JSON.stringify(secrets),String(scenario),REVIEW_PACKAGE_URL],
     {encoding:'utf8',timeout:60_000});
-  assert.equal(result.status,0,`the counted scenario failed:\n${result.stderr}`);
-  return JSON.parse(result.stdout);
+  const lines=(result.stdout??'').split('\n').filter(Boolean);
+  assert.ok(result.status===0&&lines.includes('DONE'),
+    `the counted scenario did not finish: status=${result.status} signal=${result.signal} error=${result.error?.code??'none'}\n${result.stderr}${result.stdout}`);
+  // Opens reported after DONE (late callbacks) count the same as earlier ones.
+  return lines.filter(line=>line.startsWith('OPEN ')).map(line=>JSON.parse(line.slice(5)));
 }
 
 // Pins the counter itself: opens through named fs and fs/promises imports, a URL,
@@ -663,9 +668,11 @@ test('the .env open counter sees named imports, URLs and late async reads',()=>f
   write(root,'.env','SECRET=x\n');
   const routes={
     'named openSync':async({root,path})=>{const {openSync,closeSync}=await import('node:fs');closeSync(openSync(path.join(root,'.env'),'r'));},
-    'namespace readFileSync with a URL':async({root,path})=>{const ns=await import('node:fs');ns.readFileSync(new URL(`file://${path.join(root,'.env')}`));},
+    'namespace readFileSync with a URL':async({root,path})=>{const ns=await import('node:fs'),{pathToFileURL}=await import('node:url');ns.readFileSync(pathToFileURL(path.join(root,'.env')));},
     'fs/promises readFile':async({root,path,assert})=>{const {readFile}=await import('node:fs/promises');assert.equal(await readFile(path.join(root,'.env'),'utf8'),'SECRET=x\n');},
     'a read started after the scenario returns':({root,path,fs})=>{setTimeout(()=>fs.readFileSync(path.join(root,'.env')),10);},
+    'a read in a beforeExit handler':({root,path,fs})=>{process.once('beforeExit',()=>fs.readFileSync(path.join(root,'.env')));},
+    'a read in an exit handler':({root,path,fs})=>{process.once('exit',()=>fs.readFileSync(path.join(root,'.env')));},
   };
   for(const [route,scenario] of Object.entries(routes))
     assert.ok(countSecretOpens(root,['.env'],scenario).includes('.env'),`${route} was not counted`);
