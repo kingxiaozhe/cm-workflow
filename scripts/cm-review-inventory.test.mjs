@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
-import {createRequire,syncBuiltinESMExports} from 'node:module';
+import url,{fileURLToPath} from 'node:url';
+import {builtinModules,createRequire,syncBuiltinESMExports} from 'node:module';
 import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
 import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
@@ -624,14 +624,19 @@ test('committed environment placeholders are inventoried while real secret files
 // syncBuiltinESMExports). Not covered: other fs functions, calls after the
 // callback returns, references copied before the wrap, and child processes.
 // review-package.mjs starts only the Git binary, and its local imports none.
-const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open','openAsBlob'];
+// openAsBlob exists from Node 19.8; on Node 18 it cannot be called, so nothing to wrap.
+const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open','openAsBlob']
+  .filter(name=>typeof fs[name]==='function');
 const PROMISE_OPENERS=['open','readFile'];
-// syncBuiltinESMExports syncs every builtin, so an unsynced mock left on one of
-// the scanner's other builtins would leak into its named bindings. Refuse instead.
-const SCANNER_BUILTINS=await Promise.all(['node:path','node:os','node:crypto','node:child_process']
+// syncBuiltinESMExports syncs every builtin, so an unsynced mock left on any
+// builtin would leak into its named bindings. Refuse instead. Skipped: modules
+// that only warn on load (deprecated or experimental) and that nothing here uses.
+const NOISY_BUILTINS=new Set(['punycode','sys','wasi','node:sea','node:sqlite','node:test','node:test/reporters']);
+const ALL_BUILTINS=await Promise.all(builtinModules.filter(name=>!name.startsWith('_')&&!NOISY_BUILTINS.has(name))
+  .map(name=>name.startsWith('node:')?name:`node:${name}`)
   .map(async name=>[name,createRequire(import.meta.url)(name),await import(name)]));
 function assertBuiltinsSynced(){
-  for(const [name,cjs,esm] of SCANNER_BUILTINS)for(const key of Object.keys(esm))
+  for(const [name,cjs,esm] of ALL_BUILTINS)for(const key of Object.keys(esm))
     if(key!=='default'&&esm[key]!==cjs[key])throw Error(`${name}.${key} has an unsynced mock; restore it before counting opens`);
 }
 function secretOpens(root,secrets,fn){
@@ -669,13 +674,16 @@ test('the .env open counter sees opens through named fs and fs/promises imports'
     const routes={
       'named openSync':()=>named.closeSync(named.openSync(file,'r')),
       'named readFileSync with a URL':()=>named.readFileSync(new URL(`file://${file}`)),
-      'named openAsBlob':()=>{pending=named.openAsBlob(file).then(blob=>blob.text());},
+      ...(FS_OPENERS.includes('openAsBlob')?{'named openAsBlob':()=>{pending=named.openAsBlob(file).then(blob=>blob.text());}}:{}),
       'fs/promises readFile':()=>{pending=promised.readFile(file,'utf8');},
     };
     for(const [route,open] of Object.entries(routes)){
       pending=undefined;
-      assert.ok(secretOpens(root,['.env'],open).includes('.env'),`${route} was not counted`);
-      if(pending)assert.equal(await pending,'SECRET=x\n',`${route} did not read through the wrapper`);
+      const opens=secretOpens(root,['.env'],open);
+      // Settle the read before any assertion, so a failure never leaves it running.
+      const read=pending?await pending.then(text=>({text}),error=>({error})):null;
+      assert.ok(opens.includes('.env'),`${route} was not counted`);
+      if(read)assert.equal(read.text,'SECRET=x\n',`${route} did not read through the wrapper: ${read.error}`);
     }
     assert.deepEqual(FS_OPENERS.map(name=>named[name]),before.sync,'a named fs binding was not restored');
     assert.deepEqual(PROMISE_OPENERS.map(name=>promised[name]),before.promises,'a named fs/promises binding was not restored');
@@ -683,8 +691,11 @@ test('the .env open counter sees opens through named fs and fs/promises imports'
 });
 
 test('the .env open counter refuses to run over an unsynced builtin mock',t=>{
-  t.mock.method(path,'join',(...a)=>a.join('/'));
-  assert.throws(()=>secretOpens(os.tmpdir(),['.env'],()=>{}),/node:path\.join has an unsynced mock/);
+  for(const [target,name,label] of [[path,'join','node:path.join'],[url,'fileURLToPath','node:url.fileURLToPath'],[fs,'statSync','node:fs.statSync']]){
+    const mocked=t.mock.method(target,name,()=>{});
+    assert.throws(()=>secretOpens(os.tmpdir(),['.env'],()=>{}),new RegExp(`${label.replace('.','\\.')} has an unsynced mock`));
+    mocked.mock.restore();
+  }
 });
 
 test('a Git-ignored .env is skipped unread so the baseline captures, while an unignored .env stays refused',()=>fixture(root=>{
