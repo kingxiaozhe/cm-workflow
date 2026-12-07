@@ -16,6 +16,14 @@ export const REVIEW_RESPONSE_PREFIX='cm-review-response-v1: ';
 const RESPONSE_LIMIT=64*1024;
 const blocking=finding=>['P0','P1','P2'].includes(finding.severity);
 const blockingIds=prior=>new Set((prior?.findings??[]).filter(blocking).map(finding=>finding.id));
+// A developer may answer every prior blocker disputed and leave the code as it
+// was: the last review then decides whether each dispute holds (for example a
+// finding that needs a condition the approved specification excludes).
+export function allBlockingDisputed(prior,responses){
+  const expected=blockingIds(prior);
+  const disputed=new Set((responses??[]).filter(item=>item?.status==='disputed').map(item=>item.id));
+  return expected.size>0&&[...expected].every(id=>disputed.has(id));
+}
 export const relativeReviewResponsePath=file=>typeof file==='string'&&!/[\\:\x00-\x1f]/.test(file)
   &&file.split('/').every(part=>part&&part!=='.'&&part!=='..');
 const boundedText=(value,limit)=>typeof value==='string'&&value.trim().length>0

@@ -528,9 +528,10 @@ export function captureReviewBaseline(options,legacy=false,policyVersion=2,basel
   }
   let specification=null;
   if(Object.hasOwn(v,'specification')){
-    keys(v.specification,['specsRoot','feature']);
-    need(v.specification.specsRoot===v.specsRoot,'spec_drift');
-    specification=captureSpecificationMaterial({...v.specification,taskId:v.identity.taskId,acceptance});
+    const {exclusions=true,...where}=v.specification;
+    keys(where,['specsRoot','feature']);need(typeof exclusions==='boolean');
+    need(where.specsRoot===v.specsRoot,'spec_drift');
+    specification=captureSpecificationMaterial({...where,taskId:v.identity.taskId,acceptance,exclusions});
   }
   const scope=paths(v.scope), requirements=requirementPaths(v.requirements,bootstrap!==null||specification!==null),root=rootPath(v.root);
   if(allowSymlinks){

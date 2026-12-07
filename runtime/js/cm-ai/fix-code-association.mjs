@@ -266,7 +266,8 @@ export function inspectFixCodeAssociation({root,specsRoot,baseline,parentPackage
   const {files}=composeFixCode({baseline,parentPackage,fixPackages:chainPackages,steps:recorded});
   if(base.specification)verifySpecificationMaterial(base);
   const current=captureReviewBaseline({root,
-    ...(base.specification?{specification:{specsRoot:base.specificationRoot,feature:base.specification.feature}}:{}),...(specsRoot===undefined?{}:{specsRoot}),identity:parent.identity,version:base.version,
+    ...(base.specification?{specification:{specsRoot:base.specificationRoot,feature:base.specification.feature,
+      ...(Object.hasOwn(base.specification,'exclusions')?{}:{exclusions:false})}}:{}),...(specsRoot===undefined?{}:{specsRoot}),identity:parent.identity,version:base.version,
     ...(base.codeProjectPaths?{codeProjectPaths:base.codeProjectPaths}:{}),
     scope:[...new Set(ownScope)],requirements:base.requirements});
   need(current.rootDigest===base.rootDigest,'fix_parent_binding_mismatch');

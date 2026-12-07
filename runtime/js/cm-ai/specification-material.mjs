@@ -15,9 +15,41 @@ const DESIGN_LIMIT=64*1024;
 // cm-prd template writes them as 「明确不做」). Reviewers grade findings that
 // need an excluded condition by the specification-boundary verdict rule.
 const EXCLUSION_COUNT=64,EXCLUSION_BYTES=4096;
-const EXCLUSION_LINE=/明确不做|^[-*]\s*(?:out of scope|non-goals?)\b/i;
-const exclusionLines=text=>text.split(/\r?\n/).map(line=>line.trim())
-  .filter(line=>EXCLUSION_LINE.test(line)&&Buffer.byteLength(line)<=EXCLUSION_BYTES).slice(0,EXCLUSION_COUNT);
+// Requirements lines that state what is explicitly left out: any line naming
+// 明确不做, a list item or heading opening with Out of scope / Non-goals, the
+// lines nested under such a line (and, when it ends with a colon, the list
+// that follows it), and the body of such a section. Fenced code is never a
+// statement of scope.
+const EXCLUSION_TERM=/明确不做|^(?:out of scope|non-goals?)\b/i;
+const LIST_MARKER=/^(?:[-*+]|\d+[.)])\s+/;
+const HEADING=/^(#{1,6})\s+(.*)$/;
+const FENCE=/^(```|~~~)/;
+function exclusionLines(text){
+  const found=[];let fence=null,section=null,parent=null;
+  const indent=line=>line.length-line.trimStart().length;
+  for(const raw of text.split(/\r?\n/)){
+    const line=raw.trim(),depth=indent(raw);
+    const marker=FENCE.exec(line)?.[1];
+    if(fence!==null){if(marker===fence)fence=null;continue;}
+    if(marker){fence=marker;continue;}
+    if(!line)continue;
+    const heading=depth<4?HEADING.exec(line):null;
+    if(heading){
+      const level=heading[1].length;
+      if(section!==null&&level<=section)section=null;
+      parent=null;
+      if(section===null&&EXCLUSION_TERM.test(heading[2]))section=level;
+      if(section!==null||/明确不做/.test(line))found.push(line);
+      continue;
+    }
+    const isItem=LIST_MARKER.test(line);
+    if(parent!==null&&!(depth>parent.depth||parent.header&&isItem&&depth>=parent.depth))parent=null;
+    const named=/明确不做/.test(line)||isItem&&EXCLUSION_TERM.test(line.replace(LIST_MARKER,''));
+    if(section!==null||parent!==null||named)found.push(line);
+    if(named&&parent===null)parent={depth,header:!isItem&&/[:：]$/.test(line)};
+  }
+  return found.filter(line=>Buffer.byteLength(line)<=EXCLUSION_BYTES).slice(0,EXCLUSION_COUNT);
+}
 const filenames=['requirements.md','design.md','tasks.md','test-cases.json'];
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const featureName=value=>need(typeof value==='string'&&/^\d+\.[^/\\\x00-\x1f]+$/.test(value));
@@ -137,7 +169,9 @@ export function buildTaskAcceptanceContract({texts,taskId,grammar=TASK_GRAMMAR})
     requirementsText:requirements,testCases:cases.filter(item=>item.taskIds.includes(taskId))});
 }
 
-export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true}){
+// exclusions:false re-captures in the shape a run bound before exclusions
+// existed, so its material is never validated larger than it was approved.
+export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true,exclusions:withExclusions=true}){
   try{
     featureName(feature);
     need(path.isAbsolute(specsRoot)&&fs.realpathSync(specsRoot)===specsRoot);
@@ -177,7 +211,7 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
     const cases=texts['test-cases.json']===undefined?[]:JSON.parse(texts['test-cases.json']).cases;
     need(Array.isArray(cases)&&cases.every(item=>item&&Array.isArray(item.taskIds)));
     const acceptanceContract=acceptance?buildTaskAcceptanceContract({texts,taskId,grammar}):null;
-    const exclusions=exclusionLines(texts['requirements.md']);
+    const exclusions=withExclusions?exclusionLines(texts['requirements.md']):[];
     return readSpecificationMaterial({feature,task,acceptanceCriteria,designExcerpt:design.excerpt,
       ...(exclusions.length?{exclusions}:{}),
       ...(design.truncated?{truncated:true}:{}),testCases:cases.filter(item=>item.taskIds.includes(taskId)),sources,
@@ -249,7 +283,8 @@ const accepted=(baseline,captured)=>{
 
 export function verifySpecificationMaterial(baseline){
   const current=captureSpecificationMaterial({specsRoot:baseline.specificationRoot,
-    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false});
+    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false,
+    exclusions:Object.hasOwn(baseline.specification,'exclusions')});
   need(accepted(baseline,current),'spec_drift');
   return baseline.specification;
 }
@@ -268,7 +303,8 @@ export function boundSpecificationMaterial(baseline,captured){
 export function inspectSpecificationDrift(baseline){
   let current;
   try{current=captureSpecificationMaterial({specsRoot:baseline.specificationRoot,
-    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false});}
+    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false,
+    exclusions:Object.hasOwn(baseline.specification,'exclusions')});}
   catch{return freeze({approved:false,files:[],fields:[],rebindable:false});}
   if(accepted(baseline,current))return null;
   current=asBound(baseline.specification,current);

@@ -429,7 +429,7 @@ test('both review prompt providers explain hash-only unchanged scope and include
 
 // Step 24: approved specs live outside the code root and never become scope.
 import {buildManifest} from './cm-spec-manifest.mjs';
-import {captureSpecificationMaterial,readSpecificationMaterial} from '../runtime/js/cm-ai/specification-material.mjs';
+import {captureSpecificationMaterial,readSpecificationMaterial,verifySpecificationMaterial,inspectSpecificationDrift} from '../runtime/js/cm-ai/specification-material.mjs';
 import {buildDeveloperPrompt,readDeveloperRequest} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewResult,reviewPaths,reviewReceipt} from '../runtime/js/cm-ai/review-runner.mjs';
@@ -514,6 +514,39 @@ test('approved specification carries the requirements 明确不做 lines to the 
   assert.equal(Object.hasOwn(specificationFixture(t).capture().specification,'exclusions'),false);
   for(const exclusions of [[],[''],[42],Array(65).fill('- 明确不做: x'),['x'.repeat(4097)]])
     assert.throws(()=>readSpecificationMaterial({...specification,exclusions},'T-001'),'invalid exclusions were accepted');
+});
+
+test('exclusion extraction keeps scope statements and skips code, siblings and look-alikes',t=>{
+  const f=specificationFixture(t);
+  f.writeSpec('requirements.md',['# 需求','## 范围','- 做 A','- 明确不做: 多端同步','- Out of scope:','  - 外部程序在保存中途替换目录',
+    '  - 断电恢复','- 普通项','明确不做：','- 云备份','- 导出 PDF','','正文段落','- 无关列表项','```md','- 明确不做: 代码块里的不算',
+    '- Out of scope: 也不算','```','~~~','明确不做 tilde','~~~','+ non-goals: 加号列表','1. Out of scope: 编号列表','2) 普通编号',
+    '## Non-goals','- 不做账号体系','### 细节','- 不做付费','## 验收','- AC1','- out of scopes are fine 这句不算',''].join('\n'));
+  f.approve();
+  assert.deepEqual(f.capture().specification.exclusions,['- 明确不做: 多端同步','- Out of scope:','- 外部程序在保存中途替换目录',
+    '- 断电恢复','明确不做：','- 云备份','- 导出 PDF','+ non-goals: 加号列表','1. Out of scope: 编号列表','## Non-goals',
+    '- 不做账号体系','### 细节','- 不做付费']);
+});
+
+test('a run bound before exclusions re-verifies in its own shape even when exclusions would pass the size limit',t=>{
+  const f=specificationFixture(t);
+  const lines=['# Requirements'];
+  for(let i=1;i<=780;i++)lines.push(`- AC-${String(i).padStart(4,'0')}: `+'y'.repeat(1000));
+  for(let i=0;i<64;i++)lines.push('- 明确不做: '+'x'.repeat(4000));
+  f.writeSpec('requirements.md',lines.join('\n')+'\n');
+  f.writeSpec('test-cases.json',JSON.stringify({cases:[{id:'TC-001',taskIds:['T-001'],acIds:['AC-0001'],description:'z'.repeat(1040000)}]}));
+  f.approve();
+  // Today's capture of the same approval no longer fits; the old shape does.
+  assert.throws(()=>f.capture(),{code:'spec_drift'});
+  const old=captureReviewBaseline({root:f.code,specsRoot:f.specsRoot,identity,scope:['code.js'],requirements:[],
+    specification:{...f.selection,exclusions:false}});
+  assert.equal(Object.hasOwn(old.specification,'exclusions'),false);
+  assert.deepEqual(verifySpecificationMaterial(old),old.specification);
+  assert.equal(inspectSpecificationDrift(old),null);
+  write(f.code,'code.js','after');
+  assert.deepEqual(createReviewPackage({root:f.code,baseline:old,checks}).specification,old.specification);
+  assert.throws(()=>captureReviewBaseline({root:f.code,specsRoot:f.specsRoot,identity,scope:['code.js'],requirements:[],
+    specification:{...f.selection,exclusions:'no'}}));
 });
 
 for(const mutation of ['requirements.md','design.md','tasks.md','test-cases.json','missing approval','unapproved','inventory','symlink','status symlink'])

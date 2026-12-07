@@ -352,7 +352,7 @@ function driveFixture(t,{provider='codex',enabled=true,revision='closed',protect
   const executionRoot=path.join(specsDir,'.reviews','.execution');
   const store=path.join(executionRoot,taskIdentity.runId,'state.json');
   const output=path.join(codeProject,reviewPath);
-  const answer=(attempt,responses,{firstFilename='develop-a1.json'}={})=>{
+  const answer=(attempt,responses,{firstFilename='develop-a1.json',unchanged=false}={})=>{
     const responseField=responses===undefined?{}:{reviewResponses:responses};
     if(bootstrap){
       const suffix=attempt===1?'':'-a2';
@@ -372,8 +372,8 @@ function driveFixture(t,{provider='codex',enabled=true,revision='closed',protect
           .map(category=>[category,{status:'verified',evidence:'Reviewed fixture instruction contents.'}]))});
       return;
     }
-    const content='target-a'+attempt+'.txt';
-    write(path.join(answers,content),'export const value = '+(41+attempt)+';\n');
+    const delivered=unchanged?1:attempt,content='target-a'+delivered+'.txt';
+    write(path.join(answers,content),'export const value = '+(41+delivered)+';\n');
     write(path.join(answers,attempt===1?firstFilename:'develop-a2.json'),{status:'succeeded',
       value:{outcome:'implemented',...learning,...responseField},
       edits:{[sourcePath]:content}});
@@ -408,6 +408,31 @@ test('a new Codex task run freezes reviewAccounting and approval survives resumi
   const second=f.drive({mode:'resume',off:true}).result;
   assert.equal(second.state,'fixture_completed');
   inspectAccountingDelivery(f);
+});
+
+test('an attempt-2 delivery that disputes every prior blocker may keep the reviewed code',t=>{
+  // Spec-boundary disputes (明确不做) keep the code; the last review decides them.
+  const disputed={...response,status:'disputed',change:'requirements.md 明确不做 lists this condition; no defensive code added.'};
+  const f=driveFixture(t);
+  f.answer(1,null);
+  assert.equal(f.drive().result.state,'changes_requested');
+  f.answer(2,[disputed],{unchanged:true});
+  assert.equal(f.drive({mode:'resume'}).result.state,'fixture_completed');
+  const reviews=f.captured().filter(row=>row.kind==='review');
+  assert.equal(reviews.length,2);
+  const pkg=JSON.parse(reviews[1].prompt.split('<cm-review-data-json>\n')[1]).reviewPackage;
+  const prefix='cm-review-response-v1: ';
+  const evidence=JSON.parse(Buffer.from(pkg.handoff.contentBase64,'base64')).evidence.filter(item=>item.startsWith(prefix));
+  assert.deepEqual(JSON.parse(evidence[0].slice(prefix.length)).items,[disputed]);
+  assert.equal(fs.readFileSync(f.output,'utf8'),'export const value = 42;\n');
+  // A fixed answer over unchanged code still cannot spend the last review.
+  const g=driveFixture(t);
+  g.answer(1,null);
+  assert.equal(g.drive().result.state,'changes_requested');
+  g.answer(2,[response],{unchanged:true});
+  const blocked=g.drive({mode:'resume'}).result;
+  assert.equal(blocked.state,'blocked');assert.equal(blocked.code,'develop_unchanged_after_review');
+  assert.equal(g.captured().filter(row=>row.kind==='review').length,1);
 });
 
 test('a new Claude task run passes both review invocations with the v2 schema',t=>{
