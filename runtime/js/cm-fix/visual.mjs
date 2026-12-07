@@ -7,10 +7,10 @@ import {digest,json,need,shape,text,validCallTimeout} from '../cm-ai/effect-cont
 import {isQaEnvironmentCarrier,QA_ENVIRONMENT_SCOPES} from '../cm-ai/qa-environment.mjs';
 
 export const isVisual=config=>config?.kind==='visual';
-export function visualConfiguration(config){
+export function visualConfiguration(config,{historical=false}={}){
   shape(config,['kind','cwd','timeoutMs','before','reason','environment','steps','expected',...(Object.hasOwn(config,'testFiles')?['testFiles']:[])]);
   need(isVisual(config),'fix_visual_configuration_required');text(config.reason);validCallTimeout(config.timeoutMs);
-  need(path.isAbsolute(config.cwd)&&fs.realpathSync(config.cwd)===config.cwd,'unsupported_path');
+  need(path.isAbsolute(config.cwd)&&(historical?path.resolve(config.cwd):fs.realpathSync(config.cwd))===config.cwd,'unsupported_path');
   if(config.testFiles)need(Array.isArray(config.testFiles)&&config.testFiles.length===0,'fix_visual_test_files_invalid');
   shape(config.environment,['scope','kind','carrier','target']);
   need(QA_ENVIRONMENT_SCOPES.includes(config.environment.scope)
@@ -38,8 +38,8 @@ export function verifyVisualCarrier(raw){
   need(raw.kind==='screenshot'?image:video,'fix_visual_carrier_invalid');
   need(createHash('sha256').update(bytes).digest('hex')===raw.sha256,'fix_visual_carrier_changed');return json(raw);
 }
-export function inspectVisualBefore(raw,config){
-  visualConfiguration(config);shape(raw,['kind','phase','carrier','environment','reason']);
+export function inspectVisualBefore(raw,config,options){
+  visualConfiguration(config,options);shape(raw,['kind','phase','carrier','environment','reason']);
   need(raw.kind==='visual'&&raw.phase==='before'&&digest(raw.carrier)===digest(config.before)
     &&digest(raw.environment)===digest(config.environment)&&raw.reason===config.reason,'fix_visual_evidence_mismatch');return json(raw);
 }

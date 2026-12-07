@@ -100,7 +100,8 @@ Reproduction is historical evidence, not proof that current source still reprodu
 This is pre-implementation review, not N4 approval of a code change. Return only the supplied JSON schema, copying packageDigest and examinedPaths exactly. Report actionable findings; approved requires no blocking findings.
 ${VERDICT_RULES}
 Each finding.path must be exactly one of examinedPaths.${reviewPackage.contextFiles?`
-reviewPackage.contextFiles are read-only context: files the previous round's review (rediagnosis.reviewFeedback) examined or cited that are outside the revised affectedPaths. They are examinedPaths and may be cited.`:''}`;
+reviewPackage.contextFiles are read-only context: files the previous round's review (rediagnosis.reviewFeedback) examined or cited that are outside the revised affectedPaths. They are examinedPaths and may be cited.`:''}${reviewPackage.priorDefectReviews?`
+reviewPackage.priorDefectReviews contains the latest root-cause reviews of earlier runs for the same defect. Treat them as background; their verdicts do not determine yours. Check each earlier blocking finding against this diagnosis and proposed fix. Do not repeat findings resolved by this package. Judge only this package and apply the verdict rules above.`:''}`;
   const data=json({reviewPackage,priorReview:request.payload.priorReview,examinedPaths:causeReviewPaths(reviewPackage)},REQUEST_LIMIT);
   return presentationPrompt(data,instructions,executionPolicy,provider);
 }

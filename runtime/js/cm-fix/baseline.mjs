@@ -6,22 +6,22 @@ import {redTestFiles} from './red-test.mjs';
 import {digest,json,need,shape,text,validCallTimeout,validIdentity} from '../cm-ai/effect-contract.mjs';
 
 // A startup-trusted declaration, never an inferred skip or a passing command.
-function noExistingTests(config){
+function noExistingTests(config,historical=false){
   if(!Object.hasOwn(config,'noExistingTests'))return false;
   shape(config,['cwd','testFiles','commands','timeoutMs','noExistingTests']);
   text(config.noExistingTests);need(config.noExistingTests.trim().length>0
     &&Buffer.byteLength(config.noExistingTests)<=1000,'invalid_no_existing_tests');
   need(Array.isArray(config.testFiles)&&config.testFiles.length===0
     &&Array.isArray(config.commands)&&config.commands.length===0,'invalid_no_existing_tests');
-  need(path.isAbsolute(config.cwd)&&fs.realpathSync(config.cwd)===config.cwd
-    &&fs.lstatSync(config.cwd).isDirectory(),'baseline_project_mismatch');
+  need(path.isAbsolute(config.cwd)&&(historical?path.resolve(config.cwd)===config.cwd:
+    fs.realpathSync(config.cwd)===config.cwd&&fs.lstatSync(config.cwd).isDirectory()),'baseline_project_mismatch');
   validCallTimeout(config.timeoutMs);return true;
 }
 
 export const fixBaselineFiles=config=>noExistingTests(config)?[]:redTestFiles(config);
 
-export function inspectFixBaseline(raw,config,files){
-  const absent=noExistingTests(config);
+export function inspectFixBaseline(raw,config,files,{historical=false}={}){
+  const absent=noExistingTests(config,historical);
   const value=json(raw);shape(value,['status','observations','testFiles','completionEligible',...(absent?['noExistingTests']:[])]);
   need(value.completionEligible===false&&digest(value.testFiles)===digest(files),'baseline_mismatch');
   if(absent){

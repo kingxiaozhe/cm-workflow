@@ -14,9 +14,9 @@ export const redTestFiles=config=>isVisual(config)?(visualConfiguration(config),
 export const redEvidenceRetry=value=>Number(/-red-output-retry-([1-8])\.md$/.exec(value?.output?.path??'')?.[1]??0);
 
 // History validation is separate from current disk checks: drift must not erase a past run.
-export function inspectFixRedTest(raw,config,identity,registeredFiles,retry=0){
+export function inspectFixRedTest(raw,config,identity,registeredFiles,retry=0,options){
   if(isVisual(config)){
-    const value=json(raw);shape(value,['status','observation','testFiles','completionEligible']);inspectVisualBefore(value.observation,config);
+    const value=json(raw);shape(value,['status','observation','testFiles','completionEligible']);inspectVisualBefore(value.observation,config,options);
     need(value.status==='red_confirmed'&&value.completionEligible===false&&digest(value.testFiles)===digest([])
       &&digest(registeredFiles)===digest([]),'red_test_mismatch');return value;
   }
