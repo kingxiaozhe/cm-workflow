@@ -610,6 +610,75 @@ test('committed environment placeholders are inventoried while real secret files
   fs.rmSync(path.join(root,'.env.template'));
 }));
 
+// The serialized-baseline check alone misses an implementation that reads a secret
+// and then drops it, so the scan runs in a fresh Node process that counts every
+// open of the watched files. A fresh process keeps the wrapping away from other
+// tests, and wrapping before the scanner loads also covers references the
+// scanner copies at load time. Covered: the functions in OPENERS (and
+// fs.promises open/readFile) through the default fs object, named and namespace
+// imports (syncBuiltinESMExports), including calls made after the scenario
+// returns. Not covered: other fs functions and child processes; review-package.mjs
+// starts only the Git binary, and its local imports start none.
+const OPEN_COUNTER=`
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import {syncBuiltinESMExports} from 'node:module';
+import {fileURLToPath} from 'node:url';
+const [root,secrets,source,packageUrl]=process.argv.slice(1);
+const watched=new Set(JSON.parse(secrets).map(p=>path.join(root,p)));
+// Each hit is written at once, synchronously, so an open from a late callback
+// (a timer, beforeExit or exit handler) still reaches the parent. Reports use
+// their own pipe (fd 3), so nothing the scanner prints can merge into them.
+const report=line=>fs.writeSync(3,'\\n'+line+'\\n');
+const seen=p=>{
+  if(typeof p==='number'||p===undefined||p===null)return;
+  // Node treats a string as a plain path even when it starts with file:.
+  const file=p instanceof URL?fileURLToPath(p):path.resolve(String(p));
+  if(watched.has(file))report('OPEN '+JSON.stringify(path.relative(root,file)));
+};
+// openAsBlob exists from Node 19.8; on Node 18 there is nothing to wrap.
+for(const name of ['openSync','readFileSync','createReadStream','readFile','open','openAsBlob']){
+  const original=fs[name];if(typeof original!=='function')continue;
+  fs[name]=(p,...a)=>{seen(p);return original.call(fs,p,...a);};
+}
+for(const name of ['open','readFile']){
+  const original=fs.promises[name];
+  fs.promises[name]=(p,...a)=>{seen(p);return original.call(fs.promises,p,...a);};
+}
+syncBuiltinESMExports();
+const scenario=(0,eval)('('+source+')');
+await scenario({root,assert,fs,path,reviewPackage:await import(packageUrl)});
+report('DONE');
+`;
+const REVIEW_PACKAGE_URL=new URL('../runtime/js/cm-ai/review-package.mjs',import.meta.url).href;
+// The scenario runs in the child: it must be self-contained, using only its argument.
+function countSecretOpens(root,secrets,scenario){
+  const result=spawnSync(process.execPath,['--input-type=module','-e',OPEN_COUNTER,root,JSON.stringify(secrets),String(scenario),REVIEW_PACKAGE_URL],
+    {encoding:'utf8',timeout:60_000,stdio:['ignore','pipe','pipe','pipe']});
+  const lines=(result.output?.[3]??'').split('\n').filter(Boolean);
+  assert.ok(!result.error&&result.status===0&&lines.includes('DONE'),
+    `the counted scenario did not finish: status=${result.status} signal=${result.signal} error=${result.error?.code??'none'}\n${result.stderr}${result.stdout}`);
+  // Opens reported after DONE (late callbacks) count the same as earlier ones.
+  return lines.filter(line=>line.startsWith('OPEN ')).map(line=>JSON.parse(line.slice(5)));
+}
+
+// Pins the counter itself: opens through named fs and fs/promises imports, a URL,
+// and a read that settles after the scenario returns are all counted.
+test('the .env open counter sees named imports, URLs and late async reads',()=>fixture(root=>{
+  write(root,'.env','SECRET=x\n');
+  const routes={
+    'named openSync':async({root,path})=>{const {openSync,closeSync}=await import('node:fs');closeSync(openSync(path.join(root,'.env'),'r'));},
+    'namespace readFileSync with a URL':async({root,path})=>{const ns=await import('node:fs'),{pathToFileURL}=await import('node:url');ns.readFileSync(pathToFileURL(path.join(root,'.env')));},
+    'fs/promises readFile':async({root,path,assert})=>{const {readFile}=await import('node:fs/promises');assert.equal(await readFile(path.join(root,'.env'),'utf8'),'SECRET=x\n');},
+    'a read started after the scenario returns':({root,path,fs})=>{setTimeout(()=>fs.readFileSync(path.join(root,'.env')),10);},
+    'a read in a beforeExit handler':({root,path,fs})=>{process.once('beforeExit',()=>fs.readFileSync(path.join(root,'.env')));},
+    'a read in an exit handler':({root,path,fs})=>{process.once('exit',()=>fs.readFileSync(path.join(root,'.env')));},
+  };
+  for(const [route,scenario] of Object.entries(routes))
+    assert.ok(countSecretOpens(root,['.env'],scenario).includes('.env'),`${route} was not counted`);
+}));
+
 // Regression: one Git-ignored .env made every task in the repository unstartable.
 // The ignore inventory was validated with filePath, which refuses secret names, so
 // the policy fell back to builtin_limit and the walk then refused .env itself.
@@ -619,21 +688,28 @@ test('a Git-ignored .env is skipped unread so the baseline captures, while an un
   fs.mkdirSync(path.join(root,'app'));
   write(root,'.env','SECRET=root\n');
   write(root,'app/.env.local','SECRET=nested\n');
-  assert.throws(()=>capture(root),{code:'unsupported_path'},'an unignored .env was captured');
-  write(root,'.gitignore','.env\n.env.local\n');
-  const baseline=capture(root);
-  assert.equal(baseline.ignorePolicy.mode,'git','one ignored .env must not drop the Git ignore inventory');
-  assert.deepEqual(baseline.ignorePolicy.ignoredPaths.filter(p=>/\.env/.test(p)).sort(),['.env','app/.env.local']);
-  assert.ok(!baseline.files.some(f=>/(^|\/)\.env/.test(f.path)),'an ignored secret entered the inventory');
-  assert.ok(!JSON.stringify(baseline).includes('SECRET='),'secret content entered the baseline');
-  assert.throws(()=>captureReviewBaseline({root,identity,scope:['.env'],requirements:['requirements.md']}),
-    {code:'unsupported_path'},'an ignored .env became selectable');
-  // The persisted baseline (ignore inventory naming .env) reads back and re-scans.
-  const persisted=readReviewBaseline(JSON.parse(JSON.stringify(baseline)));
-  assert.deepEqual(compareReviewInventoryToBaseline(root,persisted),[]);
-  // The .env loses its ignore rule after the baseline: the baseline's old decision
-  // must not keep skipping it, or a later `git add -A` commits it unreviewed.
-  write(root,'.gitignore','.env.local\n');
-  assert.throws(()=>compareReviewInventoryToBaseline(root,persisted),{code:'unsupported_path'},
-    'an .env that is no longer ignored was skipped on the baseline decision');
+  const opens=countSecretOpens(root,['.env','app/.env.local'],async({root,assert,fs,path,reviewPackage})=>{
+    const {captureReviewBaseline,compareReviewInventoryToBaseline,readReviewBaseline}=reviewPackage;
+    const write=(name,body)=>fs.writeFileSync(path.join(root,name),body);
+    const identity={repositoryId:'fixture',runId:'inventory',taskId:'T-001',attempt:1};
+    const capture=()=>captureReviewBaseline({root,identity,scope:['code.js'],requirements:['requirements.md']});
+    assert.throws(capture,{code:'unsupported_path'},'an unignored .env was captured');
+    write('.gitignore','.env\n.env.local\n');
+    const baseline=capture();
+    assert.equal(baseline.ignorePolicy.mode,'git','one ignored .env must not drop the Git ignore inventory');
+    assert.deepEqual(baseline.ignorePolicy.ignoredPaths.filter(p=>/\.env/.test(p)).sort(),['.env','app/.env.local']);
+    assert.ok(!baseline.files.some(f=>/(^|\/)\.env/.test(f.path)),'an ignored secret entered the inventory');
+    assert.ok(!JSON.stringify(baseline).includes('SECRET='),'secret content entered the baseline');
+    assert.throws(()=>captureReviewBaseline({root,identity,scope:['.env'],requirements:['requirements.md']}),
+      {code:'unsupported_path'},'an ignored .env became selectable');
+    // The persisted baseline (ignore inventory naming .env) reads back and re-scans.
+    const persisted=readReviewBaseline(JSON.parse(JSON.stringify(baseline)));
+    assert.deepEqual(compareReviewInventoryToBaseline(root,persisted),[]);
+    // The .env loses its ignore rule after the baseline: the baseline's old decision
+    // must not keep skipping it, or a later `git add -A` commits it unreviewed.
+    write('.gitignore','.env.local\n');
+    assert.throws(()=>compareReviewInventoryToBaseline(root,persisted),{code:'unsupported_path'},
+      'an .env that is no longer ignored was skipped on the baseline decision');
+  });
+  assert.deepEqual(opens,[],'a scan opened an .env file');
 }));
