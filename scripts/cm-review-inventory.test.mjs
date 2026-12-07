@@ -607,7 +607,7 @@ test('the requirements excerpt is counted apart from the 2 MiB material limit an
   assert.equal(prefixedCodexDeveloperPrompt('abcde',full,reduced),'abcde'+reduced);
   assert.equal(prefixedCodexDeveloperPrompt('abcde',full,undefined),'abcde'+full);
   assert.match(fs.readFileSync(new URL('../runtime/js/cm-ai/host-conversation-execution.mjs',import.meta.url),'utf8'),
-    /prompt=prefixedCodexDeveloperPrompt\(\s*'Synchronize approved documentation inside this invocation: '\+JSON\.stringify\(documentationPaths\)\+'\\n',prompt,reducedPrompt\)/);
+    /prompt=prefixedCodexDeveloperPrompt\(\s*'Synchronize approved documentation inside this invocation: '\+JSON\.stringify\(documentationPaths\)\+'\\n',prompt,\s*buildReducedDeveloperPrompt\(bound,'codex'\)\)/);
 });
 
 for(const mutation of ['requirements.md','design.md','tasks.md','test-cases.json','missing approval','unapproved','inventory','symlink','status symlink'])

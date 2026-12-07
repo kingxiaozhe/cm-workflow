@@ -183,7 +183,7 @@ export function createDeveloperRun({worker,requestedModel,provider,protectedCurr
     // The runner owns cancellation; do not start a child after cancellation.
     need(!control.signal.aborted,'cancelled');
     let response;
-    try{response=await worker({prompt:buildDeveloperPrompt(r,provider),reducedPrompt:buildReducedDeveloperPrompt(r,provider)},control);}
+    try{response=await worker({prompt:buildDeveloperPrompt(r,provider)},control);}
     catch(error){return envelope('unknown',null,undefined,error?.code);}
     if(control.signal.aborted||!response||typeof response!=='object'||Array.isArray(response))return envelope('unknown');
     try{response=json(response);}
