@@ -6,6 +6,7 @@ import {beginHostStage} from './host-stage-observer.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {performance} from 'node:perf_hooks';
 import {types} from 'node:util';
 import {StringDecoder} from 'node:string_decoder';
 import {cleanEnvironment,specsPermissionArgs} from './codex-config.mjs';
@@ -23,9 +24,9 @@ export function createHostCheck({cwd,commands,timeoutMs=60000,specsRoot=null,out
   need(onOutput===null||typeof onOutput==='function');
   need(onProgress===null||typeof onProgress==='function');
   need(onSpawn===null||typeof onSpawn==='function');
-  const notify=event=>{
+  const notify=(observer,event)=>{
     try{
-      const returned=onProgress?.(Object.freeze(event));
+      const returned=observer?.(Object.freeze(event));
       if(types.isPromise(returned))Promise.prototype.then.call(returned,()=>{},()=>{});
     }catch{/* observers cannot change results or prevent cleanup */}
   };
@@ -42,7 +43,7 @@ export function createHostCheck({cwd,commands,timeoutMs=60000,specsRoot=null,out
       need(previous&&item.sameExecutionAs===previous.id&&JSON.stringify(item.command)===JSON.stringify(previous.command),'check_reuse_binding');
     }
   }
-  return async(raw,{signal})=>{
+  return async(raw,{signal,onProgress:requestProgress=onProgress})=>{
     shape(raw,['identity']);validIdentity(raw.identity);
     need(process.platform!=='win32','process_tree_unsupported');
     const results=[];
@@ -52,12 +53,14 @@ export function createHostCheck({cwd,commands,timeoutMs=60000,specsRoot=null,out
       if(Object.hasOwn(item,'sameExecutionAs')){
         const original=results[results.length-1];need(original?.outcome==='passed','check_reuse_binding');
         const evidence=`same execution as ${original.id}; ${original.evidence}`.slice(0,200);
-        notify({phase:'complete',id:item.id,outcome:original.outcome,exitCode:original.exitCode,sameExecutionAs:original.id});
+        notify(requestProgress,{phase:'complete',id:item.id,outcome:original.outcome,exitCode:original.exitCode,durationMs:0,sameExecutionAs:original.id});
         results.push({id:item.id,command:item.command,outcome:original.outcome,exitCode:original.exitCode,evidence,
           ...(signature?{signatureMatched:original.signatureMatched}:{})});continue;
       }
-      notify({phase:'start',id:item.id});
+      notify(requestProgress,{phase:'start',id:item.id});
       const endStage=beginHostStage('check',timeoutMs);
+      const started=performance.now();
+      let durationMs;
       const result=await new Promise(resolve=>{
         let child;
         try{
@@ -136,8 +139,8 @@ export function createHostCheck({cwd,commands,timeoutMs=60000,specsRoot=null,out
               evidence:prefix+(summary.length?` (${summary.join(', ')})`:'')});
           }
         });
-      }).finally(endStage);
-      notify({phase:'complete',id:item.id,outcome:result.outcome,exitCode:result.exitCode});
+      }).finally(()=>{durationMs=Math.round(performance.now()-started);endStage();});
+      notify(requestProgress,{phase:'complete',id:item.id,outcome:result.outcome,exitCode:result.exitCode,durationMs});
       need(!signal.aborted,'cancelled');
       results.push({id:item.id,command:item.command,...result,...(signature?{signatureMatched}:{})});
       if(result.outcome!=='passed')break;

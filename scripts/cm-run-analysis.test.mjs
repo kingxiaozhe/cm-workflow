@@ -191,6 +191,90 @@ test('actual review progress producer writes the start and end the review durati
   assert.equal(reviews.items[0].outcome,'returned');assert(Number.isSafeInteger(reviews.items[0].durationMs));
 });
 
+const checkTimingTask={run_id:'check-run',workflow:'cm-ai',feature:'1.check',task:'T-001',attempt:1};
+const checkTiming=(batch,id,ms,extra={})=>({...checkTimingTask,event:'check_command',phase:'complete',node:'N3',diagnostic:true,
+  batch_id:batch,check_id:id,duration_ms:ms,outcome:'passed',exit_code:0,...extra});
+const checkReview=(phase,at,extra={})=>({...checkTimingTask,event:'progress',phase,phase_name:'review_starting',operation_id:'review-1',
+  at:`2026-01-01T00:00:${at}Z`,...(phase==='complete'?{outcome:'returned'}:{}),...extra});
+
+test('check detail groups five batch reasons in log order and isolates review evidence by run and attempt',t=>{
+  const dir=fixture(t,[
+    checkTiming('a','build',90),checkTiming('a','reuse',0,{same_execution_as:'build'}),checkTiming('a','lint',14),
+    checkReview('start','01',{run_id:'unrelated'}),checkReview('complete','02',{run_id:'unrelated'}),
+    checkTiming('b','build',40,{outcome:'failed',exit_code:2}),checkTiming('b','lint',12),
+    checkReview('start','03'),checkReview('complete','04'),
+    checkTiming('c','build',80,{at:'2026-01-01T00:00:05Z'}),checkTiming('c','smoke',9),checkTiming('c','extra',3),
+    checkTiming('d','lint',8,{attempt:2}),checkTiming('d','unit',7,{attempt:2}),
+    checkReview('start','06',{attempt:2}),
+    checkTiming('e','lint',6,{attempt:2,outcome:'unavailable',exit_code:null}),checkTiming('e','types',11,{attempt:2}),
+  ]);
+  const report=inspectRunAnalysis({specs:dir,runId:'check-run'});
+  assert.deepEqual(report.checkCommands,{status:'observed',invalid:0,items:[
+    {checkId:'build',count:3,failed:1,totalMs:210,averageMs:70},
+    {checkId:'lint',count:4,failed:0,totalMs:40,averageMs:10},
+    {checkId:'types',count:1,failed:0,totalMs:11,averageMs:11},
+    {checkId:'smoke',count:1,failed:0,totalMs:9,averageMs:9},
+    {checkId:'unit',count:1,failed:0,totalMs:7,averageMs:7},
+    {checkId:'extra',count:1,failed:0,totalMs:3,averageMs:3},
+    {checkId:'reuse',count:1,failed:0,totalMs:0,averageMs:0},
+  ],reasons:{after_develop:{batches:1,totalMs:104},after_changes_requested:{batches:1,totalMs:15},
+    completion_recheck:{batches:1,totalMs:92},same_attempt_rerun:{batches:1,totalMs:52},unknown:{batches:1,totalMs:17}}});
+  const lines=runAnalysisLines(report);
+  assert.deepEqual(lines.filter(line=>/：\d+ 次，失败 /.test(line)).map(line=>line.split('：')[0]),['build','lint','types','smoke','unit']);
+  for(const reason of ['开发后首轮','审查退回后重跑','完成前复查','同轮重跑','原因未知'])
+    assert(lines.some(line=>line.startsWith(`${reason}：1 批`)));
+  const all=inspectRunAnalysis({specs:dir}).checkCommands;
+  assert.deepEqual(all,report.checkCommands,'an unrelated review must not set this run’s reason');
+});
+
+test('check detail counts malformed diagnostic rows without discarding good rows or poisoning other runs',()=>{
+  const good=checkTiming('a','good',5,{event_id:'valid-check'});
+  const bad=[{duration_ms:-1},{duration_ms:1.5},{attempt:'1'},{exit_code:'0'},{batch_id:[]},
+    {same_execution_as:'good',check_id:'alias'},{check_id:'\u001b[31mSENSITIVE'},{node:'N6'},{event_id:4}]
+    .map(fields=>({...good,...fields}));
+  const report=analyzeRunRows([good,...bad,{...bad[0],run_id:'other-run'}],{runId:'check-run'});
+  assert.equal(report.checkCommands.status,'partial');
+  assert.equal(report.checkCommands.invalid,bad.length);
+  assert.deepEqual(report.checkCommands.items,[{checkId:'good',count:1,failed:0,totalMs:5,averageMs:5}]);
+  assert.doesNotMatch(runAnalysisLines(report).join('\n'),/SENSITIVE/);
+  const invalidOnly=analyzeRunRows([bad[0]],{runId:'check-run'}).checkCommands;
+  assert.equal(invalidOnly.status,'invalid');assert.equal(invalidOnly.invalid,1);
+});
+
+test('late check append with an earlier observation stays unknown instead of impersonating a completion recheck',()=>{
+  const report=analyzeRunRows([
+    checkTiming('a','one',5),checkReview('start','05'),checkReview('complete','06'),
+    checkTiming('b','two',10,{at:'2026-01-01T00:00:04Z'}),
+    checkTiming('c','two',8,{at:'2026-01-01T00:00:06Z'}),
+  ]);
+  assert.deepEqual(report.checkCommands.reasons.unknown,{batches:1,totalMs:10});
+  assert.deepEqual(report.checkCommands.reasons.completion_recheck,{batches:1,totalMs:8});
+});
+
+test('check progress start anchors background rows that land after review or within the same second',()=>{
+  const checking=batch=>({...checkTimingTask,event:'progress',phase:'start',phase_name:'checking',operation_id:batch});
+  const at='2026-01-01T00:00:05Z';
+  const report=analyzeRunRows([
+    checking('develop'),checkReview('start','05'),checkReview('complete','05'),checking('completion'),
+    checkTiming('completion','test',10,{at}),checkTiming('develop','test',6,{at}),
+  ]);
+  assert.deepEqual(report.checkCommands.reasons.after_develop,{batches:1,totalMs:6});
+  assert.deepEqual(report.checkCommands.reasons.completion_recheck,{batches:1,totalMs:10});
+  assert.deepEqual(report.checkCommands.reasons.unknown,{batches:0,totalMs:0});
+});
+
+test('legacy logs stay available with the original JSON keys and explicitly unavailable command detail',t=>{
+  const dir=fixture(t,[{...checkTimingTask,event:'run_start'}]);
+  const result=spawnSync(process.execPath,[cli,'--specs',dir,'--json'],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const report=JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(report).sort(),['schemaVersion','source','readOnly','runs','rows','ignoredHistoricalRows',
+    'deduplicatedEvents','usage','timing','repetitions','process','fixSteps','authority','checkCommands'].sort());
+  assert.equal(report.checkCommands.status,'unavailable');
+  assert.deepEqual(report.checkCommands.items,[]);
+  assert(runAnalysisLines(report).includes('检查明细：本日志没有逐条检查记录（该功能上线前的运行）'));
+});
+
 test('token line explains a log without usage rows instead of estimating',()=>{
   const lines=runAnalysisLines(analyzeRunRows([{run_id:'run-old',workflow:'cm-ai',event:'run_start'}])).join('\n');
   assert.match(lines,/Token：unavailable/);assert.match(lines,/日志里没有模型用量记录，原因未知.*当前会话模式不上报用量.*不估算/);

@@ -1,8 +1,9 @@
 // Event-based operator feedback. Failure here never changes a runner verdict.
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {spawnPythonLogWriter} from '../python-log-writer.mjs';
+import {spawnPythonLogWriter,spawnPythonLogWriterAsync} from '../python-log-writer.mjs';
 import {randomUUID} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
 import {need} from './effect-contract.mjs';
 import {readStatusProjection,writeStatusProjection} from './status-projection.mjs';
@@ -38,6 +39,7 @@ export function startHostProgress({definition,identity,runtime='codex',stage,sig
   };
   record('start');project(stage,true);
   return Object.freeze({
+    operationId,
     reviewStarted(){
       if(closed||signal.aborted||observedReview)return;observedReview=true;
       if(token!==null)project('reviewing',false);
@@ -64,6 +66,36 @@ export function recordCheckReuse({definition,identity,runtime='codex',checkCount
   // and finalization projections only replace N3/N5/N6, never the review's N4.
   try{writeStatusProjection({specsDir:definition.specsDir,feature:definition.feature,identity,node:'N5',state:'approved',
     detail:'审查已通过，复用已审检查完成',claim:true});}catch{diagnostic();}
+}
+// Enqueue observations per run, preserving check order without awaiting disk I/O
+// in the check executor. Each row has a bounded lifetime including queue time.
+const pendingCheckLogs=new Map();
+export function recordCheckCommands({definition,identity,runtime='codex',batchId=null}){
+  return event=>{
+    if(event.phase!=='complete')return;
+    try{
+      batchId??=randomUUID();
+      const {specsDir,codeProject,feature}=definition;
+      const {runId,taskId,attempt}=identity;
+      const key=JSON.stringify([specsDir,runId]);
+      const at=new Date().toISOString(),deadline=performance.now()+10000;
+      const args=[writer,'--workflow','cm-ai','--event','check_command','--phase','complete','--runtime',runtime,
+        '--project-root',codeProject,'--specs-dir',specsDir,'--run-id',runId,'--at',at,'--detail','任务检查命令已结束',
+        '--data-json',JSON.stringify({node:'N3',diagnostic:true,feature,task:taskId,attempt,check_id:event.id,
+          outcome:event.outcome,exit_code:event.exitCode,duration_ms:event.durationMs,batch_id:batchId,
+          ...(event.sameExecutionAs?{same_execution_as:event.sameExecutionAs}:{})})];
+      const pending=(pendingCheckLogs.get(key)??Promise.resolve()).then(async()=>{
+        const timeout=Math.ceil(deadline-performance.now());
+        need(timeout>0,'progress_log_failed');
+        const result=await spawnPythonLogWriterAsync(args,{timeout,maxBuffer:64*1024,env:{...process.env,
+          CM_WORKFLOW_LOG_HOME:path.join(specsDir,'.reviews','host-log-mirror')}});
+        if(result.stderr)diagnostic();
+      }).catch(diagnostic).finally(()=>{
+        if(pendingCheckLogs.get(key)===pending)pendingCheckLogs.delete(key);
+      });
+      pendingCheckLogs.set(key,pending);
+    }catch{diagnostic();}
+  };
 }
 export async function withHostProgress(options,run){
   const progress=startHostProgress(options);

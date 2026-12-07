@@ -3,10 +3,11 @@
 import {captureProtectedEdits,checkProtectedEdits,commitProtectedEdits} from '../cm-fix/protected-edits.mjs';
 import {groupCodeProjectPaths,resolveCodeProjects} from './code-projects.mjs';
 import {createHostCheck,reportHostCheckProgress} from './host-check.mjs';
+import {recordCheckCommands} from './host-progress.mjs';
 import {specsPermissionArgs} from './codex-config.mjs';
 import {digest,json,need,shape,id} from './effect-contract.mjs';
 
-export function createProjectExecution({definition,protection,executionPolicy=null}){
+export function createProjectExecution({definition,protection,executionPolicy=null,runtime='codex'}){
   const data=json(definition),config=json(protection);
   const roots=data.codeProjects?resolveCodeProjects(data.codeProject,data.codeProjects):[data.codeProject];
   for(const root of roots)specsPermissionArgs({cwd:root,specsRoot:data.specsDir});
@@ -28,7 +29,7 @@ export function createProjectExecution({definition,protection,executionPolicy=nu
     const {codeProject,...local}=command;plans.at(-1).commands.push(local);
   }
   const checks=plans.map(plan=>({cwd:plan.cwd,check:createHostCheck({cwd:plan.cwd,specsRoot:data.specsDir,
-    timeoutMs:config.timeoutMs,onProgress:reportHostCheckProgress,commands:plan.commands,
+    timeoutMs:config.timeoutMs,commands:plan.commands,
     reuseDeclared:executionPolicy?.checkReuse==='declared-adjacent-v1'})}));
   need(roots.every(root=>checks.some(item=>item.cwd===root)),'code_project_checks_required');
   const recheck=()=>{if(data.codeProjects)need(digest(resolveCodeProjects(data.codeProject,roots))===digest(roots),'execution_root_mismatch');};
@@ -54,8 +55,10 @@ export function createProjectExecution({definition,protection,executionPolicy=nu
     },
     async check(request,control){
       recheck();const result=[];
+      const record=data.feature?recordCheckCommands({definition:data,identity:request.identity,runtime,batchId:control.checkBatchId}):null;
+      const onProgress=event=>{reportHostCheckProgress(event);record?.(event);};
       for(const item of checks){
-        const rows=await item.check(request,control);
+        const rows=await item.check(request,{signal:control.signal,onProgress});
         result.push(...rows.map(row=>data.codeProjects?{...row,evidence:`cwd=${item.cwd}; ${row.evidence}`}:row));
         if(rows.some(row=>row.outcome!=='passed'))break;
       }

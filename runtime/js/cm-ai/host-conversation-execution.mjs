@@ -161,7 +161,7 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
   need(!Object.hasOwn(options,'callTimeoutMs')||protection===null,'invalid_input');
   if(protection){shape(protection,['checkCommands','timeoutMs']);specsPermissionArgs({cwd:definition.codeProject,specsRoot:definition.specsDir});}
   need(!definition.codeProjects||protection,'multi_root_protection_required');
-  const projectExecution=protection?createProjectExecution({definition,protection,executionPolicy}):null;
+  const projectExecution=protection?createProjectExecution({definition,protection,executionPolicy,runtime}):null;
   const check=projectExecution?.check??null;
   const documentationPaths=workflow?validateDocumentationPaths(workflow.documentationPaths,definition.scope):[];
   need(['codex','claude'].includes(runtime),'invalid_runtime');
@@ -394,11 +394,11 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
       return progress(bound,control,'developing',()=>createDeveloperRun({worker,provider:coderRuntime,requestedModel:provider?.model??'current-session',
         protectedCurrentSession:protection!==null&&provider===null})(bound,control),coderRuntime);
     }},
-    check:(request,control)=>progress(request,control,'checking',()=>{
-      if(check)return check(request,control);
+    check:(request,control)=>progress(request,control,'checking',({operationId:checkBatchId})=>{
+      if(check)return check(request,{signal:control.signal,checkBatchId});
       const route=resolveHostRole({definition,identity:request.identity,role:'tester',signal:control.signal,runtime});
       return bridge.call('check',{...request,codeProject:definition.codeProject,
-        scope:request.scope??definition.scope,requirements:definition.requirements,route},control.signal);
+        scope:request.scope??definition.scope,requirements:definition.requirements,route,checkBatchId},control.signal);
     }),
     // The process adapter records observed reviewer events. Preflight checks capability.
     reviewers:[{id:'reviewer',adapterId,provider:reviewProvider,requestedModel:reviewOptions.model,

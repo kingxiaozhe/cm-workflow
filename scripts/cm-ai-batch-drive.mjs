@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHostCheck,reportHostCheckProgress} from '../runtime/js/cm-ai/host-check.mjs';
+import {recordCheckCommands} from '../runtime/js/cm-ai/host-progress.mjs';
 import {readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
@@ -425,7 +426,7 @@ function preflight(){
     if(answers[key].documentation_sync)for(const target of Object.keys(answers[key].documentation_sync.edits))
       if(!workflow.documentationPaths.includes(target))stop(2,`任务 ${key} documentation-sync.json.edits 越过文档 scope: ${target}`);
   }
-  return {...loaded,control,executionPolicy,bundle,definitions,runs,config,permissions,answers,developAnswers,answerRoot:root,holds,live,sessionMembers};
+  return {...loaded,control,executionPolicy,bundle,definitions,runs,config,permissions,answers,developAnswers,answerRoot:root,holds,live,sessionMembers,runtime:chosenRuntime};
 }
 
 let loaded;
@@ -454,6 +455,7 @@ async function answerFor(row,answers,paths,control){
   if(row.kind==='check'){
     if(row.payload.codeProject!==cwd)return null;
     const results=[];
+    const record=recordCheckCommands({definition:loaded.definitions.get(key),identity,runtime:loaded.runtime,batchId:row.payload.checkBatchId});
     const groups=[];
     for(const command of loaded.plan.checks[key]){
       const timeoutMs=planCheckTimeout(loaded.plan,command);
@@ -463,7 +465,7 @@ async function answerFor(row,answers,paths,control){
     for(const group of groups){
       let currentId=group.commands[0].id;
       const run=createHostCheck({cwd,commands:group.commands,reuseDeclared:loaded.executionPolicy!==null,
-        timeoutMs:group.timeoutMs,onProgress:event=>{if(event.phase==='start')currentId=event.id;reportHostCheckProgress(event);},
+        timeoutMs:group.timeoutMs,onProgress:event=>{if(event.phase==='start')currentId=event.id;reportHostCheckProgress(event);record(event);},
         // Returns nothing: host-check ignores sync return values but refuses a Promise.
         onOutput:({stream,chunk})=>{process.stderr.write(`[drive check ${key} ${currentId} ${stream}] ${chunk.toString('utf8')}`);}});
       const rows=await run({identity},control);results.push(...rows);if(rows.some(row=>row.outcome!=='passed'))break;

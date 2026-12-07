@@ -41,6 +41,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {createHostCheck,reportHostCheckProgress} from '../runtime/js/cm-ai/host-check.mjs';
+import {recordCheckCommands} from '../runtime/js/cm-ai/host-progress.mjs';
 import {readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {createHostQaExecutor} from '../runtime/js/cm-ai/host-qa-executor.mjs';
 import {inspectCmAiQaTaskContext} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
@@ -1024,6 +1025,8 @@ async function answerFor(row,answer,paths,control){
     :answer[kind];
   if(kind==='check'){
     const results=[];
+    const record=recordCheckCommands({definition:loaded.definition,identity:row.payload.identity,runtime:loaded.plan.runtime,
+      batchId:row.payload.checkBatchId});
     const groups=[];
     for(const command of loaded.plan.checks){
       const timeoutMs=planCheckTimeout(loaded.plan,command);
@@ -1034,7 +1037,7 @@ async function answerFor(row,answer,paths,control){
       let currentId=group.commands[0].id;
       const run=createHostCheck({cwd:loaded.definition.codeProject,commands:group.commands,
         reuseDeclared:loaded.executionPolicy!==null,timeoutMs:group.timeoutMs,
-        onProgress:event=>{if(event.phase==='start')currentId=event.id;reportHostCheckProgress(event);},
+        onProgress:event=>{if(event.phase==='start')currentId=event.id;reportHostCheckProgress(event);record(event);},
         onOutput:({stream,chunk})=>{process.stderr.write(`[drive check ${currentId} ${stream}] ${chunk.toString('utf8')}`);}});
       const rows=await run({identity:row.payload.identity},control);results.push(...rows);
       if(rows.some(item=>item.outcome!=='passed'))break;

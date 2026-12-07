@@ -9,6 +9,8 @@ const MAX_BYTES=32*1024*1024,MAX_ROWS=100000;
 const label=value=>typeof value==='string'&&value.length>0&&value.length<=128
   &&!/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
 const key=parts=>JSON.stringify(parts);
+const taskAttempt=row=>key([row.run_id,row.feature,row.task,row.attempt]);
+const identifiedTask=row=>label(row.feature)&&label(row.task)&&Number.isSafeInteger(row.attempt)&&row.attempt>=1;
 const fail=()=>{throw Object.assign(new Error('run_analysis_log_invalid'),{code:'run_analysis_log_invalid'});};
 const timestamp=value=>typeof value==='string'&&/T.*(?:Z|[+-]\d\d:\d\d)$/.test(value)&&Number.isFinite(Date.parse(value))?Date.parse(value):null;
 const usageScript=fileURLToPath(new URL('../../scripts/cm-usage-report.py',import.meta.url));
@@ -54,7 +56,7 @@ function unionDuration(intervals){
   }
   return total;
 }
-function timingReport(rows){
+function timingReport(rows,returnedReviews){
   const groups=new Map();let unrecognized=0;
   rows.forEach((row,index)=>{
     if(row.event!=='progress'||!['start','complete'].includes(row.phase))return;
@@ -62,7 +64,7 @@ function timingReport(rows){
     // AI host operations have unique ids and no segment; never infer PRD segment 1.
     const ai=row.workflow==='cm-ai'&&!Object.hasOwn(row,'segment')
       &&['developing','checking','verifying','review_starting','reviewing'].includes(row.phase_name)
-      &&label(row.feature)&&label(row.task)&&Number.isSafeInteger(row.attempt)&&row.attempt>=1;
+      &&identifiedTask(row);
     if(!label(row.operation_id)||!label(row.phase_name)||!prd&&!ai){unrecognized++;return;}
     const protocol=ai?'cm-ai-host-operation':'cm-prd-segment';
     const id=key([row.run_id,row.workflow,row.operation_id,row.phase_name,protocol,
@@ -89,6 +91,7 @@ function timingReport(rows){
       incomplete++;if(review)review.reason='pair_invalid';continue;
     }
     if(review)review.durationMs=b-a;
+    if(review&&last.row.outcome==='returned')returnedReviews.set(last.index,a);
     paired++;if(last.row.outcome==='awaiting_input')pauses++;
     const isCombined=first.row.timing_scope==='combined_host_call'||last.row.timing_scope==='combined_host_call';
     if(isCombined)combined++;
@@ -211,12 +214,88 @@ function processReport(rows){
     reopens:{status:reopenRows?'observed':'unavailable',count:reopenRows,recordedCauses:causeRecords.size,causes:reopens},
   };
 }
+const checkId=value=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
+function validCheckCommand(row){
+  if(row.workflow!=='cm-ai'||row.phase!=='complete'||row.node!=='N3'||row.diagnostic!==true
+    ||!label(row.run_id)||!identifiedTask(row)||!checkId(row.check_id)||!label(row.batch_id)
+    ||!Number.isSafeInteger(row.duration_ms)||row.duration_ms<0
+    ||row.event_id!==undefined&&!label(row.event_id))return false;
+  if(Object.hasOwn(row,'same_execution_as')&&(!checkId(row.same_execution_as)||row.same_execution_as===row.check_id
+    ||row.outcome!=='passed'||row.duration_ms!==0))return false;
+  return row.outcome==='unavailable'?row.exit_code===null:
+    row.outcome==='passed'?row.exit_code===0:
+      row.outcome==='failed'&&Number.isSafeInteger(row.exit_code)&&row.exit_code>0;
+}
+const checkReasons={after_develop:'开发后首轮',after_changes_requested:'审查退回后重跑',completion_recheck:'完成前复查',
+  same_attempt_rerun:'同轮重跑',unknown:'原因未知'};
+function checkCommandReport(rows,returnedReviews,invalid){
+  const starts=new Map(),batches=new Map(),commands=new Map(),timeline=[];
+  const reasons=Object.fromEntries(Object.keys(checkReasons).map(reason=>[reason,{batches:0,totalMs:0}]));
+  for(const [index,row] of rows.entries()){
+    if(row.workflow!=='cm-ai'||!identifiedTask(row))continue;
+    const attempt=taskAttempt(row);
+    if(row.event==='progress'){
+      if(row.phase_name==='checking'&&row.phase==='start'&&label(row.operation_id)){
+        const id=key([attempt,row.operation_id]);
+        starts.set(id,starts.has(id)?null:index);
+      }
+      if(row.phase_name==='review_starting'&&['start','complete'].includes(row.phase))timeline.push({index,attempt});
+      continue;
+    }
+    if(row.event!=='check_command')continue;
+    const id=key([attempt,row.batch_id]);
+    if(!batches.has(id))batches.set(id,{index,attempt,round:row.attempt,at:timestamp(row.at),checks:new Set(),totalMs:0});
+    const batch=batches.get(id);
+    if(batch.checks.has(row.check_id)){invalid++;continue;}
+    batch.checks.add(row.check_id);
+    batch.totalMs+=row.duration_ms;
+    if(!commands.has(row.check_id))commands.set(row.check_id,{checkId:row.check_id,count:0,failed:0,totalMs:0});
+    const command=commands.get(row.check_id);
+    command.count++;command.failed+=Number(row.outcome==='failed');command.totalMs+=row.duration_ms;
+  }
+  // The existing check-start row anchors the batch to its request even if the
+  // asynchronous command rows reach disk after the review has already returned.
+  for(const [id,batch] of batches){
+    const start=starts.get(id);
+    timeline.push({index:start??batch.index,attempt:batch.attempt,batch,anchored:start!=null});
+  }
+  const attempts=new Map();
+  for(const {index,attempt,batch,anchored} of timeline.sort((a,b)=>a.index-b.index)){
+    if(!attempts.has(attempt))attempts.set(attempt,{batches:0,reviewSeen:false,reviewStartedAt:null});
+    const state=attempts.get(attempt);
+    if(!batch){
+      state.reviewSeen=true;
+      if(returnedReviews.has(index))state.reviewStartedAt=returnedReviews.get(index);
+      continue;
+    }
+    let reason='unknown';
+    if(state.reviewStartedAt!==null){
+      if(anchored||batch.at===null||batch.at>state.reviewStartedAt)reason='completion_recheck';
+    }else if(!state.reviewSeen){
+      reason=state.batches?'same_attempt_rerun':batch.round===1?'after_develop':'after_changes_requested';
+    }
+    state.batches++;
+    reasons[reason].batches++;
+    reasons[reason].totalMs+=batch.totalMs;
+  }
+  const items=[...commands.values()].sort((a,b)=>b.totalMs-a.totalMs||a.checkId.localeCompare(b.checkId))
+    .map(item=>({...item,averageMs:item.totalMs/item.count}));
+  return {status:items.length?(invalid?'partial':'observed'):invalid?'invalid':'unavailable',invalid,items,reasons};
+}
 export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
   if(!Array.isArray(input)||input.length>MAX_ROWS||runId!==null&&!label(runId))fail();
-  const seen=new Map(),rows=[];let historicalRows=0,duplicates=0;
+  const seen=new Map(),rows=[];let historicalRows=0,duplicates=0,invalidChecks=0;
   for(const row of input){
     if(!row||typeof row!=='object'||Array.isArray(row))fail();
-    if(!label(row.run_id)){historicalRows++;continue;}
+    if(!label(row.run_id)){
+      historicalRows++;
+      if(runId===null&&row.event==='check_command')invalidChecks++;
+      continue;
+    }
+    if(row.event==='check_command'&&!validCheckCommand(row)){
+      if(runId===null||row.run_id===runId)invalidChecks++;
+      continue;
+    }
     if(row.event_id!==undefined){
       if(!label(row.event_id))fail();
       const id=row.event_id,encoded=JSON.stringify(row);
@@ -224,11 +303,13 @@ export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
     }
     if(runId===null||row.run_id===runId)rows.push(row);
   }
-  if(runId!==null&&!rows.length)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
-  const usage=usageReport(rows),timing=timingReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming,new Set(rows.map(x=>x.run_id)));
-  return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...new Set(rows.map(x=>x.run_id))],
+  if(runId!==null&&!rows.length&&!invalidChecks)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
+  const runs=new Set(rows.map(x=>x.run_id));
+  const returnedReviews=new Map(),timing=timingReport(rows,returnedReviews),checkCommands=checkCommandReport(rows,returnedReviews,invalidChecks);
+  const usage=usageReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming,runs);
+  return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...runs],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
-    usage,timing,repetitions,process,fixSteps,
+    usage,timing,repetitions,process,fixSteps,checkCommands,
     authority:'Diagnostic observations only; no acceptance, completion, deployment or permission decision.'};
 }
 export function inspectRunAnalysis({specs,runId=null}){
@@ -271,8 +352,17 @@ export function runAnalysisLines(report){
     :'规格审批：未记录');
   lines.push(p.checks.status==='unavailable'?'检查：未记录'
     :`检查：调用正常返回 ${p.checks.returnedCheckCalls} 次（不等于命令全部执行），完成前复用 ${p.checks.reusedBatches} 批`);
+  const c=report.checkCommands;
+  if(c.status==='unavailable')lines.push('检查明细：本日志没有逐条检查记录（该功能上线前的运行）');
+  else{
+    lines.push(`检查明细（总耗时前 5 项，无效记录 ${c.invalid} 条）`);
+    for(const item of c.items.slice(0,5))lines.push(`${item.checkId}：${item.count} 次，失败 ${item.failed} 次，总计 ${item.totalMs} ms，平均 ${Math.round(item.averageMs)} ms`);
+    for(const [reason,summary] of Object.entries(c.reasons))
+      lines.push(`${checkReasons[reason]}：${summary.batches} 批，命令合计 ${summary.totalMs} ms`);
+  }
   lines.push(p.reopens.count?`重开：${p.reopens.count} 次；记录了原因的 ${p.reopens.recordedCauses} 次${p.reopens.recordedCauses?`，旧运行结束原因 ${Object.entries(p.reopens.causes).map(([cause,count])=>`${cause}=${count}`).join(', ')}`:''}`:'重开：未记录');
-  lines.push(`重复启动/调用声明组：${report.repetitions.groups.length}；未判断必要性，测试命令重复执行次数未知。`);
+  lines.push(`重复启动/调用声明组：${report.repetitions.groups.length}；未判断必要性，${
+    c.items.length?'命令文本是否相同未知。':'测试命令重复执行次数未知。'}`);
   for(const group of report.repetitions.groups)lines.push(`${group.runId} / ${group.kind} / ${group.identity.join(' / ')}：${group.count} 次`);
   lines.push('分析不改变验收、检查、重试或完成门禁。');return lines;
 }
