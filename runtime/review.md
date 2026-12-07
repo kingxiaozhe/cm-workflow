@@ -102,6 +102,8 @@ Review correctness, edge cases, error handling, security, performance regression
 
 Only report blocking findings (P0/P1/P2) with a concrete reachable input/state and an incorrect outcome. Style-only preferences, naming/wording/doc polish, out-of-scope redesign requests, and speculative edge cases without a reachable failure path must be downgraded to P3 (record-only) and never block completion unless they conceal a real defect or violate an explicit project rule.
 
+When the approved specification explicitly excludes a condition (a non-goal, an "out of scope", "明确不做" or "not guaranteed" statement), a finding whose failure needs that condition is at most P3 and must quote the boundary. A boundary the reviewer considers unsafe is a specification problem to raise with the quoted text, not a reason to request code changes against the excluded condition.
+
 ## Rounds and disposition
 
 The rules in this section apply to N4 reviews of implemented task diffs. **cm-prd Step 9.5/10.6 固定为一次审查调用**：它们是实现前的建议性审查，只复用独立通道、

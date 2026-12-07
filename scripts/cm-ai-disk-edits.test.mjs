@@ -226,4 +226,8 @@ test('reviewResultForPaths rejects live blocked verdict with P3-only findings wh
 test('VERDICT_RULES explicitly requires concrete reachable failure for blocking severities',()=>{
   assert.match(VERDICT_RULES,/concrete reachable input\/state/i);
   assert.match(VERDICT_RULES,/never use P2 for out-of-scope redesign/i);
+  // A condition the approved specification explicitly excludes cannot block (T-002:
+  // the spec excluded outside changes to its directory, yet five runs failed on them).
+  assert.match(VERDICT_RULES,/explicitly excludes a condition[^\n]*at most P3 and must quote the boundary/);
+  assert.match(VERDICT_RULES,/do not request code changes to defend against the excluded condition/);
 });
