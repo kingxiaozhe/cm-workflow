@@ -228,6 +228,9 @@ test('VERDICT_RULES explicitly requires concrete reachable failure for blocking 
   assert.match(VERDICT_RULES,/never use P2 for out-of-scope redesign/i);
   // A condition the approved specification explicitly excludes cannot block (T-002:
   // the spec excluded outside changes to its directory, yet five runs failed on them).
-  assert.match(VERDICT_RULES,/explicitly excludes a condition[^\n]*at most P3 and must quote the boundary/);
-  assert.match(VERDICT_RULES,/do not request code changes to defend against the excluded condition/);
+  assert.match(VERDICT_RULES,/explicitly excludes a condition[^\n]*first take that condition away/);
+  assert.match(VERDICT_RULES,/still happen on a supported path, grade it by that path/);
+  assert.match(VERDICT_RULES,/at most P3, quotes the boundary, and asks for no code that defends against the excluded condition/);
+  // An unsafe boundary needs a human: a blocking finding with blocked, never a P3-only blocked reply.
+  assert.match(VERDICT_RULES,/specification problem for a human: grade it by its real consequence[^\n]*return blocked/);
 });

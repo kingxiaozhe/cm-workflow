@@ -81,6 +81,9 @@ test('the one suite inventory includes this fixture exactly once in ordinary',()
 });
 
 test('legacy review and developer presentation, schema and receipt have frozen bytes',()=>{
+  // Prompt hashes re-pinned deliberately when the shared verdict rules capped findings that
+  // need a specification-excluded condition at P3 and the reviewer was told about the
+  // specification's exclusions; receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -98,12 +101,12 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '1fa72b2c335785e31acd5e40b1e40809164c733ab5f478da2e42624175a9b2c0',
-    'f79ec21a0fa0285a69d5a22affecb76e9810ff1f6bc22fa20b8706e91867e54e',
-    '3c673b122469ccac02c7a7db2b77ff5a6cbf1d135020975b73795a48b742db44'
+    'acbffc4eb0ba3ef8576b780086b0686d8230b1ac36c111749c84810340d12a5c',
+    '3bf43416afba92a861046671c0fd0b7dd6e08e8e7b9fda206dca2a244ebfcd02',
+    'fddaed80b0b5a4e912889444463cddf4207fd47f74a373c6b4f5ae9801f79810'
   ];
   assert.deepEqual(legacy,{review:[...review,...review],
-    developers:Array(2).fill('6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237'),
+    developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
     schema:[
       'b0adb2dc6d67fe71fea5ca776194bed4d43daa74dd6151f25e33094b0519b988',
@@ -550,9 +553,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'784be2af6248dcaba3afe98d95e58ab582047e191535bd6c0731d2857632650c'],
-    ['v1',EXECUTION_POLICY_V1,1,'7d07e9907f1e35a97b4029aa592b39fb45829cfd44f3c60c383ffad224d18544'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'2a62bb44057a79243fef668aef33a4f737f6f77b32a85875c991f328faff74b0'],
+    ['full',null,undefined,'988be1646d7454fe7b334a8fc93e829f9312b3d91a57a50b3399f0f6a436a6c8'],
+    ['v1',EXECUTION_POLICY_V1,1,'88383b0b9a2752c2ba8520aef10a036aeed7b07e6d122fecc1487dbbdaafd752'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'a8c96f4aee8d2ca615d48c4842fac40c033c2fbc07c12492c7181fe0c821007f'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -564,6 +567,7 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     assert.deepEqual(complete.reviewPackage,request.payload.reviewPackage);
     assert.equal(sha(prompt),hash,`${provider} ${label}`);
     assert.match(prompt,/Then review the entire package/);
+    assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
   }
 });
 
@@ -610,10 +614,12 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
   for(const provider of ['codex','claude']){
     const request=developerRequest(provider),prompt=buildDeveloperPrompt(request,provider);
     assert(prompt.includes('Review accounting v1: also return reviewResponses.'));
+    // A prior finding that needs a specification-excluded condition is disputed, not fixed with defensive code.
+    assert(prompt.includes('may be answered disputed, quoting the boundary in change; add no code that defends against the excluded condition.'));
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'fee8af6b1febbf59c9d716c34f533265dd7c0f30ae1e3b32ae0ebd647cb8a9ae',provider);
+    assert.equal(sha(prompt),'a1344f8142ae0e3cd25355f9532802d10065e89dd9eef392e066e4790090f117',provider);
   }
 });
 

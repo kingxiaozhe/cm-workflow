@@ -429,7 +429,7 @@ test('both review prompt providers explain hash-only unchanged scope and include
 
 // Step 24: approved specs live outside the code root and never become scope.
 import {buildManifest} from './cm-spec-manifest.mjs';
-import {captureSpecificationMaterial} from '../runtime/js/cm-ai/specification-material.mjs';
+import {captureSpecificationMaterial,readSpecificationMaterial} from '../runtime/js/cm-ai/specification-material.mjs';
 import {buildDeveloperPrompt,readDeveloperRequest} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewResult,reviewPaths,reviewReceipt} from '../runtime/js/cm-ai/review-runner.mjs';
@@ -492,6 +492,28 @@ test('approved specification supplies task, all ACs, design, matching cases and 
   const {specification:removed,...omitted}=pkg;const {packageDigest:old,...legacyBody}=omitted;
   const stripped={...legacyBody,packageDigest:digest(legacyBody)};
   assert.throws(()=>verifyReviewPackage({root:f.code,baseline,checks,reviewPackage:stripped,expectedDigest:stripped.packageDigest}),{code:'invalid_package'});
+});
+
+// The cm-prd template states non-goals only in requirements.md (「明确不做」), which
+// the acceptance-criteria extraction drops. Reviewers need them to apply the
+// specification-boundary verdict rule (T-002: an excluded condition blocked five runs).
+test('approved specification carries the requirements 明确不做 lines to the reviewer as exclusions',t=>{
+  const f=specificationFixture(t);
+  f.writeSpec('requirements.md','# Requirements\n- [ ] [AC-001] Normalize priority\n- AC-002: Stable ordering\n\n## 范围与覆盖核对\n\n- 本期做: 优先级\n- 明确不做: 防范其他程序在保存中途改动目录\n');
+  f.approve();
+  const baseline=f.capture(),specification=baseline.specification;
+  assert.deepEqual(specification.exclusions,['- 明确不做: 防范其他程序在保存中途改动目录']);
+  write(f.code,'code.js','after');const pkg=createReviewPackage({root:f.code,baseline,checks});
+  for(const provider of ['codex','claude']){
+    const reviewPrompt=buildReviewPrompt(requestFor({invocationId:'review',identity,role:'reviewer',provider,requestedModel:'fixture',contextId:'reviewer',
+      payload:{reviewPackage:pkg,priorReview:null}}),provider);
+    assert.match(reviewPrompt,/Its exclusions, when present, are the requirements lines stating what is explicitly left out/);
+    assert.deepEqual(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification.exclusions,specification.exclusions);
+  }
+  // A specification without such lines keeps the earlier material shape.
+  assert.equal(Object.hasOwn(specificationFixture(t).capture().specification,'exclusions'),false);
+  for(const exclusions of [[],[''],[42],Array(65).fill('- 明确不做: x'),['x'.repeat(4097)]])
+    assert.throws(()=>readSpecificationMaterial({...specification,exclusions},'T-001'),'invalid exclusions were accepted');
 });
 
 for(const mutation of ['requirements.md','design.md','tasks.md','test-cases.json','missing approval','unapproved','inventory','symlink','status symlink'])

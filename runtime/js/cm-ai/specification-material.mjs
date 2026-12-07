@@ -11,6 +11,13 @@ import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {buildAcceptanceContract,readAcceptanceContract} from './acceptance-contract.mjs';
 
 const DESIGN_LIMIT=64*1024;
+// requirements.md lines stating what the feature explicitly leaves out (the
+// cm-prd template writes them as 「明确不做」). Reviewers grade findings that
+// need an excluded condition by the specification-boundary verdict rule.
+const EXCLUSION_COUNT=64,EXCLUSION_BYTES=4096;
+const EXCLUSION_LINE=/明确不做|^[-*]\s*(?:out of scope|non-goals?)\b/i;
+const exclusionLines=text=>text.split(/\r?\n/).map(line=>line.trim())
+  .filter(line=>EXCLUSION_LINE.test(line)&&Buffer.byteLength(line)<=EXCLUSION_BYTES).slice(0,EXCLUSION_COUNT);
 const filenames=['requirements.md','design.md','tasks.md','test-cases.json'];
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const featureName=value=>need(typeof value==='string'&&/^\d+\.[^/\\\x00-\x1f]+$/.test(value));
@@ -18,7 +25,9 @@ const featureName=value=>need(typeof value==='string'&&/^\d+\.[^/\\\x00-\x1f]+$/
 export function readSpecificationMaterial(raw,taskId){
   const v=json(raw,2*1024*1024);
   shape(v,['feature','task','acceptanceCriteria','designExcerpt','testCases','sources',
-    ...['truncated','taskScopeDigest','acceptanceContract'].filter(key=>Object.hasOwn(v,key))]);
+    ...['truncated','taskScopeDigest','acceptanceContract','exclusions'].filter(key=>Object.hasOwn(v,key))]);
+  if(Object.hasOwn(v,'exclusions'))need(Array.isArray(v.exclusions)&&v.exclusions.length>0&&v.exclusions.length<=EXCLUSION_COUNT
+    &&v.exclusions.every(line=>typeof line==='string'&&line.length>0&&Buffer.byteLength(line)<=EXCLUSION_BYTES));
   if(Object.hasOwn(v,'acceptanceContract')){
     readAcceptanceContract(v.acceptanceContract);need(v.acceptanceContract.taskId===taskId);
   }
@@ -168,7 +177,9 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
     const cases=texts['test-cases.json']===undefined?[]:JSON.parse(texts['test-cases.json']).cases;
     need(Array.isArray(cases)&&cases.every(item=>item&&Array.isArray(item.taskIds)));
     const acceptanceContract=acceptance?buildTaskAcceptanceContract({texts,taskId,grammar}):null;
+    const exclusions=exclusionLines(texts['requirements.md']);
     return readSpecificationMaterial({feature,task,acceptanceCriteria,designExcerpt:design.excerpt,
+      ...(exclusions.length?{exclusions}:{}),
       ...(design.truncated?{truncated:true}:{}),testCases:cases.filter(item=>item.taskIds.includes(taskId)),sources,
       taskScopeDigest:taskScopeDigest(texts,taskId,grammar),
       ...(acceptanceContract?{acceptanceContract}:{})},taskId);
@@ -179,7 +190,7 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
 // capture in the bound representation so their runs keep verifying.
 const asBound=(bound,current)=>{
   const result={...current};
-  for(const key of ['taskScopeDigest','acceptanceContract'])if(!Object.hasOwn(bound,key))delete result[key];
+  for(const key of ['taskScopeDigest','acceptanceContract','exclusions'])if(!Object.hasOwn(bound,key))delete result[key];
   // Stored contracts are data in the original validated baseline, not executable
   // parser rules. The source digests and all other material still compare below.
   if(Object.hasOwn(bound,'acceptanceContract'))result.acceptanceContract=bound.acceptanceContract;
@@ -190,10 +201,10 @@ const asBound=(bound,current)=>{
 // can state requirements); in tasks.md and test-cases.json only other tasks'
 // items, dependency lines and cases may differ (taskScopeDigest). A run bound
 // before taskScopeDigest existed cannot prove that and is never rebindable.
-const CONTENT_FIELDS=['feature','task','acceptanceCriteria','designExcerpt','truncated','testCases','taskScopeDigest','acceptanceContract'];
+const CONTENT_FIELDS=['feature','task','acceptanceCriteria','designExcerpt','truncated','testCases','taskScopeDigest','acceptanceContract','exclusions'];
 const FIELD_NAMES={feature:'feature',task:'本任务描述/验证要求',acceptanceCriteria:'验收标准',
   designExcerpt:'设计摘录',truncated:'设计摘录',testCases:'本任务测试用例',
-  taskScopeDigest:'tasks.md／test-cases.json 中本任务的条目、续行、依赖、用例或共用说明',acceptanceContract:'冻结的必验合同'};
+  taskScopeDigest:'tasks.md／test-cases.json 中本任务的条目、续行、依赖、用例或共用说明',acceptanceContract:'冻结的必验合同',exclusions:'明确不做'};
 const WHOLE_FILES={'requirements.md':'requirements.md（整份核对，含验收标准续行与说明）','design.md':'design.md（整份核对）'};
 
 // Explicit, journaled rebind (task-runner rebindSpecification). It can only ever
