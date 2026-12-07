@@ -6,6 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {syncBuiltinESMExports} from 'node:module';
 import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
 import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
@@ -616,10 +617,14 @@ test('committed environment placeholders are inventoried while real secret files
 // the policy fell back to builtin_limit and the walk then refused .env itself.
 // Ignored secrets are skipped unread; an unignored one is still refused.
 // The serialized-baseline check alone misses an implementation that reads a secret
-// and then drops it, so every scan below also records opens of the .env files
-// through the shared default `fs` object. That only works while the scanner
-// reaches files through that object, which the next test pins.
+// and then drops it, so every scan below also records opens of the .env files.
+// The counter wraps the fs and fs/promises openers and then syncs Node's builtin
+// ESM exports, so named imports (`import {openSync} from 'node:fs'`) and
+// `node:fs/promises` see the wrappers too. Outside its reach: a reference copied
+// before the wrap (e.g. a top-level `const {openSync}=fs`) and child processes,
+// which the scanner uses only for Git listings.
 const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open'];
+const PROMISE_OPENERS=['open','readFile'];
 function secretOpens(root,secrets,fn){
   const watched=new Set(secrets.map(p=>path.join(root,p))),opened=[];
   const seen=p=>{
@@ -629,38 +634,34 @@ function secretOpens(root,secrets,fn){
     if(watched.has(file))opened.push(path.relative(root,file));
   };
   const original=Object.fromEntries(FS_OPENERS.map(name=>[name,fs[name]]));
-  const promises={open:fs.promises.open,readFile:fs.promises.readFile};
+  const promises=Object.fromEntries(PROMISE_OPENERS.map(name=>[name,fs.promises[name]]));
   try{
     for(const name of FS_OPENERS)fs[name]=(p,...a)=>{seen(p);return original[name].call(fs,p,...a);};
-    for(const name of Object.keys(promises))fs.promises[name]=(p,...a)=>{seen(p);return promises[name].call(fs.promises,p,...a);};
+    for(const name of PROMISE_OPENERS)fs.promises[name]=(p,...a)=>{seen(p);return promises[name].call(fs.promises,p,...a);};
+    syncBuiltinESMExports();
     fn();
-  }finally{Object.assign(fs,original);Object.assign(fs.promises,promises);}
+  }finally{Object.assign(fs,original);Object.assign(fs.promises,promises);syncBuiltinESMExports();}
   return opened;
 }
 
-// Pins what the open counter relies on: the review scanner and the local modules
-// it imports reach files only through the default `fs` object. Every mention of
-// an fs module in code must be that one default import: a named, namespace,
-// mixed, promises, dynamic or require form would bypass the counter. Child
-// processes (Git listings) are outside what the counter can see.
-test('the review scanner reads files only through the default fs object the .env open counter watches',()=>{
-  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../runtime/js/cm-ai');
-  const pending=['review-package.mjs'],visited=new Set(),offenders=[];
-  const fsModule=/(["'`])(node:)?fs(\/promises)?\1/g;
-  const allowed=/^import\s+fs\s+from\s+(["'])node:fs\1\s*;?\s*$/gm;
-  while(pending.length){
-    const file=path.resolve(root,pending.pop());
-    if(visited.has(file))continue;visited.add(file);
-    // Drop block comments and whole-line comments so prose never counts as code.
-    const code=fs.readFileSync(file,'utf8').replace(/\/\*[\s\S]*?\*\//g,'').replace(/^\s*\/\/.*$/gm,'');
-    for(const [,,spec] of code.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)){
-      if(spec.startsWith('.'))pending.push(path.relative(root,path.resolve(path.dirname(file),spec)));
-    }
-    const mentions=[...code.matchAll(fsModule)].length,defaults=[...code.matchAll(allowed)].length;
-    if(mentions!==defaults)offenders.push(`${path.relative(root,file)}: import fs only as \`import fs from 'node:fs'\``);
-  }
-  assert.ok(visited.size>1,'the import walk found no local modules');
-  assert.deepEqual(offenders,[],'the .env open counter can no longer see every file read');
+// Pins the premise above: a named import of a builtin is a live binding that
+// syncBuiltinESMExports updates, so the counter sees opens made through it.
+test('the .env open counter sees opens through named fs and fs/promises imports',async()=>{
+  const named=await import('node:fs'),promised=await import('node:fs/promises');
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-open-counter-')));
+  try{
+    write(root,'.env','SECRET=x\n');
+    const file=path.join(root,'.env');
+    // Each route alone must register; one route may call another internally.
+    const routes={
+      'named openSync':()=>named.closeSync(named.openSync(file,'r')),
+      'named readFileSync with a URL':()=>named.readFileSync(new URL(`file://${file}`)),
+      'fs/promises readFile':()=>{promised.readFile(file).catch(()=>{});},
+    };
+    for(const [route,open] of Object.entries(routes))
+      assert.ok(secretOpens(root,['.env'],open).includes('.env'),`${route} was not counted`);
+    assert.equal(named.openSync,fs.openSync,'the named binding was not restored');
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('a Git-ignored .env is skipped unread so the baseline captures, while an unignored .env stays refused',()=>fixture(root=>{
