@@ -13,6 +13,7 @@ import {createLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {HOST_ANSWER_TIMEOUT_DEFAULT_MS} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
 import {executorRelease} from '../runtime/js/executor-version.mjs';
+import {assertCheckCommandBatch,checkCommand} from './fixtures/check-command-log.mjs';
 
 // Keep the original batch answer files and synthetic review envelopes.
 process.env.CM_AI_REVIEW_ACCOUNTING='off';
@@ -76,6 +77,15 @@ function prepared(f){
   f.write('documentation-inspect.json',{status:'completed',reason:'README and task artifacts inspected'});
 }
 function noStore(f){assert.equal(fs.existsSync(f.store),false);assert.equal(fs.existsSync(path.join(f.specsDir,'运行日志.jsonl')),false);}
+test('batch driver logs only member check commands in one redacted batch across timeout groups',t=>{
+  const f=fixture(t);prepared(f);
+  const checks=[{id:'one',command:checkCommand,timeoutMs:5000},{id:'two',command:checkCommand,timeoutMs:6000}];
+  const run=f.drive(f.plan({checks:{[key]:checks},permissions:['--allow-qa','--execution-optimizations']}),'advance');
+  assert.equal(run.status,0,run.stderr);
+  const runId=fs.readdirSync(f.store).find(name=>name.startsWith('task-'));
+  assert.match(runId,/^task-/);
+  assertCheckCommandBatch(f.specsDir,{runId,feature:'1.work',task:'T-001',ids:['one','two']});
+});
 test('batch reaches live logic and browser QA through the real member host',async t=>{
   const f=fixture(t);prepared(f);
   const cases=['logic','browser'].map((kind,index)=>({id:`TC-00${index+1}`,origin:'user',kind,blocking:true,

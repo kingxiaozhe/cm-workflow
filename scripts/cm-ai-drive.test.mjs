@@ -13,6 +13,7 @@ import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {cmInitRuleTargets} from '../runtime/js/cm-init/draft-generation.mjs';
 import {qaFixAnswerFor,projectDevelopAttempts,bootstrapReviewRecoveryPlanError,buildCmAiDriveRequest,buildCmAiDriveHostArgs} from './cm-ai-drive.mjs';
 import {main as hostMain} from './cm-ai-host.mjs';
+import {assertCheckCommandBatch,checkCommand} from './fixtures/check-command-log.mjs';
 
 // This fixture exercises existing driver transitions with legacy answer files.
 process.env.CM_AI_REVIEW_ACCOUNTING='off';
@@ -52,9 +53,9 @@ function fixture(t){
     if(!value.permissions.includes('--review-config'))value.permissions=[...value.permissions,'--review-config',`${value.runtime==='claude'||value.permissions.includes('--review-runtime')?'claude':'codex'}-review.json`];
     fs.writeFileSync(file,JSON.stringify(value));
     return file;};
-  const drive=(file,operation,timeout=30000)=>spawnSync(process.execPath,[DRIVER,'--plan',file,operation],
+  const drive=(file,operation,timeout=30000,env={})=>spawnSync(process.execPath,[DRIVER,'--plan',file,operation],
     {encoding:'utf8',timeout,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,CM_WORKFLOW_HOME:path.join(root,'home'),
-      CM_WORKFLOW_LOG_HOME:path.join(root,'logs')}});
+      CM_WORKFLOW_LOG_HOME:path.join(root,'logs'),...env}});
   const store=path.join(specsDir,'.reviews','.execution',identity.runId,'state.json');
   return {root,codeProject,specsDir,answers,bin,write,plan,drive,store};
 }
@@ -63,6 +64,26 @@ const develop={status:'succeeded',value:{outcome:'implemented',
   retrospective:{status:'no_new_lesson',candidates:[],reason:null}},
   edits:{'target.mjs':'target-content.mjs'}};
 function prepared(f){f.write('develop.json',develop);fs.writeFileSync(path.join(f.answers,'target-content.mjs'),'export const value = 42;\n');}
+
+test('single driver logs every command without arguments or output and keeps one batch across timeout groups',t=>{
+  const f=fixture(t);prepared(f);
+  const checks=[{id:'one',command:checkCommand,timeoutMs:5000},{id:'two',command:checkCommand,timeoutMs:6000}];
+  const run=f.drive(f.plan({checks}),'start');
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(JSON.parse(run.stdout).result.state,'awaiting_review');
+  assertCheckCommandBatch(f.specsDir,{runId:identity.runId,feature:'1.work',task:identity.taskId,ids:['one','two']});
+});
+
+test('check log writer failure diagnoses the write and preserves passed checks and advancement to review',t=>{
+  const f=fixture(t);prepared(f);
+  const checks=[{id:'one',command:checkCommand},{id:'two',command:checkCommand}];
+  const run=f.drive(f.plan({checks}),'start',30000,{CM_PYTHON_BIN:f.bin});
+  assert.equal(run.status,0,run.stderr);
+  for(const id of ['one','two'])assert(run.stderr.includes(`检查结束 ${id}: passed (exit 0)`));
+  assert.match(run.stderr,/"diagnostic":"progress_projection_failed"/);
+  assert.equal(JSON.parse(run.stdout).result.state,'awaiting_review');
+  assert.doesNotMatch(fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8'),/"event":"check_command"/);
+});
 
 test('single driver launch refreshes a legacy Claude diagnostic once at create and reads it at resume',async t=>{
   const f=fixture(t),review=path.join(f.root,'claude-review.json'),before=fs.readFileSync(review);
