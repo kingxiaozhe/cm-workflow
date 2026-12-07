@@ -624,7 +624,8 @@ function secretOpens(root,secrets,fn){
   const watched=new Set(secrets.map(p=>path.join(root,p))),opened=[];
   const seen=p=>{
     if(typeof p==='number'||p===undefined||p===null)return;
-    const file=p instanceof URL||String(p).startsWith('file:')?fileURLToPath(p):path.resolve(String(p));
+    // Node treats a string as a plain path even when it starts with file:.
+    const file=p instanceof URL?fileURLToPath(p):path.resolve(String(p));
     if(watched.has(file))opened.push(path.relative(root,file));
   };
   const original=Object.fromEntries(FS_OPENERS.map(name=>[name,fs[name]]));
@@ -638,22 +639,25 @@ function secretOpens(root,secrets,fn){
 }
 
 // Pins what the open counter relies on: the review scanner and the local modules
-// it imports reach files only through the default `fs` object. A named or
-// promises import from node:fs would bypass it. Child processes (Git listings)
-// are outside what the counter can see.
+// it imports reach files only through the default `fs` object. Every mention of
+// an fs module in code must be that one default import: a named, namespace,
+// mixed, promises, dynamic or require form would bypass the counter. Child
+// processes (Git listings) are outside what the counter can see.
 test('the review scanner reads files only through the default fs object the .env open counter watches',()=>{
-  const root=path.resolve(import.meta.dirname,'../runtime/js/cm-ai');
+  const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../runtime/js/cm-ai');
   const pending=['review-package.mjs'],visited=new Set(),offenders=[];
+  const fsModule=/(["'`])(node:)?fs(\/promises)?\1/g;
+  const allowed=/^import\s+fs\s+from\s+(["'])node:fs\1\s*;?\s*$/gm;
   while(pending.length){
     const file=path.resolve(root,pending.pop());
     if(visited.has(file))continue;visited.add(file);
-    const source=fs.readFileSync(file,'utf8');
-    for(const [,spec] of source.matchAll(/from\s*'([^']+)'/g)){
+    // Drop block comments and whole-line comments so prose never counts as code.
+    const code=fs.readFileSync(file,'utf8').replace(/\/\*[\s\S]*?\*\//g,'').replace(/^\s*\/\/.*$/gm,'');
+    for(const [,,spec] of code.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)){
       if(spec.startsWith('.'))pending.push(path.relative(root,path.resolve(path.dirname(file),spec)));
     }
-    if(/import\s*\{[^}]*\}\s*from\s*'(node:)?fs(\/promises)?'/.test(source)
-      ||/from\s*'(node:)?fs\/promises'/.test(source)
-      ||/import\s*\*\s*as\s*\w+\s*from\s*'(node:)?fs'/.test(source))offenders.push(`${path.relative(root,file)}: import fs only as \`import fs from 'node:fs'\``);
+    const mentions=[...code.matchAll(fsModule)].length,defaults=[...code.matchAll(allowed)].length;
+    if(mentions!==defaults)offenders.push(`${path.relative(root,file)}: import fs only as \`import fs from 'node:fs'\``);
   }
   assert.ok(visited.size>1,'the import walk found no local modules');
   assert.deepEqual(offenders,[],'the .env open counter can no longer see every file read');
