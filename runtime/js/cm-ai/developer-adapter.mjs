@@ -114,6 +114,11 @@ export function buildDeveloperPrompt(raw,provider) {
   if(provider==='codex'&&Buffer.byteLength(head+tail,'utf8')>CODEX_INPUT_LIMIT)return reducedDeveloperInstructions(head)+tail;
   return head+tail;
 }
+// A host that puts its own text before the Codex prompt chooses again with that
+// text counted, so what Codex is finally sent still fits whenever it did before.
+export function prefixedCodexDeveloperPrompt(prefix,prompt,reducedPrompt){
+  return Buffer.byteLength(prefix+prompt,'utf8')>CODEX_INPUT_LIMIT&&typeof reducedPrompt==='string'?prefix+reducedPrompt:prefix+prompt;
+}
 // The fallback wording as a whole prompt; tests pin it to the earlier bytes.
 export function buildReducedDeveloperPrompt(raw,provider){
   const {head,tail}=developerPromptParts(raw,provider);
@@ -178,7 +183,7 @@ export function createDeveloperRun({worker,requestedModel,provider,protectedCurr
     // The runner owns cancellation; do not start a child after cancellation.
     need(!control.signal.aborted,'cancelled');
     let response;
-    try{response=await worker({prompt:buildDeveloperPrompt(r,provider)},control);}
+    try{response=await worker({prompt:buildDeveloperPrompt(r,provider),reducedPrompt:buildReducedDeveloperPrompt(r,provider)},control);}
     catch(error){return envelope('unknown',null,undefined,error?.code);}
     if(control.signal.aborted||!response||typeof response!=='object'||Array.isArray(response))return envelope('unknown');
     try{response=json(response);}

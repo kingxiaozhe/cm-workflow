@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
-import {createReviewPackage,verifyReviewPackage} from './review-package.mjs';
+import {createReviewPackage,leanReviewPackage,verifyReviewPackage} from './review-package.mjs';
 import {supersedeWorkflowFile} from './review-evidence-file.mjs';
 import {implementationSha256,loadHandoff} from '../../../scripts/cm-task-gate.mjs';
 import {digest,json,shape,text,need} from './effect-contract.mjs';
@@ -24,7 +24,9 @@ function prepareHostHandoff(raw){
   need(path.isAbsolute(handoffPath)&&path.resolve(handoffPath)===handoffPath,'unsupported_path');
   const parent=path.dirname(handoffPath);
   need(fs.realpathSync(parent)===parent&&fs.lstatSync(parent).isDirectory(),'unsupported_path');
-  const reviewPackage=createReviewPackage({root,baseline,checks});
+  // The handoff names the package without the requirements excerpt, so its
+  // bytes do not depend on whether the delivered package carries the excerpt.
+  const reviewPackage=leanReviewPackage(createReviewPackage({root,baseline,checks}));
   const changedFiles=reviewPackage.changes.map(change=>change.path);
   const {payload,bytes}=hostHandoffDocument({baseline,checks,reviewPackage,
     implementationSha256:implementationSha256(root,changedFiles,{allowSymlinks:baseline.version===SYMLINK_BASELINE_VERSION}),evidence});

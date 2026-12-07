@@ -15,7 +15,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {readCodexDeveloperRequest} from './codex-developer-adapter.mjs';
 import {readClaudeDeveloperRequest} from './claude-developer-adapter.mjs';
-import {createDeveloperRun,validateDeveloperValue} from './developer-adapter.mjs';
+import {createDeveloperRun,validateDeveloperValue,prefixedCodexDeveloperPrompt} from './developer-adapter.mjs';
 import {createCodexReviewRun} from './codex-review-adapter.mjs';
 import {createClaudeReviewRun} from './claude-review-adapter.mjs';
 import {claudeWorker,claudePreflightMatches} from './worker-claude.mjs';
@@ -322,9 +322,10 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
           task:bound.identity.taskId,attempt:bound.identity.attempt,problem:split.problem})+'\n');}catch{/* diagnostics never change the result */}
         return {...response,value:split.value};
       };
-      const worker=async({prompt})=>{
+      const worker=async({prompt,reducedPrompt})=>{
         if(provider&&coderRuntime==='codex'){
-          if(documentationPaths.length)prompt='Synchronize approved documentation inside this invocation: '+JSON.stringify(documentationPaths)+'\n'+prompt;
+          if(documentationPaths.length)prompt=prefixedCodexDeveloperPrompt(
+            'Synchronize approved documentation inside this invocation: '+JSON.stringify(documentationPaths)+'\n',prompt,reducedPrompt);
           const response=splitReport(await processWorker({prompt},control));
           developerLog?.complete(developerUsage??{usage_state:'unavailable'},response.status==='succeeded'?'success':response.status==='cancelled'?'cancelled':'error');
           return response;

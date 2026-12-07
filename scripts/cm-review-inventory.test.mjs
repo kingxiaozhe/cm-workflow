@@ -430,7 +430,7 @@ test('both review prompt providers explain hash-only unchanged scope and include
 // Step 24: approved specs live outside the code root and never become scope.
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {captureSpecificationMaterial,readSpecificationMaterial,verifySpecificationMaterial,inspectSpecificationDrift} from '../runtime/js/cm-ai/specification-material.mjs';
-import {buildDeveloperPrompt,buildReducedDeveloperPrompt,readDeveloperRequest} from '../runtime/js/cm-ai/developer-adapter.mjs';
+import {buildDeveloperPrompt,buildReducedDeveloperPrompt,prefixedCodexDeveloperPrompt,readDeveloperRequest} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewResult,reviewPaths,reviewReceipt} from '../runtime/js/cm-ai/review-runner.mjs';
 import {checkCompletion} from '../runtime/js/cm-ai/gate-bridge.mjs';
@@ -568,6 +568,11 @@ test('a package can drop the requirements excerpt: same code, resealed, and veri
   assert(fit.bytes>1024*1024-65592,'the excerpt is what would not fit');
   for(const pkg of [full,lean])
     assert.equal(verifyReviewPackage({root:f.code,baseline,checks,reviewPackage:pkg,expectedDigest:pkg.packageDigest}).outcome,'matched');
+  // The host handoff names the package without the excerpt, so it reads the same either way.
+  const handoffPath=path.join(f.root,'handoff.json');
+  createHostHandoff({root:f.code,baseline,checks,handoffPath});
+  const named=JSON.parse(fs.readFileSync(handoffPath,'utf8')).evidence[0];
+  assert.equal(named,'host review package '+lean.packageDigest);
   // A changed tree still mismatches whichever form was reviewed.
   write(f.code,'code.js','other');
   for(const pkg of [full,lean])
@@ -596,6 +601,13 @@ test('the requirements excerpt is counted apart from the 2 MiB material limit an
   const codex=buildDeveloperPrompt(developer('codex'),'codex'),claude=buildDeveloperPrompt(developer('claude'),'claude');
   assert.equal(codex,buildReducedDeveloperPrompt(developer('codex'),'codex'));
   assert(!codex.includes('Specification boundaries:')&&claude.includes('Specification boundaries:'));
+  // Text the host puts in front counts too: at the limit the prefix tips it to the earlier wording.
+  const full='f'.repeat(1024*1024-4),reduced='r'.repeat(100);
+  assert.equal(prefixedCodexDeveloperPrompt('abcd',full,reduced),'abcd'+full);
+  assert.equal(prefixedCodexDeveloperPrompt('abcde',full,reduced),'abcde'+reduced);
+  assert.equal(prefixedCodexDeveloperPrompt('abcde',full,undefined),'abcde'+full);
+  assert.match(fs.readFileSync(new URL('../runtime/js/cm-ai/host-conversation-execution.mjs',import.meta.url),'utf8'),
+    /prompt=prefixedCodexDeveloperPrompt\(\s*'Synchronize approved documentation inside this invocation: '\+JSON\.stringify\(documentationPaths\)\+'\\n',prompt,reducedPrompt\)/);
 });
 
 for(const mutation of ['requirements.md','design.md','tasks.md','test-cases.json','missing approval','unapproved','inventory','symlink','status symlink'])

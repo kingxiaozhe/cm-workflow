@@ -403,7 +403,7 @@ export function projectDevelopCheckpoint({preview,codeProject,attempt,value,proj
   }
   const baseline=attemptBaseline(preview.baseline,attempt),scopeFiles=[...files.values()];
   let initial;
-  try{initial=projectedReviewPackage({root:codeProject,baseline,checks,scopeFiles});}
+  try{initial=leanReviewPackage(projectedReviewPackage({root:codeProject,baseline,checks,scopeFiles}));}
   catch(error){if(['empty_changes','out_of_scope','read_failed'].includes(error.code))return null;throw error;}
   const implementationSha256=baseline.version===SYMLINK_BASELINE_VERSION
     ?projectedImplementationSha256(initial.changes):'0'.repeat(64);
