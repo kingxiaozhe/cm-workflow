@@ -11,55 +11,32 @@ import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {buildAcceptanceContract,readAcceptanceContract} from './acceptance-contract.mjs';
 
 const DESIGN_LIMIT=64*1024;
-// requirements.md lines stating what the feature explicitly leaves out (the
-// cm-prd template writes them as 「明确不做」). Reviewers grade findings that
-// need an excluded condition by the specification-boundary verdict rule.
-const EXCLUSION_COUNT=64,EXCLUSION_BYTES=4096;
-// Requirements lines that state what is explicitly left out: any line naming
-// 明确不做, a list item or heading opening with Out of scope / Non-goals, the
-// lines nested under such a line (and, when it ends with a colon, the list
-// that follows it), and the body of such a section. Fenced code is never a
-// statement of scope.
-const EXCLUSION_TERM=/明确不做|^(?:out of scope|non-goals?)\b/i;
-const LIST_MARKER=/^(?:[-*+]|\d+[.)])\s+/;
-const HEADING=/^(#{1,6})\s+(.*)$/;
-const FENCE=/^(```|~~~)/;
-function exclusionLines(text){
-  const found=[];let fence=null,section=null,parent=null;
-  const indent=line=>line.length-line.trimStart().length;
-  for(const raw of text.split(/\r?\n/)){
-    const line=raw.trim(),depth=indent(raw);
-    const marker=FENCE.exec(line)?.[1];
-    if(fence!==null){if(marker===fence)fence=null;continue;}
-    if(marker){fence=marker;continue;}
-    if(!line)continue;
-    const heading=depth<4?HEADING.exec(line):null;
-    if(heading){
-      const level=heading[1].length;
-      if(section!==null&&level<=section)section=null;
-      parent=null;
-      if(section===null&&EXCLUSION_TERM.test(heading[2]))section=level;
-      if(section!==null||/明确不做/.test(line))found.push(line);
-      continue;
-    }
-    const isItem=LIST_MARKER.test(line);
-    if(parent!==null&&!(depth>parent.depth||parent.header&&isItem&&depth>=parent.depth))parent=null;
-    const named=/明确不做/.test(line)||isItem&&EXCLUSION_TERM.test(line.replace(LIST_MARKER,''));
-    if(section!==null||parent!==null||named)found.push(line);
-    if(named&&parent===null)parent={depth,header:!isItem&&/[:：]$/.test(line)};
-  }
-  return found.filter(line=>Buffer.byteLength(line)<=EXCLUSION_BYTES).slice(0,EXCLUSION_COUNT);
+// The approved requirements.md text (runtime marks normalized), so reviewers
+// read its non-goals / out-of-scope / 「明确不做」 statements in place instead of
+// a keyword extraction. It is bounded on its own: the rest of the material keeps
+// the 2 MiB limit it was approved under, so adding the excerpt never rejects a
+// specification that fit before, and runs bound without it compare as before.
+const REQUIREMENTS_LIMIT=64*1024,MATERIAL_LIMIT=2*1024*1024;
+const EXCERPT_FIELDS=['requirementsExcerpt','requirementsTruncated'];
+function utf8Prefix(text,limit){
+  const bytes=Buffer.from(text,'utf8');
+  if(bytes.length<=limit)return {excerpt:text,truncated:false};
+  let end=limit;while(end>0&&(bytes[end]&0xc0)===0x80)end--;
+  return {excerpt:bytes.subarray(0,end).toString('utf8'),truncated:true};
 }
 const filenames=['requirements.md','design.md','tasks.md','test-cases.json'];
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const featureName=value=>need(typeof value==='string'&&/^\d+\.[^/\\\x00-\x1f]+$/.test(value));
 
 export function readSpecificationMaterial(raw,taskId){
-  const v=json(raw,2*1024*1024);
+  const v=json(raw,MATERIAL_LIMIT+8*REQUIREMENTS_LIMIT);
   shape(v,['feature','task','acceptanceCriteria','designExcerpt','testCases','sources',
-    ...['truncated','taskScopeDigest','acceptanceContract','exclusions'].filter(key=>Object.hasOwn(v,key))]);
-  if(Object.hasOwn(v,'exclusions'))need(Array.isArray(v.exclusions)&&v.exclusions.length>0&&v.exclusions.length<=EXCLUSION_COUNT
-    &&v.exclusions.every(line=>typeof line==='string'&&line.length>0&&Buffer.byteLength(line)<=EXCLUSION_BYTES));
+    ...['truncated','taskScopeDigest','acceptanceContract',...EXCERPT_FIELDS].filter(key=>Object.hasOwn(v,key))]);
+  need(Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.entries(v)
+    .filter(([key])=>!EXCERPT_FIELDS.includes(key)))))<=MATERIAL_LIMIT,'limit_exceeded');
+  if(Object.hasOwn(v,'requirementsExcerpt'))need(typeof v.requirementsExcerpt==='string'
+    &&Buffer.byteLength(v.requirementsExcerpt)<=REQUIREMENTS_LIMIT);
+  if(Object.hasOwn(v,'requirementsTruncated'))need(v.requirementsTruncated===true&&Object.hasOwn(v,'requirementsExcerpt'));
   if(Object.hasOwn(v,'acceptanceContract')){
     readAcceptanceContract(v.acceptanceContract);need(v.acceptanceContract.taskId===taskId);
   }
@@ -169,9 +146,7 @@ export function buildTaskAcceptanceContract({texts,taskId,grammar=TASK_GRAMMAR})
     requirementsText:requirements,testCases:cases.filter(item=>item.taskIds.includes(taskId))});
 }
 
-// exclusions:false re-captures in the shape a run bound before exclusions
-// existed, so its material is never validated larger than it was approved.
-export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true,exclusions:withExclusions=true}){
+export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptance=true}){
   try{
     featureName(feature);
     need(path.isAbsolute(specsRoot)&&fs.realpathSync(specsRoot)===specsRoot);
@@ -211,9 +186,9 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
     const cases=texts['test-cases.json']===undefined?[]:JSON.parse(texts['test-cases.json']).cases;
     need(Array.isArray(cases)&&cases.every(item=>item&&Array.isArray(item.taskIds)));
     const acceptanceContract=acceptance?buildTaskAcceptanceContract({texts,taskId,grammar}):null;
-    const exclusions=withExclusions?exclusionLines(texts['requirements.md']):[];
+    const requirements=utf8Prefix(texts['requirements.md'],REQUIREMENTS_LIMIT);
     return readSpecificationMaterial({feature,task,acceptanceCriteria,designExcerpt:design.excerpt,
-      ...(exclusions.length?{exclusions}:{}),
+      requirementsExcerpt:requirements.excerpt,...(requirements.truncated?{requirementsTruncated:true}:{}),
       ...(design.truncated?{truncated:true}:{}),testCases:cases.filter(item=>item.taskIds.includes(taskId)),sources,
       taskScopeDigest:taskScopeDigest(texts,taskId,grammar),
       ...(acceptanceContract?{acceptanceContract}:{})},taskId);
@@ -224,7 +199,7 @@ export function captureSpecificationMaterial({specsRoot,feature,taskId,acceptanc
 // capture in the bound representation so their runs keep verifying.
 const asBound=(bound,current)=>{
   const result={...current};
-  for(const key of ['taskScopeDigest','acceptanceContract','exclusions'])if(!Object.hasOwn(bound,key))delete result[key];
+  for(const key of ['taskScopeDigest','acceptanceContract',...EXCERPT_FIELDS])if(!Object.hasOwn(bound,key))delete result[key];
   // Stored contracts are data in the original validated baseline, not executable
   // parser rules. The source digests and all other material still compare below.
   if(Object.hasOwn(bound,'acceptanceContract'))result.acceptanceContract=bound.acceptanceContract;
@@ -235,10 +210,11 @@ const asBound=(bound,current)=>{
 // can state requirements); in tasks.md and test-cases.json only other tasks'
 // items, dependency lines and cases may differ (taskScopeDigest). A run bound
 // before taskScopeDigest existed cannot prove that and is never rebindable.
-const CONTENT_FIELDS=['feature','task','acceptanceCriteria','designExcerpt','truncated','testCases','taskScopeDigest','acceptanceContract','exclusions'];
+const CONTENT_FIELDS=['feature','task','acceptanceCriteria','designExcerpt','truncated','testCases','taskScopeDigest','acceptanceContract','requirementsExcerpt','requirementsTruncated'];
 const FIELD_NAMES={feature:'feature',task:'本任务描述/验证要求',acceptanceCriteria:'验收标准',
   designExcerpt:'设计摘录',truncated:'设计摘录',testCases:'本任务测试用例',
-  taskScopeDigest:'tasks.md／test-cases.json 中本任务的条目、续行、依赖、用例或共用说明',acceptanceContract:'冻结的必验合同',exclusions:'明确不做'};
+  taskScopeDigest:'tasks.md／test-cases.json 中本任务的条目、续行、依赖、用例或共用说明',acceptanceContract:'冻结的必验合同',
+  requirementsExcerpt:'需求原文摘录',requirementsTruncated:'需求原文摘录'};
 const WHOLE_FILES={'requirements.md':'requirements.md（整份核对，含验收标准续行与说明）','design.md':'design.md（整份核对）'};
 
 // Explicit, journaled rebind (task-runner rebindSpecification). It can only ever
@@ -283,8 +259,7 @@ const accepted=(baseline,captured)=>{
 
 export function verifySpecificationMaterial(baseline){
   const current=captureSpecificationMaterial({specsRoot:baseline.specificationRoot,
-    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false,
-    exclusions:Object.hasOwn(baseline.specification,'exclusions')});
+    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false});
   need(accepted(baseline,current),'spec_drift');
   return baseline.specification;
 }
@@ -303,8 +278,7 @@ export function boundSpecificationMaterial(baseline,captured){
 export function inspectSpecificationDrift(baseline){
   let current;
   try{current=captureSpecificationMaterial({specsRoot:baseline.specificationRoot,
-    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false,
-    exclusions:Object.hasOwn(baseline.specification,'exclusions')});}
+    feature:baseline.specification.feature,taskId:baseline.identity.taskId,acceptance:false});}
   catch{return freeze({approved:false,files:[],fields:[],rebindable:false});}
   if(accepted(baseline,current))return null;
   current=asBound(baseline.specification,current);

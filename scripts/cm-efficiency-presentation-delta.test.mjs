@@ -195,9 +195,9 @@ test('default and V1 prompts match the frozen pre-V2 bytes for both existing ada
   // gained the host-replay rule (cm-host-replay-v1), and again when the verdict
   // rules required a concrete reachable input for every P0-P2 finding (bd972a8),
   // and again when they capped findings that need a specification-excluded condition at P3
-  // and named the specification's exclusions.
-  const expected={full:new Set(['72cb69a68f242aee6a972ebcbe1d91f005e170cc8ab485dfe5e2eb5f34e99752']),
-    v1:new Set(['44b09470850009c45e6ea9c6528460ce6bb54b5684497a5441e8a790ea71a29f'])};
+  // and pointed the reviewer at the approved requirements text (requirementsExcerpt).
+  const expected={full:new Set(['329a37b5ce34ab2dc30cd6745aa8b0384d3fd2fcd8121e57c50318b369a0ff32']),
+    v1:new Set(['219f5dcf1dbd5b851ee5616591bc3b17bb6a6d1f0a2c1dfa66e3709381714865'])};
   for(const provider of ['claude','codex']){
     const request=reviewRequest(provider),full=buildReviewPrompt(request,provider);
     assert.equal(full,buildReviewPrompt(request,provider,null));

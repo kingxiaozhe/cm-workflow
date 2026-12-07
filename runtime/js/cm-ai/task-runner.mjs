@@ -367,10 +367,6 @@ export function createTaskRunner(options) {
   let qaAttachment=restored?.qaAttachment??null;
   // A fresh ready-state capture carries the current material; represent an
   // accepted (identical or explicitly rebound) one by the bound material.
-  // Re-captures keep the bound material's shape: a run bound before exclusions
-  // existed never extracts them (see captureSpecificationMaterial).
-  const boundSpecificationWhere=()=>({specsRoot:original.specificationRoot,feature:original.specification.feature,
-    ...(Object.hasOwn(original.specification,'exclusions')?{}:{exclusions:false})});
   const withBoundSpecification=fresh=>{
     if(!Object.hasOwn(fresh,'specification'))return fresh;
     const {baselineDigest,...data}={...fresh,specification:boundSpecificationMaterial(original,fresh.specification)};
@@ -535,7 +531,7 @@ export function createTaskRunner(options) {
   // at the documentation paths. The adapter takes its start and end with it too.
   function documentationSnapshot(paths){
     const baseline=captureReviewBaseline({...configToBaseline(effectiveMetadata()),version:original.version,
-      ...(Object.hasOwn(original,'specification')?{specification:boundSpecificationWhere()}:{})},
+      ...(Object.hasOwn(original,'specification')?{specification:{specsRoot:original.specificationRoot,feature:original.specification.feature}}:{})},
       !Object.hasOwn(original,'ignorePolicy'),original.ignorePolicy?.version??2,
       original.ignorePolicy?.version===2?original.ignorePolicy:null,Boolean(original.specification?.acceptanceContract));
     return splitDocumentationState(baseline.files,paths);
@@ -832,7 +828,7 @@ export function createTaskRunner(options) {
   }
   function assertReadyBaseline(){
     compareReviewBaseline(withBoundSpecification(captureReviewBaseline({...configToBaseline(effectiveMetadata()),version:original.version,
-      ...(Object.hasOwn(original,'specification')?{specification:boundSpecificationWhere()}:{})},
+      ...(Object.hasOwn(original,'specification')?{specification:{specsRoot:original.specificationRoot,feature:original.specification.feature}}:{})},
       !Object.hasOwn(original,'ignorePolicy'),original.ignorePolicy?.version??2,
       original.ignorePolicy?.version===2?original.ignorePolicy:null,Boolean(original.specification?.acceptanceContract))),original);
   }

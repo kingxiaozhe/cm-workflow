@@ -83,7 +83,7 @@ test('the one suite inventory includes this fixture exactly once in ordinary',()
 test('legacy review and developer presentation, schema and receipt have frozen bytes',()=>{
   // Prompt hashes re-pinned deliberately when the shared verdict rules capped findings that
   // need a specification-excluded condition at P3 and the reviewer was told about the
-  // specification's exclusions; receipt and schema bytes are unchanged.
+  // approved requirements text (requirementsExcerpt); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -101,9 +101,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    'acbffc4eb0ba3ef8576b780086b0686d8230b1ac36c111749c84810340d12a5c',
-    '3bf43416afba92a861046671c0fd0b7dd6e08e8e7b9fda206dca2a244ebfcd02',
-    'fddaed80b0b5a4e912889444463cddf4207fd47f74a373c6b4f5ae9801f79810'
+    'e55f17f29258126534b761b95c06b1b5e06549e81f1e37a98493533228aa72b0',
+    '2f208f5787b0c0db0569b2308c77e21f99e8675cea0b325233d1dbd739026e25',
+    '2d2ac2aca41394ca5a2df4a84dc2e21e085dee7c5bb3d3553d3f3bb373e2810b'
   ];
   assert.deepEqual(legacy,{review:[...review,...review],
     developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
@@ -578,9 +578,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'988be1646d7454fe7b334a8fc93e829f9312b3d91a57a50b3399f0f6a436a6c8'],
-    ['v1',EXECUTION_POLICY_V1,1,'88383b0b9a2752c2ba8520aef10a036aeed7b07e6d122fecc1487dbbdaafd752'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'a8c96f4aee8d2ca615d48c4842fac40c033c2fbc07c12492c7181fe0c821007f'],
+    ['full',null,undefined,'d8c7247ea7dc4955e582318bbb139dd81961e8f19cd95c27ddb014488e689e23'],
+    ['v1',EXECUTION_POLICY_V1,1,'d1271dc555d089144223279201bc926005ada8ad4aadeff4e3a7789e9f340f8a'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'ea8f22ca13b365a31b601544d39d1a4055a2df9f5289bc1b988e047db138a02f'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);

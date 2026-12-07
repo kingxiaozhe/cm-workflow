@@ -497,56 +497,52 @@ test('approved specification supplies task, all ACs, design, matching cases and 
 // The cm-prd template states non-goals only in requirements.md (「明确不做」), which
 // the acceptance-criteria extraction drops. Reviewers need them to apply the
 // specification-boundary verdict rule (T-002: an excluded condition blocked five runs).
-test('approved specification carries the requirements 明确不做 lines to the reviewer as exclusions',t=>{
+test('approved specification carries the requirements text to the reviewer as requirementsExcerpt',t=>{
   const f=specificationFixture(t);
-  f.writeSpec('requirements.md','# Requirements\n- [ ] [AC-001] Normalize priority\n- AC-002: Stable ordering\n\n## 范围与覆盖核对\n\n- 本期做: 优先级\n- 明确不做: 防范其他程序在保存中途改动目录\n');
-  f.approve();
+  const text='# Requirements\n- [ ] [AC-001] Normalize priority\n- AC-002: Stable ordering\n\n## 范围与覆盖核对\n\n- 本期做: 优先级\n- 明确不做: 防范其他程序在保存中途改动目录\n';
+  f.writeSpec('requirements.md',text);f.approve();
   const baseline=f.capture(),specification=baseline.specification;
-  assert.deepEqual(specification.exclusions,['- 明确不做: 防范其他程序在保存中途改动目录']);
+  assert.equal(specification.requirementsExcerpt,text);
+  assert.equal(Object.hasOwn(specification,'requirementsTruncated'),false);
   write(f.code,'code.js','after');const pkg=createReviewPackage({root:f.code,baseline,checks});
   for(const provider of ['codex','claude']){
     const reviewPrompt=buildReviewPrompt(requestFor({invocationId:'review',identity,role:'reviewer',provider,requestedModel:'fixture',contextId:'reviewer',
       payload:{reviewPackage:pkg,priorReview:null}}),provider);
-    assert.match(reviewPrompt,/Its exclusions, when present, are the requirements lines stating what is explicitly left out/);
-    assert.deepEqual(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification.exclusions,specification.exclusions);
+    assert.match(reviewPrompt,/Its requirementsExcerpt, when present, is the approved requirements text/);
+    assert.equal(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification.requirementsExcerpt,text);
   }
-  // A specification without such lines keeps the earlier material shape.
-  assert.equal(Object.hasOwn(specificationFixture(t).capture().specification,'exclusions'),false);
-  for(const exclusions of [[],[''],[42],Array(65).fill('- 明确不做: x'),['x'.repeat(4097)]])
-    assert.throws(()=>readSpecificationMaterial({...specification,exclusions},'T-001'),'invalid exclusions were accepted');
+  for(const invalid of [{requirementsExcerpt:42},{requirementsExcerpt:'x'.repeat(64*1024+1)},{requirementsTruncated:false},
+    {requirementsExcerpt:undefined,requirementsTruncated:true}]){
+    const value={...specification,...invalid};if(invalid.requirementsExcerpt===undefined&&'requirementsExcerpt' in invalid)delete value.requirementsExcerpt;
+    assert.throws(()=>readSpecificationMaterial(value,'T-001'),'an invalid requirements excerpt was accepted');
+  }
 });
 
-test('exclusion extraction keeps scope statements and skips code, siblings and look-alikes',t=>{
+test('a long requirements file is cut at a UTF-8 boundary and marked truncated',t=>{
   const f=specificationFixture(t);
-  f.writeSpec('requirements.md',['# 需求','## 范围','- 做 A','- 明确不做: 多端同步','- Out of scope:','  - 外部程序在保存中途替换目录',
-    '  - 断电恢复','- 普通项','明确不做：','- 云备份','- 导出 PDF','','正文段落','- 无关列表项','```md','- 明确不做: 代码块里的不算',
-    '- Out of scope: 也不算','```','~~~','明确不做 tilde','~~~','+ non-goals: 加号列表','1. Out of scope: 编号列表','2) 普通编号',
-    '## Non-goals','- 不做账号体系','### 细节','- 不做付费','## 验收','- AC1','- out of scopes are fine 这句不算',''].join('\n'));
-  f.approve();
-  assert.deepEqual(f.capture().specification.exclusions,['- 明确不做: 多端同步','- Out of scope:','- 外部程序在保存中途替换目录',
-    '- 断电恢复','明确不做：','- 云备份','- 导出 PDF','+ non-goals: 加号列表','1. Out of scope: 编号列表','## Non-goals',
-    '- 不做账号体系','### 细节','- 不做付费']);
+  f.writeSpec('requirements.md','# Requirements\n- AC-001: x\n'+'需'.repeat(30000));f.approve();
+  const {requirementsExcerpt,requirementsTruncated}=f.capture().specification;
+  assert.equal(requirementsTruncated,true);
+  assert(Buffer.byteLength(requirementsExcerpt)<=64*1024&&Buffer.byteLength(requirementsExcerpt)>64*1024-3);
+  assert(!requirementsExcerpt.includes('�'));
 });
 
-test('a run bound before exclusions re-verifies in its own shape even when exclusions would pass the size limit',t=>{
+test('the requirements excerpt never pushes a specification that fit over the limit, and runs bound without it still verify',t=>{
   const f=specificationFixture(t);
   const lines=['# Requirements'];
-  for(let i=1;i<=780;i++)lines.push(`- AC-${String(i).padStart(4,'0')}: `+'y'.repeat(1000));
-  for(let i=0;i<64;i++)lines.push('- 明确不做: '+'x'.repeat(4000));
+  for(let i=1;i<=1000;i++)lines.push(`- AC-${String(i).padStart(4,'0')}: `+'y'.repeat(1000));
   f.writeSpec('requirements.md',lines.join('\n')+'\n');
   f.writeSpec('test-cases.json',JSON.stringify({cases:[{id:'TC-001',taskIds:['T-001'],acIds:['AC-0001'],description:'z'.repeat(1040000)}]}));
   f.approve();
-  // Today's capture of the same approval no longer fits; the old shape does.
-  assert.throws(()=>f.capture(),{code:'spec_drift'});
-  const old=captureReviewBaseline({root:f.code,specsRoot:f.specsRoot,identity,scope:['code.js'],requirements:[],
-    specification:{...f.selection,exclusions:false}});
-  assert.equal(Object.hasOwn(old.specification,'exclusions'),false);
+  const baseline=f.capture(),{requirementsExcerpt,requirementsTruncated,...rest}=baseline.specification;
+  assert.equal(requirementsTruncated,true);
+  // Without the excerpt the material is within 2 MiB; with it, it is not.
+  assert(Buffer.byteLength(JSON.stringify(rest))<=2*1024*1024);
+  assert(Buffer.byteLength(JSON.stringify(baseline.specification))>2*1024*1024);
+  assert.deepEqual(verifySpecificationMaterial(baseline),baseline.specification);
+  const old={...baseline,specification:readSpecificationMaterial(rest,'T-001')};
   assert.deepEqual(verifySpecificationMaterial(old),old.specification);
   assert.equal(inspectSpecificationDrift(old),null);
-  write(f.code,'code.js','after');
-  assert.deepEqual(createReviewPackage({root:f.code,baseline:old,checks}).specification,old.specification);
-  assert.throws(()=>captureReviewBaseline({root:f.code,specsRoot:f.specsRoot,identity,scope:['code.js'],requirements:[],
-    specification:{...f.selection,exclusions:'no'}}));
 });
 
 for(const mutation of ['requirements.md','design.md','tasks.md','test-cases.json','missing approval','unapproved','inventory','symlink','status symlink'])
