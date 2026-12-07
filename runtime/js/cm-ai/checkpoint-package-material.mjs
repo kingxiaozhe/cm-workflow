@@ -2,7 +2,6 @@
 // checkpoint transition, package link, receipt and completion prerequisite.
 import path from 'node:path';
 import {readReviewPackage} from './review-package.mjs';
-import {requirementsExcerptBytes} from './specification-material.mjs';
 import {digest,json,shape,need,hex,id,validIdentity,freeze,JOURNAL_PAYLOAD_LIMIT} from './effect-contract.mjs';
 
 const INVALID='checkpoint_package_material_invalid',STATE_LIMIT=16*1024*1024;
@@ -133,9 +132,9 @@ export function resolveCheckpointPackage(rawPayload,rawRecords,identity){return 
 
 // Conservative driver preflight. Real append validation additionally measures
 // the exact payload/envelope; this does not change any journal or review limit.
-export function checkpointPackageBudget({inlineBytes,packageBytes,reserve,enabled,referenced=false,excerptBytes=0}){return guarded(()=>{
-  must([inlineBytes,packageBytes,reserve,excerptBytes].every(v=>Number.isSafeInteger(v)&&v>=0)
-    &&excerptBytes<=packageBytes&&packageBytes<=inlineBytes&&reserve<JOURNAL_PAYLOAD_LIMIT&&typeof enabled==='boolean'&&typeof referenced==='boolean');
+export function checkpointPackageBudget({inlineBytes,packageBytes,reserve,enabled,referenced=false}){return guarded(()=>{
+  must([inlineBytes,packageBytes,reserve].every(v=>Number.isSafeInteger(v)&&v>=0)
+    &&packageBytes<=inlineBytes&&reserve<JOURNAL_PAYLOAD_LIMIT&&typeof enabled==='boolean'&&typeof referenced==='boolean');
   const budget=JOURNAL_PAYLOAD_LIMIT-reserve;
   // A package repeats in every later checkpoint unless archived once. The whole
   // state stays 16 MiB, so packages above the original 1 MiB record budget go to
@@ -143,10 +142,7 @@ export function checkpointPackageBudget({inlineBytes,packageBytes,reserve,enable
   // repeated through two review rounds overflows the state after the task
   // commit). Runs without archives keep that original inline budget and are
   // refused before develop is accepted, as before the record limit was raised.
-  // excerptBytes (the package's requirements excerpt, at most ~64 KiB escaped)
-  // is not charged to that original budget, so a package that fit inline before
-  // the excerpt existed still does; the real record limit always applies.
-  const inline=Math.max(0,Math.min(JOURNAL_PAYLOAD_LIMIT,INLINE_PACKAGE_LIMIT+excerptBytes)-reserve);
+  const inline=Math.max(0,Math.min(JOURNAL_PAYLOAD_LIMIT,INLINE_PACKAGE_LIMIT)-reserve);
   if(!enabled||!referenced&&inlineBytes<=inline)return freeze({fits:inlineBytes<=inline,material:false,bytes:inlineBytes,budget:inline});
   const bytes=inlineBytes-packageBytes+REFERENCE_ALLOWANCE,material=!referenced;
   return freeze({fits:bytes<=budget&&(!material||inlineBytes+MARKER_ALLOWANCE<=JOURNAL_PAYLOAD_LIMIT),material,bytes,budget});
@@ -157,8 +153,7 @@ export function checkpointStoragePlan({records:rawRecords,effectId,checkpoint:ra
   const binding=bindingValue(type,rawBinding);
   const payload={effectId,checkpoint,version:3,protocol:'cm-task-runner',type,...binding};
   // Invalid budgets are rejected even for legacy/small packages.
-  checkpointPackageBudget({inlineBytes:size(payload),packageBytes:checkpoint.reviewPackage?size(checkpoint.reviewPackage):0,reserve,enabled,
-    excerptBytes:requirementsExcerptBytes(checkpoint.reviewPackage)});
+  checkpointPackageBudget({inlineBytes:size(payload),packageBytes:checkpoint.reviewPackage?size(checkpoint.reviewPackage):0,reserve,enabled});
   if(!enabled||checkpoint.reviewPackage===null)return freeze({checkpoint,payloadFields:{}});
   const pkg=packageValue(checkpoint.reviewPackage,identity),effect=checkpointValue(checkpoint,effectId,pkg,identity);
   const ref=findReference(records,pkg,identity);
@@ -172,8 +167,7 @@ export function checkpointStoragePlan({records:rawRecords,effectId,checkpoint:ra
   if(!ref&&!source){
     must(size(payload)<=JOURNAL_PAYLOAD_LIMIT);return freeze({checkpoint,payloadFields:{}});
   }
-  const budget=checkpointPackageBudget({inlineBytes:size(payload),packageBytes:size(pkg),reserve,enabled,referenced:ref!==null,
-    excerptBytes:requirementsExcerptBytes(pkg)});
+  const budget=checkpointPackageBudget({inlineBytes:size(payload),packageBytes:size(pkg),reserve,enabled,referenced:ref!==null});
   must(budget.fits);
   if(ref){
     const stored={...checkpoint,reviewPackage:null},fields={packageRef:ref};

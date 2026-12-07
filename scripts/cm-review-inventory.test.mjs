@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
+import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,leanReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
 import {buildReviewPrompt,reviewInputFit} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 
@@ -536,29 +536,31 @@ test('a long requirements file is cut at a line or UTF-8 boundary and marked tru
   assert(Buffer.byteLength(lines.requirementsExcerpt)>64*1024-4096);
 });
 
-test('a review prompt that only fits without the requirements excerpt is presented without it',t=>{
+test('a package can drop the requirements excerpt: same code, resealed, and verified in the form it was reviewed in',t=>{
   const f=specificationFixture(t);
   f.writeSpec('requirements.md','# Requirements\n- AC-001: x\n'+'r'.repeat(70000)+'\n');f.approve();
   const baseline=f.capture();
   let body='',block=sha('seed');while(body.length<1000000){body+=block;block=sha(block);}
-  const promptData=(pkg,provider)=>JSON.parse(buildReviewPrompt(requestFor({invocationId:'review',identity,role:'reviewer',provider,
-    requestedModel:'fixture',contextId:'reviewer',payload:{reviewPackage:pkg,priorReview:null}}),provider).split('<cm-review-data-json>\n')[1]);
   write(f.code,'code.js',body.slice(0,1000000));
-  const large=createReviewPackage({root:f.code,baseline,checks});
-  assert(Object.hasOwn(large.specification,'requirementsExcerpt'));
-  // Codex takes at most 1 MiB: the delivery is still reviewable, without the excerpt.
-  const fit=reviewInputFit({reviewPackage:large,payload:{},provider:'codex'});
-  assert.equal(fit.fits,true);assert(fit.bytes>1024*1024-65592);
-  const shown=promptData(large,'codex').reviewPackage;
-  assert.equal(Object.hasOwn(shown.specification,'requirementsExcerpt'),false);
-  assert.equal(Object.hasOwn(shown.specification,'requirementsTruncated'),false);
-  assert.equal(shown.packageDigest,large.packageDigest);
-  assert.deepEqual(shown.specification.acceptanceCriteria,large.specification.acceptanceCriteria);
-  // A reviewer with room, and a smaller package, keep it.
-  assert.equal(promptData(large,'claude').reviewPackage.specification.requirementsExcerpt,large.specification.requirementsExcerpt);
-  write(f.code,'code.js','after');
-  const small=createReviewPackage({root:f.code,baseline,checks});
-  assert.equal(promptData(small,'codex').reviewPackage.specification.requirementsExcerpt,small.specification.requirementsExcerpt);
+  const full=createReviewPackage({root:f.code,baseline,checks}),lean=leanReviewPackage(full);
+  assert(Object.hasOwn(full.specification,'requirementsExcerpt'));
+  const {requirementsExcerpt,requirementsTruncated,...specification}=full.specification;
+  assert.deepEqual(lean.specification,specification);
+  assert.notEqual(lean.packageDigest,full.packageDigest);
+  assert.deepEqual({...lean,specification:null,packageDigest:null},{...full,specification:null,packageDigest:null});
+  assert.equal(readReviewPackage(lean).packageDigest,lean.packageDigest);
+  assert.equal(leanReviewPackage(lean),lean);
+  // Codex takes at most 1 MiB: only the lean form is reviewable here.
+  assert.equal(reviewInputFit({reviewPackage:full,payload:{},provider:'codex'}).fits,false);
+  const fit=reviewInputFit({reviewPackage:lean,payload:{},provider:'codex'});
+  assert.deepEqual({...fit,bytes:null},{fits:true,bytes:null,limit:1024*1024,reduced:false});
+  assert(fit.bytes>1024*1024-65592,'the excerpt is what would not fit');
+  for(const pkg of [full,lean])
+    assert.equal(verifyReviewPackage({root:f.code,baseline,checks,reviewPackage:pkg,expectedDigest:pkg.packageDigest}).outcome,'matched');
+  // A changed tree still mismatches whichever form was reviewed.
+  write(f.code,'code.js','other');
+  for(const pkg of [full,lean])
+    assert.throws(()=>verifyReviewPackage({root:f.code,baseline,checks,reviewPackage:pkg,expectedDigest:pkg.packageDigest}));
 });
 
 test('the requirements excerpt never pushes a specification that fit over the limit, and runs bound without it still verify',t=>{

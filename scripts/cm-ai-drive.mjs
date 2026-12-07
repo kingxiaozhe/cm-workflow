@@ -2,7 +2,6 @@
 import {SYMLINK_BASELINE_VERSION,assertDisjointEditPaths,assertRealParents,lstatOrMissing,readSymlinkRecord,resolveSymlinkTarget,
   projectedPathStat,symlinkRecord,validateSymlinkTargetText} from '../runtime/js/cm-ai/symlink-material.mjs';
 import {packageMaterialEligible,checkpointPackageBudget,INLINE_PACKAGE_LIMIT} from '../runtime/js/cm-ai/checkpoint-package-material.mjs';
-import {requirementsExcerptBytes} from '../runtime/js/cm-ai/specification-material.mjs';
 // cm-ai host 的单步驾驶员。PLAN 路径相对 PLAN 文件；命令仅在 codeProject 内执行。
 // 请求表来自 host-session.mjs operationNames（传输允许集）、host-conversation-execution.mjs
 // developer/check/verificationGate、host-workflow-capabilities.mjs QA/文档接线、
@@ -50,7 +49,7 @@ import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-contex
 import {inspectFixInvestigation} from '../runtime/js/cm-fix/investigation.mjs';
 import {readRunDefinition,assertCreatableRunId} from './cm-ai-run.mjs';
 import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
-import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
+import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage,leanReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {validateReviewResponses} from '../runtime/js/cm-ai/review-accounting.mjs';
@@ -556,15 +555,23 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
       }
       const projection=preview.exact?projectDevelopCheckpoint({preview,codeProject,attempt,value,projected,checks}):null;
       if(projection){
-        const {pkg}=projection,packageBytes=size(pkg);
-        const bytes=packageBytes+preview.restBytes+preview.resultBytes+projection.learningBytes
-          +FRAME_ALLOWANCE+CHECK_EVIDENCE_ALLOWANCE*checks.length;
-        const reserve=developCheckpointReserve({examinedPathsBytes:size(reviewPaths(pkg)),receiptsBytes:preview.receiptsBytes,
-          callsBytes:preview.callsBytes+1024,writebackBytes:1024});
         const enabled=preview.packageMaterialEnabled===true;
-        // Same budget as the runner (checkpointPackageBudget), archive or not.
-        const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes,reserve,enabled,excerptBytes:requirementsExcerptBytes(pkg),
-          referenced:enabled&&preview.archivedPackageDigests.includes(pkg.packageDigest)});
+        const measure=pkg=>{
+          const packageBytes=size(pkg);
+          const bytes=packageBytes+preview.restBytes+preview.resultBytes+projection.learningBytes
+            +FRAME_ALLOWANCE+CHECK_EVIDENCE_ALLOWANCE*checks.length;
+          const reserve=developCheckpointReserve({examinedPathsBytes:size(reviewPaths(pkg)),receiptsBytes:preview.receiptsBytes,
+            callsBytes:preview.callsBytes+1024,writebackBytes:1024});
+          // Same budget as the runner (checkpointPackageBudget), archive or not.
+          const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes,reserve,enabled,
+            referenced:enabled&&preview.archivedPackageDigests.includes(pkg.packageDigest)});
+          return {pkg,packageBytes,bytes,reserve,capacity};
+        };
+        // Like the runner: a delivery that only fits without the requirements
+        // excerpt is delivered without it, so only that form can refuse it.
+        let measured=measure(projection.pkg);
+        if(!measured.capacity.fits)measured=measure(leanReviewPackage(projection.pkg));
+        const {pkg,packageBytes,bytes,reserve,capacity}=measured;
         const budget=capacity.budget;
         if(!capacity.fits){
           const largest=pkg.changes.filter(change=>change.after).map(change=>change.after).sort((a,b)=>b.size-a.size).slice(0,3)

@@ -13,7 +13,7 @@ import {claudePreflightMatches,claudeReviewArgs,claudeReviewFingerprint} from '.
 import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/worker-claude-developer.mjs';
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildReviewPrompt,buildReducedReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 import {buildDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
@@ -105,6 +105,15 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'cf68945ca37bd1e3c98f98531db2836e8e27fd1a4c5701acb6299d6261807c19',
     'b2733024de57db11da57d6496bd0305453427736b9366709dc2c84b096ab8073'
   ];
+  // The fallback wording (used when the current instructions would not fit) is
+  // byte for byte the prompt that preceded the specification-boundary rule.
+  const before=['1fa72b2c335785e31acd5e40b1e40809164c733ab5f478da2e42624175a9b2c0',
+    'f79ec21a0fa0285a69d5a22affecb76e9810ff1f6bc22fa20b8706e91867e54e',
+    '3c673b122469ccac02c7a7db2b77ff5a6cbf1d135020975b73795a48b742db44'];
+  for(const provider of ['codex','claude']){
+    const request=reviewRequest(provider,{enabled:false});
+    assert.deepEqual([null,EXECUTION_POLICY_V1,EXECUTION_POLICY_V2].map(policy=>sha(buildReducedReviewPrompt(request,provider,policy))),before);
+  }
   assert.deepEqual(legacy,{review:[...review,...review],
     developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
@@ -593,6 +602,9 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     assert.equal(sha(prompt),hash,`${provider} ${label}`);
     assert.match(prompt,/Then review the entire package/);
     assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
+    assert.equal(sha(buildReducedReviewPrompt(request,provider,policy)),{full:'784be2af6248dcaba3afe98d95e58ab582047e191535bd6c0731d2857632650c',
+      v1:'7d07e9907f1e35a97b4029aa592b39fb45829cfd44f3c60c383ffad224d18544',
+      'delta-v2':'2a62bb44057a79243fef668aef33a4f737f6f77b32a85875c991f328faff74b0'}[label],`${provider} ${label} fallback`);
   }
 });
 

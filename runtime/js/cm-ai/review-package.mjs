@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import { digest } from './contracts.mjs';
-import {captureSpecificationMaterial,readSpecificationMaterial,verifySpecificationMaterial} from './specification-material.mjs';
+import {captureSpecificationMaterial,readSpecificationMaterial,verifySpecificationMaterial,leanSpecificationMaterial} from './specification-material.mjs';
 import {resolveCodeProjects,validateCodeProjectPaths,
   codeProjectInstructionPaths,assertCodeProjectSelections} from './code-projects.mjs';
 import {identifyApprovedBootstrapFeature} from './bootstrap-feature.mjs';
@@ -921,6 +921,18 @@ export function createReviewPackage(options) {
   return assemblePackage(context,packageSnapshot(context.root,context.b,context.policy),v.checks,
     Object.hasOwn(v,'handoffPath')?()=>readHandoffSnapshot(v.handoffPath):null);
 }
+// The same package without the requirements excerpt, resealed. The runner
+// delivers this form when the full package would not fit a size budget;
+// verification rebuilds whichever form the reviewed package has.
+export function leanReviewPackage(pkg){
+  if(!Object.hasOwn(pkg,'specification'))return pkg;
+  const specification=leanSpecificationMaterial(pkg.specification);
+  if(specification===pkg.specification)return pkg;
+  const {packageDigest,...body}=pkg;
+  return sealed({...body,specification},'packageDigest');
+}
+const inReviewedForm=(current,reviewed)=>Object.hasOwn(reviewed,'specification')
+  &&!Object.hasOwn(reviewed.specification,'requirementsExcerpt')?leanReviewPackage(current):current;
 // Read-only: the package the current tree would give once the listed scope files
 // are replaced ({path,contentBase64,mode}, or contentBase64 null to delete),
 // assembled by the same code as createReviewPackage. Nothing is written. The
@@ -1042,8 +1054,8 @@ export function verifyReviewPackage(options) {
   need(Object.hasOwn(v.reviewPackage,'specification')===Object.hasOwn(v.baseline,'specification'),'package_mismatch');
   need(Object.hasOwn(v.reviewPackage,'handoff')===Object.hasOwn(v,'handoffPath'),'package_mismatch');
   need(digest(v.reviewPackage.ignorePolicy??null)===digest(v.baseline.ignorePolicy??null),'package_mismatch');
-  let current=createReviewPackage({root:v.root,baseline:v.baseline,checks:v.checks,
-    ...(Object.hasOwn(v,'handoffPath')?{handoffPath:v.handoffPath}:{})});
+  let current=inReviewedForm(createReviewPackage({root:v.root,baseline:v.baseline,checks:v.checks,
+    ...(Object.hasOwn(v,'handoffPath')?{handoffPath:v.handoffPath}:{})}),v.reviewPackage);
   // Rebuild the historical representation for legacy receipts, without rewriting them.
   if(v.reviewPackage.version===1&&!Object.hasOwn(v.reviewPackage,'unchangedScope')){
     const {unchangedScope,packageDigest,...legacy}=current;
@@ -1063,8 +1075,8 @@ export function verifyCompletionReviewPackage(options) {
   need(Object.hasOwn(v.reviewPackage,'specification')===Object.hasOwn(v.baseline,'specification'),'package_mismatch');
   need(Object.hasOwn(v.reviewPackage,'handoff')===Object.hasOwn(v,'handoffPath'),'package_mismatch');
   need(digest(v.reviewPackage.ignorePolicy??null)===digest(v.baseline.ignorePolicy??null),'package_mismatch');
-  let current=createReviewPackage({root:v.root,baseline:v.baseline,checks:v.checks,
-    ...(Object.hasOwn(v,'handoffPath')?{handoffPath:v.handoffPath}:{})});
+  let current=inReviewedForm(createReviewPackage({root:v.root,baseline:v.baseline,checks:v.checks,
+    ...(Object.hasOwn(v,'handoffPath')?{handoffPath:v.handoffPath}:{})}),v.reviewPackage);
   if(v.reviewPackage.version===1&&!Object.hasOwn(v.reviewPackage,'unchangedScope')){
     const {unchangedScope,packageDigest,...legacy}=current;
     current=sealed(legacy,'packageDigest');

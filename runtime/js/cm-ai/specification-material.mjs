@@ -18,18 +18,12 @@ const DESIGN_LIMIT=64*1024;
 // specification that fit before, and runs bound without it compare as before.
 const REQUIREMENTS_LIMIT=64*1024,MATERIAL_LIMIT=2*1024*1024,LINE_SEARCH=4096;
 const EXCERPT_FIELDS=['requirementsExcerpt','requirementsTruncated'];
-// What the excerpt adds to a serialized package, and the same package without
-// it. Budgets that predate the excerpt use these so a delivery that fit before
-// still fits: the review prompt drops the excerpt when it would not fit, and
-// the inline checkpoint budget is not charged for it.
-export function withoutRequirementsExcerpt(pkg){
-  const specification=pkg?.specification;
-  if(!specification||!EXCERPT_FIELDS.some(key=>Object.hasOwn(specification,key)))return pkg;
-  return {...pkg,specification:Object.fromEntries(Object.entries(specification).filter(([key])=>!EXCERPT_FIELDS.includes(key)))};
-}
-export function requirementsExcerptBytes(pkg){
-  const lean=withoutRequirementsExcerpt(pkg);
-  return lean===pkg?0:Buffer.byteLength(JSON.stringify(pkg))-Buffer.byteLength(JSON.stringify(lean));
+// The same material without the excerpt. A review package carries the excerpt
+// only when the delivery still fits every size budget with it; otherwise the
+// package takes this form, byte for byte what it was before the excerpt existed.
+export function leanSpecificationMaterial(specification){
+  if(!EXCERPT_FIELDS.some(key=>Object.hasOwn(specification,key)))return specification;
+  return freeze(Object.fromEntries(Object.entries(specification).filter(([key])=>!EXCERPT_FIELDS.includes(key))));
 }
 function utf8Prefix(text,limit){
   const bytes=Buffer.from(text,'utf8');

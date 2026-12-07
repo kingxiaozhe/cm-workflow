@@ -18,13 +18,13 @@ const DRIVER=R+'/scripts/cm-ai-drive.mjs',REVIEWER=R+'/scripts/fixtures/codex-re
 const developValue={outcome:'implemented',application:{status:'no_relevant_lesson',note:null},retrospective:{status:'no_new_lesson',candidates:[],reason:null}};
 const policy={version:2,development:'conversation',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
 const big=(seed,bytes)=>'export const seed = "'+seed+'";\n'+('// '+seed+' '+'y'.repeat(80)+'\n').repeat(Math.ceil(bytes/90));
-function scenario(fileBytes,check){
+function scenario(fileBytes,check,requirementsText='# B1\n'){
   assert.equal(JOURNAL_PAYLOAD_LIMIT,4*1024*1024);
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-review-input-')));
   const specsDir=path.join(root,'specs'),codeProject=path.join(root,'app'),feature='1.work',scope=['target.mjs','data.mjs'];
   const identity={repositoryId:'review-input',runId:'review-input-'+fileBytes,taskId:'T-001',attempt:1};
   fs.mkdirSync(path.join(specsDir,feature),{recursive:true});fs.mkdirSync(codeProject);
-  for(const name of ['requirements.md','design.md'])fs.writeFileSync(path.join(specsDir,feature,name),'# B1\n');
+  fs.writeFileSync(path.join(specsDir,feature,'requirements.md'),requirementsText);fs.writeFileSync(path.join(specsDir,feature,'design.md'),'# B1\n');
   fs.writeFileSync(path.join(specsDir,feature,'tasks.md'),'- [ ] T-001: b1\n');
   fs.writeFileSync(path.join(specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:[feature],specFiles:buildManifest(specsDir)}));
   fs.writeFileSync(path.join(codeProject,'requirements.md'),'# B1\n');fs.writeFileSync(path.join(codeProject,'target.mjs'),'export const v = 1;\n');fs.writeFileSync(path.join(codeProject,'data.mjs'),'export const d = 1;\n');
@@ -89,3 +89,20 @@ test('a package above the original 1 MiB inline budget that the review can take 
   assert.equal(readRunnerHistory(list,list[0].payload.config,3).state.state,'fixture_completed');
   assert.match(fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8'),/\[x\] T-001/);
 }));
+
+// 需求原文摘录只在放得下时随审查包走：带上它就超过 Codex 审查输入上限的交付，改用不带摘录的
+// 审查包照常送审并完成，体积与摘录出现之前一致；存档能按不带摘录的形式重放。
+test('a delivery that only fits the review without the requirements excerpt is delivered without it and completes',()=>scenario(505000,({drive,plan,out,rows,reviewer})=>{
+  reviewer('approved');
+  let state=out(drive(plan({}),'advance'));
+  assert.notEqual(state.code,'develop_package_too_large',state.reason);
+  for(let i=0;i<3&&!['approved','fixture_completed'].includes(state.state);i++)
+    state=out(drive(plan({mode:'resume',...(state.packageDigest?{packageDigest:state.packageDigest}:{})}),state.state==='awaiting_review'?'decision':'advance'));
+  if(state.state!=='fixture_completed')state=out(drive(plan({mode:'resume',packageDigest:state.packageDigest}),'complete'));
+  assert.equal(state.state,'fixture_completed');
+  const list=rows(),init=list.find(row=>row.payload.type==='init').payload;
+  assert(Buffer.byteLength(init.baseline.specification.requirementsExcerpt)>60000,'the run is bound to the excerpt');
+  const packages=list.map(row=>row.payload.checkpoint?.reviewPackage).filter(Boolean);
+  assert(packages.length>0&&packages.every(pkg=>!Object.hasOwn(pkg.specification,'requirementsExcerpt')),'every stored package is the lean form');
+  assert.equal(readRunnerHistory(list,init.config,3).state.state,'fixture_completed');
+},'# B1\n- AC-001: b1\n'+('- 明确不做: '+'r'.repeat(88)+'\n').repeat(700)));
