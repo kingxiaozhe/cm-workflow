@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
-import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildReviewPrompt,reviewInputFit} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 
 const identity={repositoryId:'fixture',runId:'inventory',taskId:'T-001',attempt:1};
 const checks=[{id:'fixture',command:['node','fixture.mjs'],outcome:'passed',exitCode:0,evidence:'synthetic check'}];
@@ -509,6 +509,7 @@ test('approved specification carries the requirements text to the reviewer as re
     const reviewPrompt=buildReviewPrompt(requestFor({invocationId:'review',identity,role:'reviewer',provider,requestedModel:'fixture',contextId:'reviewer',
       payload:{reviewPackage:pkg,priorReview:null}}),provider);
     assert.match(reviewPrompt,/Its requirementsExcerpt, when present, is the approved requirements text/);
+    assert.match(reviewPrompt,/a statement that may continue past the cut excludes nothing/);
     assert.equal(JSON.parse(reviewPrompt.split('<cm-review-data-json>\n')[1]).reviewPackage.specification.requirementsExcerpt,text);
   }
   for(const invalid of [{requirementsExcerpt:42},{requirementsExcerpt:'x'.repeat(64*1024+1)},{requirementsTruncated:false},
@@ -518,13 +519,46 @@ test('approved specification carries the requirements text to the reviewer as re
   }
 });
 
-test('a long requirements file is cut at a UTF-8 boundary and marked truncated',t=>{
+test('a long requirements file is cut at a line or UTF-8 boundary and marked truncated',t=>{
   const f=specificationFixture(t);
+  // One line longer than the limit: cut inside it, on a character boundary.
   f.writeSpec('requirements.md','# Requirements\n- AC-001: x\n'+'需'.repeat(30000));f.approve();
   const {requirementsExcerpt,requirementsTruncated}=f.capture().specification;
   assert.equal(requirementsTruncated,true);
   assert(Buffer.byteLength(requirementsExcerpt)<=64*1024&&Buffer.byteLength(requirementsExcerpt)>64*1024-3);
   assert(!requirementsExcerpt.includes('�'));
+  // Ordinary lines: cut after the last whole line, never mid-statement.
+  const text='# Requirements\n- AC-001: x\n'+'- 明确不做：自动重试以外的恢复手段。自动重试必须支持。\n'.repeat(1200);
+  f.writeSpec('requirements.md',text);f.approve();
+  const lines=f.capture().specification;
+  assert.equal(lines.requirementsTruncated,true);
+  assert(text.startsWith(lines.requirementsExcerpt)&&lines.requirementsExcerpt.endsWith('必须支持。\n'));
+  assert(Buffer.byteLength(lines.requirementsExcerpt)>64*1024-4096);
+});
+
+test('a review prompt that only fits without the requirements excerpt is presented without it',t=>{
+  const f=specificationFixture(t);
+  f.writeSpec('requirements.md','# Requirements\n- AC-001: x\n'+'r'.repeat(70000)+'\n');f.approve();
+  const baseline=f.capture();
+  let body='',block=sha('seed');while(body.length<1000000){body+=block;block=sha(block);}
+  const promptData=(pkg,provider)=>JSON.parse(buildReviewPrompt(requestFor({invocationId:'review',identity,role:'reviewer',provider,
+    requestedModel:'fixture',contextId:'reviewer',payload:{reviewPackage:pkg,priorReview:null}}),provider).split('<cm-review-data-json>\n')[1]);
+  write(f.code,'code.js',body.slice(0,1000000));
+  const large=createReviewPackage({root:f.code,baseline,checks});
+  assert(Object.hasOwn(large.specification,'requirementsExcerpt'));
+  // Codex takes at most 1 MiB: the delivery is still reviewable, without the excerpt.
+  const fit=reviewInputFit({reviewPackage:large,payload:{},provider:'codex'});
+  assert.equal(fit.fits,true);assert(fit.bytes>1024*1024-65592);
+  const shown=promptData(large,'codex').reviewPackage;
+  assert.equal(Object.hasOwn(shown.specification,'requirementsExcerpt'),false);
+  assert.equal(Object.hasOwn(shown.specification,'requirementsTruncated'),false);
+  assert.equal(shown.packageDigest,large.packageDigest);
+  assert.deepEqual(shown.specification.acceptanceCriteria,large.specification.acceptanceCriteria);
+  // A reviewer with room, and a smaller package, keep it.
+  assert.equal(promptData(large,'claude').reviewPackage.specification.requirementsExcerpt,large.specification.requirementsExcerpt);
+  write(f.code,'code.js','after');
+  const small=createReviewPackage({root:f.code,baseline,checks});
+  assert.equal(promptData(small,'codex').reviewPackage.specification.requirementsExcerpt,small.specification.requirementsExcerpt);
 });
 
 test('the requirements excerpt never pushes a specification that fit over the limit, and runs bound without it still verify',t=>{

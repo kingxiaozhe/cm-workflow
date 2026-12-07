@@ -16,12 +16,28 @@ const DESIGN_LIMIT=64*1024;
 // a keyword extraction. It is bounded on its own: the rest of the material keeps
 // the 2 MiB limit it was approved under, so adding the excerpt never rejects a
 // specification that fit before, and runs bound without it compare as before.
-const REQUIREMENTS_LIMIT=64*1024,MATERIAL_LIMIT=2*1024*1024;
+const REQUIREMENTS_LIMIT=64*1024,MATERIAL_LIMIT=2*1024*1024,LINE_SEARCH=4096;
 const EXCERPT_FIELDS=['requirementsExcerpt','requirementsTruncated'];
+// What the excerpt adds to a serialized package, and the same package without
+// it. Budgets that predate the excerpt use these so a delivery that fit before
+// still fits: the review prompt drops the excerpt when it would not fit, and
+// the inline checkpoint budget is not charged for it.
+export function withoutRequirementsExcerpt(pkg){
+  const specification=pkg?.specification;
+  if(!specification||!EXCERPT_FIELDS.some(key=>Object.hasOwn(specification,key)))return pkg;
+  return {...pkg,specification:Object.fromEntries(Object.entries(specification).filter(([key])=>!EXCERPT_FIELDS.includes(key)))};
+}
+export function requirementsExcerptBytes(pkg){
+  const lean=withoutRequirementsExcerpt(pkg);
+  return lean===pkg?0:Buffer.byteLength(JSON.stringify(pkg))-Buffer.byteLength(JSON.stringify(lean));
+}
 function utf8Prefix(text,limit){
   const bytes=Buffer.from(text,'utf8');
   if(bytes.length<=limit)return {excerpt:text,truncated:false};
   let end=limit;while(end>0&&(bytes[end]&0xc0)===0x80)end--;
+  // Prefer whole lines, so the cut does not leave half a statement behind.
+  const line=bytes.lastIndexOf(0x0a,end-1);
+  if(line>=end-LINE_SEARCH)end=line+1;
   return {excerpt:bytes.subarray(0,end).toString('utf8'),truncated:true};
 }
 const filenames=['requirements.md','design.md','tasks.md','test-cases.json'];

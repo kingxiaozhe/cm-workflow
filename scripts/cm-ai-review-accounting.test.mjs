@@ -101,9 +101,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    'e55f17f29258126534b761b95c06b1b5e06549e81f1e37a98493533228aa72b0',
-    '2f208f5787b0c0db0569b2308c77e21f99e8675cea0b325233d1dbd739026e25',
-    '2d2ac2aca41394ca5a2df4a84dc2e21e085dee7c5bb3d3553d3f3bb373e2810b'
+    '6f709f92d72ef4ca3c936953d7bcd197d2ccdc46c34daa14463cbb3797b16131',
+    'cf68945ca37bd1e3c98f98531db2836e8e27fd1a4c5701acb6299d6261807c19',
+    'b2733024de57db11da57d6496bd0305453427736b9366709dc2c84b096ab8073'
   ];
   assert.deepEqual(legacy,{review:[...review,...review],
     developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
@@ -578,9 +578,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'d8c7247ea7dc4955e582318bbb139dd81961e8f19cd95c27ddb014488e689e23'],
-    ['v1',EXECUTION_POLICY_V1,1,'d1271dc555d089144223279201bc926005ada8ad4aadeff4e3a7789e9f340f8a'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'ea8f22ca13b365a31b601544d39d1a4055a2df9f5289bc1b988e047db138a02f'],
+    ['full',null,undefined,'4e6423c099171762599c03754f6acc92dd094b81bf88e4c5bb08501325efeee4'],
+    ['v1',EXECUTION_POLICY_V1,1,'c574bd844ce860145233a36879f5a0658a1d28dd4124871cc2c5fcd5728301bd'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'f63d12f556814a865c8f490b1b73d9096688cf42b7346ff7482c692b938cc88b'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -640,11 +640,12 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
     const request=developerRequest(provider),prompt=buildDeveloperPrompt(request,provider);
     assert(prompt.includes('Review accounting v1: also return reviewResponses.'));
     // A prior finding that needs a specification-excluded condition is disputed, not fixed with defensive code.
-    assert(prompt.includes('may be answered disputed, quoting the boundary in change; add no code that defends against the excluded condition.'));
+    assert(prompt.includes('may be answered disputed instead, quoting the boundary in change. For that finding this replaces every instruction to resolve or fix it: change no code and add no test or defence for the excluded condition.'));
+    assert(prompt.includes('When every prior P0–P2 finding is disputed, deliver the code unchanged with outcome implemented'));
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'a1344f8142ae0e3cd25355f9532802d10065e89dd9eef392e066e4790090f117',provider);
+    assert.equal(sha(prompt),'bfefd81ca72d07199c44c55a3899c4932453c39d719236d38ea5cf6955d88b2d',provider);
   }
 });
 

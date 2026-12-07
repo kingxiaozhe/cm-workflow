@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {digest,JOURNAL_PAYLOAD_LIMIT,failureCode} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {packageMaterialEligible,packageMaterialReference,resolveCheckpointPackage,checkpointStoragePlan,checkpointPackageBudget} from '../runtime/js/cm-ai/checkpoint-package-material.mjs';
 
@@ -195,6 +196,27 @@ test('r2 failed develop retaining an inline (unarchived) r1 package stays inline
   // 当前轮待审的开发检查点仍是合法来源：照常存档，修复不放过本该存档的大包
   const fresh=frame(pkg(700000,nextIdentity),'develop-2','develop','awaiting_review',nextIdentity);fresh.receiptPadding='p'.repeat(100000);
   assert.deepEqual(checkpointStoragePlan({records,effectId:'develop-2',checkpoint:fresh,identity:nextIdentity,enabled:true,reserve}).payloadFields,{packageMaterial:true});
+});
+
+test('the requirements excerpt is not charged to the original inline budget, and every budget caller passes it',()=>{
+  const reserve=272125,inline=1024*1024-reserve,excerpt=65592;
+  const base={packageBytes:700000,reserve,enabled:false};
+  // The same package without its excerpt fit before; with it, it still fits.
+  assert.equal(checkpointPackageBudget({...base,inlineBytes:inline}).fits,true);
+  assert.equal(checkpointPackageBudget({...base,inlineBytes:inline+excerpt}).fits,false);
+  assert.deepEqual(checkpointPackageBudget({...base,inlineBytes:inline+excerpt,excerptBytes:excerpt}),
+    {fits:true,material:false,bytes:inline+excerpt,budget:inline+excerpt});
+  assert.equal(checkpointPackageBudget({...base,inlineBytes:inline+excerpt+1,excerptBytes:excerpt}).fits,false);
+  // The real record limit still applies whatever the excerpt size.
+  assert.equal(checkpointPackageBudget({inlineBytes:JOURNAL_PAYLOAD_LIMIT,packageBytes:JOURNAL_PAYLOAD_LIMIT,reserve:1,enabled:false,
+    excerptBytes:JOURNAL_PAYLOAD_LIMIT}).fits,false);
+  for(const excerptBytes of [-1,1.5,700001])assert.throws(()=>checkpointPackageBudget({...base,inlineBytes:inline,excerptBytes}),invalid);
+  const read=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8');
+  for(const [file,count] of [['../runtime/js/cm-ai/task-runner.mjs',1],['./cm-ai-drive.mjs',1],['../runtime/js/cm-ai/checkpoint-package-material.mjs',2]]){
+    const calls=read(file).split('checkpointPackageBudget({').slice(1).filter(call=>!call.startsWith('inlineBytes,packageBytes,reserve,enabled,referenced'));
+    assert.equal(calls.length,count,file);
+    for(const call of calls)assert.match(call.slice(0,400),/excerptBytes:requirementsExcerptBytes\(/,file);
+  }
 });
 
 test('a package above the original record limit cannot be admitted by material storage and no reserve is changed',()=>{

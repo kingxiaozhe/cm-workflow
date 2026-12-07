@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
-  readSpecificationRebind} from './specification-material.mjs';
+  readSpecificationRebind,requirementsExcerptBytes} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
 import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
@@ -1882,6 +1882,7 @@ export function createTaskRunner(options) {
         // One budget for both: without a material archive the package repeats in
         // every later checkpoint, so it keeps the original inline budget.
         const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes:size(reviewPackage),reserve,enabled,
+          excerptBytes:requirementsExcerptBytes(reviewPackage),
           referenced:enabled&&packageMaterialReference(journal,reviewPackage,{...config.identity,attempt})!==null});
         const budget=capacity.budget;
         const reviewer=reviewers.find(candidate=>candidate.allowed&&candidate.available);

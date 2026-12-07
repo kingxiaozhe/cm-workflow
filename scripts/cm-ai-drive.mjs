@@ -2,6 +2,7 @@
 import {SYMLINK_BASELINE_VERSION,assertDisjointEditPaths,assertRealParents,lstatOrMissing,readSymlinkRecord,resolveSymlinkTarget,
   projectedPathStat,symlinkRecord,validateSymlinkTargetText} from '../runtime/js/cm-ai/symlink-material.mjs';
 import {packageMaterialEligible,checkpointPackageBudget,INLINE_PACKAGE_LIMIT} from '../runtime/js/cm-ai/checkpoint-package-material.mjs';
+import {requirementsExcerptBytes} from '../runtime/js/cm-ai/specification-material.mjs';
 // cm-ai host 的单步驾驶员。PLAN 路径相对 PLAN 文件；命令仅在 codeProject 内执行。
 // 请求表来自 host-session.mjs operationNames（传输允许集）、host-conversation-execution.mjs
 // developer/check/verificationGate、host-workflow-capabilities.mjs QA/文档接线、
@@ -562,7 +563,7 @@ export function preflightDevelopDeliveries({deliveries,answersRoot,codeProject,s
           callsBytes:preview.callsBytes+1024,writebackBytes:1024});
         const enabled=preview.packageMaterialEnabled===true;
         // Same budget as the runner (checkpointPackageBudget), archive or not.
-        const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes,reserve,enabled,
+        const capacity=checkpointPackageBudget({inlineBytes:bytes,packageBytes,reserve,enabled,excerptBytes:requirementsExcerptBytes(pkg),
           referenced:enabled&&preview.archivedPackageDigests.includes(pkg.packageDigest)});
         const budget=capacity.budget;
         if(!capacity.fits){

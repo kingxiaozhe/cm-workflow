@@ -22,7 +22,7 @@ const INPUT_LIMIT=1048576,marker='\n<cm-review-data-json>\n';
 // Re-pinned deliberately when the verdict rules required a concrete reachable input for every P0-P2 finding (bd972a8),
 // and again when they capped findings that need a specification-excluded condition at P3
 // and pointed the reviewer at the approved requirements text (requirementsExcerpt).
-const LEGACY_PREFIX_SHA='48dcfbbc891e9bc9be465f4f140c5198f30b35f69035325de2f79dded3f8ed8e';
+const LEGACY_PREFIX_SHA='84796a7de41d29d70a5da6cc0460deb3e25adac1b56cc9dca9ab1eeea1c4df1d';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const checks=[{id:'unit',command:['node','synthetic-unit.mjs'],outcome:'passed',exitCode:0,evidence:'Synthetic unit evidence, not a command execution'},
   {id:'boundary',command:['node','synthetic-boundary.mjs'],outcome:'passed',exitCode:0,evidence:'Synthetic boundary evidence, not a provider call'}];
