@@ -628,8 +628,9 @@ import {fileURLToPath} from 'node:url';
 const [root,secrets,source,packageUrl]=process.argv.slice(1);
 const watched=new Set(JSON.parse(secrets).map(p=>path.join(root,p)));
 // Each hit is written at once, synchronously, so an open from a late callback
-// (a timer, beforeExit or exit handler) still reaches the parent.
-const report=line=>fs.writeSync(1,line+'\\n');
+// (a timer, beforeExit or exit handler) still reaches the parent. Reports use
+// their own pipe (fd 3), so nothing the scanner prints can merge into them.
+const report=line=>fs.writeSync(3,'\\n'+line+'\\n');
 const seen=p=>{
   if(typeof p==='number'||p===undefined||p===null)return;
   // Node treats a string as a plain path even when it starts with file:.
@@ -654,9 +655,9 @@ const REVIEW_PACKAGE_URL=new URL('../runtime/js/cm-ai/review-package.mjs',import
 // The scenario runs in the child: it must be self-contained, using only its argument.
 function countSecretOpens(root,secrets,scenario){
   const result=spawnSync(process.execPath,['--input-type=module','-e',OPEN_COUNTER,root,JSON.stringify(secrets),String(scenario),REVIEW_PACKAGE_URL],
-    {encoding:'utf8',timeout:60_000});
-  const lines=(result.stdout??'').split('\n').filter(Boolean);
-  assert.ok(result.status===0&&lines.includes('DONE'),
+    {encoding:'utf8',timeout:60_000,stdio:['ignore','pipe','pipe','pipe']});
+  const lines=(result.output?.[3]??'').split('\n').filter(Boolean);
+  assert.ok(!result.error&&result.status===0&&lines.includes('DONE'),
     `the counted scenario did not finish: status=${result.status} signal=${result.signal} error=${result.error?.code??'none'}\n${result.stderr}${result.stdout}`);
   // Opens reported after DONE (late callbacks) count the same as earlier ones.
   return lines.filter(line=>line.startsWith('OPEN ')).map(line=>JSON.parse(line.slice(5)));
