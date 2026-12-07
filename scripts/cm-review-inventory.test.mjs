@@ -11,6 +11,25 @@ import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBase
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
 import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 
+// syncBuiltinESMExports syncs every builtin, so an unsynced mock left on any
+// builtin would leak into its named bindings. Refuse instead. Some builtins warn
+// once on load (deprecated or experimental); those warnings are muted while the
+// whole set loads, so none has to be left out of the check.
+const ALL_BUILTINS=await (async()=>{
+  const emitWarning=process.emitWarning;process.emitWarning=()=>{};
+  let loaded;
+  try{
+    loaded=await Promise.all(builtinModules
+      .map(name=>name.startsWith('node:')?name:`node:${name}`)
+      .map(async name=>[name,createRequire(import.meta.url)(name),await import(name)]));
+  }finally{process.emitWarning=emitWarning;}
+  // Loading the set changes some exports (the muted emitWarning, domain replacing
+  // a process method). This runs before the first test() is registered, so no
+  // test can have mocked anything yet and one sync here is safe.
+  syncBuiltinESMExports();
+  return loaded;
+})();
+
 const identity={repositoryId:'fixture',runId:'inventory',taskId:'T-001',attempt:1};
 const checks=[{id:'fixture',command:['node','fixture.mjs'],outcome:'passed',exitCode:0,evidence:'synthetic check'}];
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -628,26 +647,12 @@ test('committed environment placeholders are inventoried while real secret files
 const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open','openAsBlob']
   .filter(name=>typeof fs[name]==='function');
 const PROMISE_OPENERS=['open','readFile'];
-// syncBuiltinESMExports syncs every builtin, so an unsynced mock left on any
-// builtin would leak into its named bindings. Refuse instead. Some builtins warn
-// once on load (deprecated or experimental); those warnings are muted while the
-// whole set loads, so none has to be left out of the check.
-const ALL_BUILTINS=await (async()=>{
-  const emitWarning=process.emitWarning;process.emitWarning=()=>{};
-  let loaded;
-  try{
-    loaded=await Promise.all(builtinModules.filter(name=>!name.startsWith('_'))
-      .map(name=>name.startsWith('node:')?name:`node:${name}`)
-      .map(async name=>[name,createRequire(import.meta.url)(name),await import(name)]));
-  }finally{process.emitWarning=emitWarning;}
-  // Loading the set changes some exports (the muted emitWarning, domain replacing
-  // a process method). Nothing is mocked while this file loads, so one sync is safe.
-  syncBuiltinESMExports();
-  return loaded;
-})();
+
+// Only functions are compared: mocks replace methods, while data exports such as
+// process._eventsCount change on their own as the runner adds listeners.
 function assertBuiltinsSynced(){
   for(const [name,cjs,esm] of ALL_BUILTINS)for(const key of Object.keys(esm))
-    if(key!=='default'&&esm[key]!==cjs[key])throw Error(`${name}.${key} has an unsynced mock; restore it before counting opens`);
+    if(key!=='default'&&esm[key]!==cjs[key]&&[esm[key],cjs[key]].some(value=>typeof value==='function'))throw Error(`${name}.${key} has an unsynced mock; restore it before counting opens`);
 }
 function secretOpens(root,secrets,fn){
   const watched=new Set(secrets.map(p=>path.join(root,p))),opened=[];
@@ -701,7 +706,8 @@ test('the .env open counter sees opens through named fs and fs/promises imports'
 });
 
 test('the .env open counter refuses to run over an unsynced builtin mock',t=>{
-  for(const [target,name,label] of [[path,'join','node:path.join'],[url,'fileURLToPath','node:url.fileURLToPath'],[fs,'statSync','node:fs.statSync'],[createRequire(import.meta.url)('node:punycode'),'encode','node:punycode.encode']]){
+  for(const [target,name,label] of [[path,'join','node:path.join'],[url,'fileURLToPath','node:url.fileURLToPath'],[fs,'statSync','node:fs.statSync'],[createRequire(import.meta.url)('node:punycode'),'encode','node:punycode.encode'],
+    [createRequire(import.meta.url)('node:_http_common'),'prepareError','node:_http_common.prepareError']]){
     const mocked=t.mock.method(target,name,()=>{});
     assert.throws(()=>secretOpens(os.tmpdir(),['.env'],()=>{}),new RegExp(`${label.replace('.','\\.')} has an unsynced mock`));
     mocked.mock.restore();
