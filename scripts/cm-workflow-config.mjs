@@ -283,8 +283,38 @@ function requireString(value,location,choices=null){
   if(choices&&!choices.has(value))throw new ConfigError(`${location} must be one of: ${[...choices].sort().join(', ')}`);
 }
 
+const WORKTREE_FIELDS=new Set(['copy','setup','timeout_seconds']);
+const DEFAULT_WORKTREE_TIMEOUT=600;
+
+function isWorktreeCopyPath(value){
+  return typeof value==='string'&&value.trim()!==''&&!value.includes('\0')&&!value.includes('\\')
+    &&value.split('/').every(segment=>segment!==''&&segment!=='.'&&segment!=='..');
+}
+
+// Both the project file and the frozen batch use the same bounds and path rules.
+function validateWorktreeOptions(copy,setup,timeout,location,timeoutField){
+  if(!Array.isArray(copy)||copy.length>32||!copy.every(isWorktreeCopyPath)||new Set(copy).size!==copy.length)
+    throw new ConfigError(`${location}.copy must contain at most 32 distinct relative POSIX file paths`);
+  if(!Array.isArray(setup)||setup.length>8||!setup.every(command=>typeof command==='string'&&command.trim()!==''))
+    throw new ConfigError(`${location}.setup must contain at most 8 non-empty strings`);
+  if(!((typeof timeout==='bigint'||Number.isInteger(timeout))&&timeout>=1&&timeout<=3600))
+    throw new ConfigError(`${location}.${timeoutField} must be an integer from 1 to 3600`);
+}
+
+function normalizeProjectWorktree(value){
+  const location='config.worktree',raw=requireMapping(value,location);
+  rejectUnknown(raw,WORKTREE_FIELDS,location);
+  const {copy=[],setup=[],timeout_seconds=DEFAULT_WORKTREE_TIMEOUT}=raw;
+  validateWorktreeOptions(copy,setup,timeout_seconds,location,'timeout_seconds');
+  return copy.length||setup.length?{copy,setup,timeout_seconds:Number(timeout_seconds)}:null;
+}
+
+export function validateFrozenWorktreeSetup({copy,setup,timeoutSeconds}){
+  validateWorktreeOptions(copy,setup,timeoutSeconds,'batch.worktreeSetup','timeoutSeconds');
+}
+
 function validateRaw(value){
-  const root=requireMapping(value,'config');rejectUnknown(root,new Set(['version','project','runtimes','roles','policies','parallel']),'config');
+  const root=requireMapping(value,'config');rejectUnknown(root,new Set(['version','project','runtimes','roles','policies','parallel','worktree']),'config');
   if(typeof root.version!=='bigint'||root.version!==1n)throw new ConfigError('config.version must equal integer 1');
   if(Object.hasOwn(root,'project')){
     const project=requireMapping(root.project,'config.project');rejectUnknown(project,new Set(['type','workflow']),'config.project');
@@ -502,7 +532,10 @@ function loadConfigUsing(input,userDefaults){
   if(SECRET_VALUE.test(text))throw new ConfigError('configuration contains a secret-like value');
   try{
     const raw=parseDocument(configPath,text);walkForSecrets(raw);validateRaw(raw);
-    const normalizedRaw={...raw,version:Number(raw.version),
+    const {worktree,...projectRaw}=raw;
+    const normalizedWorktree=Object.hasOwn(raw,'worktree')?normalizeProjectWorktree(worktree):null;
+    const normalizedRaw={...projectRaw,version:Number(raw.version),
+      ...(normalizedWorktree?{worktree:normalizedWorktree}:{}),
       ...(raw.parallel&&Object.hasOwn(raw.parallel,'max')?{parallel:{...raw.parallel,max:Number(raw.parallel.max)}}:{})};
     const projectDeclared=raw.runtimes?.available!==undefined;
     const user=projectDeclared?null:userDefaults();

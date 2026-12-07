@@ -155,7 +155,7 @@ function stableIgnorePolicy(root,builtinOnly=false){
   const ignoredDirectories=git?[...git.ignoredDirectories].sort():[];
   let bounded=ignoredPaths.length<=IGNORE_COUNT
     &&Buffer.byteLength(JSON.stringify([ignoredPaths,ignoredDirectories]))<=IGNORE_BYTES;
-  if(bounded)try{[...ignoredPaths,...ignoredDirectories].forEach(filePath);}catch{bounded=false;}
+  if(bounded)try{[...ignoredPaths,...ignoredDirectories].forEach(ignoredInventoryPath);}catch{bounded=false;}
   const mode=builtinOnly?'builtin_limit':!git?'builtin':bounded?'git':'builtin_limit';
   return {version:2,builtinDigest:builtinDigest(),mode,
     ignoredPaths:mode==='git'?ignoredPaths:[],
@@ -170,6 +170,9 @@ const stablePublicPolicy=policy=>({version:2,builtinDigest:policy.builtinDigest,
 function stableSnapshotPolicy(root,baseline,current=stableIgnorePolicy(root,baseline.mode==='builtin_limit')){
   return {ignored:new Set([...baseline.ignoredPaths,...current.ignoredPaths]),
     ignoredDirectories:new Set([...baseline.ignoredDirectories,...current.ignoredDirectories]),
+    // A secret name is skipped only while Git ignores it now: a baseline-only
+    // decision would let an .env that lost its ignore rule be committed unreviewed.
+    currentIgnored:new Set(current.ignoredPaths),currentIgnoredDirectories:new Set(current.ignoredDirectories),
     agentPaths:current.agentPaths,gitSourceDigest:current.gitSourceDigest};
 }
 function ignoredByPolicy(p,policy){
@@ -200,7 +203,7 @@ function validateStablePolicy(value){
     need(Array.isArray(value[field])&&value[field].length<=IGNORE_COUNT);
     let previous=null;
     for(const p of value[field]){
-      filePath(p);need(previous===null||previous<p);previous=p;
+      ignoredInventoryPath(p);need(previous===null||previous<p);previous=p;
     }
   }
   need(Buffer.byteLength(JSON.stringify([value.ignoredPaths,value.ignoredDirectories]))<=IGNORE_BYTES);
@@ -281,6 +284,19 @@ function filePath(p) {
     && (!/^\.env(?:\.|$)/i.test(s) || /^\.env\.(?:example|sample|template|dist)$/i.test(s))),'unsupported_path');
   return p;
 }
+// A path in the recorded Git ignore inventory. The inventory only tells the walk
+// what to skip unread, so a secret name there (an ignored .env, .ssh) is allowed;
+// filePath still rejects it everywhere it would be read, selected or committed.
+// (Before this, one ignored .env switched the whole inventory to builtin_limit and
+// the walk then refused the file: no task could start in such a repository.)
+function ignoredInventoryPath(p) {
+  need(typeof p==='string' && p.length>0 && !/[\\:\x00-\x1f\x7f-\x9f]/.test(p)
+    && p.normalize('NFC')===p,'unsupported_path');
+  const parts=p.split('/');
+  need(parts.every(s=>s && s!=='.' && s!=='..' && s.toLowerCase()!=='.git'),'unsupported_path');
+  return p;
+}
+const secretName=p=>{try{filePath(p);return false;}catch{return true;}};
 function paths(input) {
   need(Array.isArray(input) && input.length>0 && input.length<=FILE_COUNT);
   const result=input.map(filePath).sort();
@@ -385,7 +401,9 @@ function snapshot(root,specsPath=null,projectPaths=null,retainedPaths=[],selecte
       const protectedPath=selected?.has(p)||retainedPaths.includes(p)||name==='AGENTS.md'
         ||specsPath!==null&&(specsPath===p||specsPath.startsWith(p+'/'))
         ||[...selected??[],...retainedPaths,...policy?.agentPaths??[]].some(item=>item===p||item.startsWith(p+'/'));
-      const gitIgnored=policy?.ignored.has(p)||[...policy?.ignoredDirectories??[]].some(dir=>p.startsWith(dir+'/'));
+      const gitIgnored=(policy?.ignored.has(p)||[...policy?.ignoredDirectories??[]].some(dir=>p.startsWith(dir+'/')))
+        &&(!policy.currentIgnored||!secretName(p)||policy.currentIgnored.has(p)
+          ||[...policy.currentIgnoredDirectories].some(dir=>p.startsWith(dir+'/')));
       const builtinIgnored=p.split('/').some(part=>junkDirectories.has(part.toLowerCase()));
       if(policy&&!protectedPath&&(junkFile(name)||builtinIgnored
         ||gitIgnored)){

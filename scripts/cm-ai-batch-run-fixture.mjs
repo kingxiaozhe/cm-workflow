@@ -60,6 +60,7 @@ export async function batchFixture(mode,options={}){
       }
       if(options.configDivergence==='two-files')for(const name of ['.cm-workflow.yml','.cm-workflow.yaml'])
         fs.writeFileSync(path.join(codeProject,name),'version: 1\n');
+      options.setupFixture?.beforeBaseline?.(codeProject);
       git(codeProject,['add','-A']);git(codeProject,['commit','-m','fixture baseline']);
       // detachedMain (map ticket 04): the main checkout sits on a detached HEAD, as a
       // session that checked out a commit leaves it; the batch must still run.
@@ -69,8 +70,10 @@ export async function batchFixture(mode,options={}){
         git(codeProject,['update-index','--skip-worktree','.cm-workflow.yaml']);fs.unlinkSync(path.join(codeProject,'.cm-workflow.yaml'));
       }
       if(options.configDivergence)assert.equal(git(codeProject,['status','--porcelain']),'');}
+    options.setupFixture?.afterBaseline?.(codeProject);
     const config={version:1,repositoryId:'batch-fixture',batchId:'batch-fixture',specsDir,codeProject,
       ...(options.executionPolicy?{executionPolicy:EXECUTION_POLICY_V1}:{}),
+      ...(options.setupFixture?{worktreeSetup:options.setupFixture.config}:{}),
       ...(parallel?{parallel:each?[[`${feature}/T-001`],[`${feature}/T-002`]]:[[`${feature}/T-001`,`${feature}/T-002`]]}:{}),
       tasks:(parallel?['T-001','T-002','T-003']:['T-001','T-002']).map((taskId,index)=>({feature,taskId,scope:[`file${index}.js`],requirements:['requirements.md']}))};
     const calls=[],qaCalls=[],assessments=[],blockedEvidence=[],checkCalls=new Map();let qaReady=mode!=='qa-resume',started;
@@ -89,6 +92,7 @@ export async function batchFixture(mode,options={}){
       developer:{provider:'codex',requestedModel:developerModel,contextId:'author',run:createCodexDeveloperRun({requestedModel:developerModel,
         worker:async({prompt},{signal})=>{
           const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]),material=data.specification;
+          options.setupFixture?.duringDevelop?.(definition);
           assert.equal(material.task.id,definition.identity.taskId);
           assert.deepEqual(material.sources,buildManifest(specsDir).filter(source=>source.path.startsWith(`${feature}/`)));
           if(recovery&&!parallelMember&&blockedIds.includes(definition.identity.taskId)){
@@ -240,6 +244,7 @@ export async function batchFixture(mode,options={}){
     const checkCommands=options.mergeChecks==='count'?[tracedCheck]:options.mergeChecks?[{id:'fixture-post-merge',command:[process.execPath,'-e',
       options.mergeChecks==='fail-second'?"process.exit(require('node:fs').existsSync('file1.js') ? 9 : 0)":"process.exit(0)"]}]:null;
     const open=(extra={})=>createCmAiBatch({configuration:config,executionFor,logHome,checkCommands,...extra});
+    if(options.setupFixture)return await options.setupFixture.exercise({root,specsDir,codeProject,feature,config,calls,open,git});
     if(['parallel-conflict','parallel-old-merge'].includes(mode)){
       const createdBy=createdByRecord();
       const start=spawnSync('python3',[new URL('./cm-log-event.py',import.meta.url).pathname,'--workflow','cm-ai',

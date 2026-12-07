@@ -1491,7 +1491,7 @@ N6 与串行任务相同、按固定检查点判定，触发时在该工作树�
 生成器与新批次宿主（`validateGroups`）调用同一个函数 `soloWorktreeBlocker`。这只是预筛（Git 检出过滤器、或提交里有两份配置文件而
 主目录藏掉一份时它会放行）：**以 worktree 建好后两边实际加载的配置为准**。`prepareGroup` 在建树后、任何开发派发前，用 QA 与浏览器判定
 同一个 `loadConfig` 分别加载主目录与 1 人组成员目录，比较有效配置摘要；不同或成员目录加载报错时不开发，批次以
-`batch_member_config_diverged` 停下（不写停止记录）。批次**从不自动删除**该工作树与分支：`assume-unchanged`／`skip-worktree`
+`batch_member_config_diverged` 停下（不写停止记录）。有冻结的工作树准备配置时，摘要比对略过 `worktree` 键，工作树准备仍使用批次快照。批次**从不自动删除**该工作树与分支：`assume-unchanged`／`skip-worktree`
 下的改动 `git status` 看不到，没有检查能证明目录里没有要保留的内容。结果与指引给出工作树路径、分支名和手动清理命令
 （确认没有要保留的内容后 `git worktree remove <路径>`、`git branch -d <分支>`，不加 `--force`／`-D`）。工作树还在时，下次 advance
 复用它并重新比对配置，一致就继续，不一致继续停。建树时目标分支已存在而工作树不在（手动清理在两条命令之间中断）：分支没有 HEAD 以外的提交就 `git branch -d` 后重建，有独有提交就以 `batch_member_branch_exists` 停下，从不 `-D`。修正到两边一致后对同一批次 advance 即重新建树继续；或设
@@ -1513,7 +1513,18 @@ QA 报告修复、删除工作树与分支、剩余任务用 `cm-ai-batch-plan.m
   `worktree_segment`，前缀相同的两个批次不再共用工作树和分支；此前已开始、`batch_start` 没有该字段的批次
   恢复时仍用前 8 个字符。驾驶员、批次宿主与调度器共用 `runtime/js/cm-ai/batch-location.mjs`。
 
-启动前对整组跑一次 `check-parallel-write`。新建的 2 人及以上组并行开发和独立审查，成员通过审查后停在
+项目配置里有非空的 `worktree.copy` 或 `worktree.setup` 时，生成器将其及每条命令的超时冻结为 `batch.worktreeSetup`（`version: 1`）。
+调度器确认成员工作树和分支后，按配置顺序复制本地普通文件并保留权限。源路径和目标路径的各级目录须为实际目录，目标文件必须被 Git 忽略。
+然后在成员工作树内依次用 shell 执行准备命令。命令沿用当前环境，并得到 `CM_WORKTREE_ROOT`、`CM_MAIN_ROOT` 和 `GIT_TERMINAL_PROMPT=0`。
+准备后，`git status --porcelain --untracked-files=all` 须为空。成功的成员在批次日志里记录 `batch_worktree_prepared` 和配置摘要，后续推进跳过它的准备步骤。
+被 Git 忽略的 `.env` 可以复制：审查快照跳过被忽略的文件、不读内容；没被忽略的 `.env` 仍以 `unsupported_path` 拒绝。
+
+准备失败时整组停在开发派发前，保留工作树和分支。返回码为 `batch_worktree_copy_failed`、`batch_worktree_setup_failed` 或 `batch_worktree_setup_dirty`。
+stdout 与 stderr 只保存在 `{specsDir}/.reviews/.batch-setup/{batchId 前 8 字符}/{taskId}.log`，每次准备覆盖旧日志，最多保留末尾 1 MiB。
+修好主目录文件或本机环境后，对原批次执行 `advance`。未完成准备的成员从复制重试，已存在且与源文件字节相同的副本可以复用，内容不同则再停。
+命令本身写错时，改项目配置后用 `cm-ai-batch-plan.mjs` 和新批次 ID 生成计划。
+
+成员全部准备完成后检查写入分配，单成员组使用 `checkSoloWrite`，其余使用 `checkParallelWrite`。新建的 2 人及以上组并行开发和独立审查，成员通过审查后停在
 `approved`。调度器按任务顺序预检 N5，使用审查包中的检查结果核对当前交付、Learning 交接和审查凭证，无需启动检查命令。
 随后封存已审交付，用 `git merge --no-ff` 合入固定的成员提交，并在主目录跑已配置的合并后检查。没有配置命令时记为 `skipped`。
 批次记录 `batch_merge_verified` 后，原成员运行会重新执行项目检查，并由原生 N5 勾选 `tasks.md`。延后 QA 和上下文刷新结束后，批次记录 `batch_handoff`，

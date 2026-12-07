@@ -51,6 +51,46 @@ const fixture=async fn=>{
   }
 };
 
+test('worktree accepts YAML and JSON and treats an empty declaration as absent',()=>fixture(async root=>{
+  const {loadConfig}=await import('./cm-workflow-config.mjs');
+  const yaml='version: 1\nworktree:\n  copy: [".env", "config/local.json"]\n  setup:\n    - "npm ci"\n';
+  for(const extension of ['yml','yaml','json']){
+    const configPath=path.join(root,`.cm-workflow.${extension}`);
+    const text=extension==='json'?JSON.stringify({version:1,worktree:{copy:['.env','config/local.json'],setup:['npm ci']}}):yaml;
+    assert.deepEqual(loadConfig({projectRoot:root,configPath,text}).worktree,
+      {copy:['.env','config/local.json'],setup:['npm ci'],timeout_seconds:600});
+  }
+  const configPath=path.join(root,'.cm-workflow.json');
+  for(const worktree of [{},{copy:[],setup:[]},{timeout_seconds:60}])
+    assert.equal(Object.hasOwn(loadConfig({projectRoot:root,configPath,text:JSON.stringify({version:1,worktree})}),'worktree'),false);
+  for(const timeout_seconds of [1,3600]){
+    const worktree={copy:['.env'],timeout_seconds};
+    assert.deepEqual(loadConfig({projectRoot:root,configPath,text:JSON.stringify({version:1,worktree})}).worktree,{...worktree,setup:[]});
+  }
+}));
+
+for(const [label,worktree,field] of [
+  ['parent traversal',{copy:['config/../.env']},'copy'],
+  ['absolute copy paths',{copy:['/.env']},'copy'],
+  ['backslashes in copy paths',{copy:['config\\local.json']},'copy'],
+  ['NUL in copy paths',{copy:['config/\0local.json']},'copy'],
+  ['non-normalized copy paths',{copy:['config//local.json']},'copy'],
+  ['dot and empty copy paths',{copy:['./.env','']},'copy'],
+  ['duplicate copy paths',{copy:['.env','.env']},'copy'],
+  ['more than 32 copy paths',{copy:Array.from({length:33},(_,index)=>`conf/${index}`)},'copy'],
+  ['more than eight setup commands',{setup:Array(9).fill('true')},'setup'],
+  ['blank and non-string setup entries',{setup:[' ',1]},'setup'],
+  ['unknown fields',{cleanup:[]},'has unknown field'],
+  ['timeouts outside 1–3600',{timeout_seconds:3601},'timeout_seconds'],
+  ['zero and fractional timeouts',{timeout_seconds:0.5},'timeout_seconds'],
+]){
+  test(`worktree rejects ${label}`,()=>fixture(async root=>{
+    const {loadConfig}=await import('./cm-workflow-config.mjs');
+    assert.throws(()=>loadConfig({projectRoot:root,configPath:path.join(root,'.cm-workflow.json'),text:JSON.stringify({version:1,worktree})}),
+      error=>error.name==='ConfigError'&&error.message.includes(field));
+  }));
+}
+
 test('JS config authority preserves defaults, YAML merge, canonical aliases, and route states',()=>fixture(async root=>{
   const api=await import('./cm-workflow-config.mjs');
   const defaults=api.loadConfig({projectRoot:root});

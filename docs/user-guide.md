@@ -197,6 +197,20 @@ $cm-prd ~/projects/my-app-specs
 同组一起开发的多个任务不逐个跑 QA，统一到功能最后一个任务跑一次。
 项目配置里写 `parallel: {worktree_all: false}` 只让能同时开发的任务进 worktree，其余回到主目录串行；
 写 `parallel: {enabled: false}` 完全不建 worktree；`max` 调每组人数（默认 2，最多 4）。
+成员需要本地文件或需安装依赖时，可在项目配置加 `worktree`。适用于 `.cm-workflow.yml`、`.cm-workflow.yaml` 和 `.cm-workflow.json`。
+
+```yaml
+worktree:
+  copy: [".env", "config/local.json"]
+  setup: ["npm ci"]
+  timeout_seconds: 600
+```
+
+每个待复制的源文件须为普通文件，目标须被成员工作树的 Git 忽略规则覆盖。准备命令在成员工作树内依次执行，每条命令默认限时 600 秒。
+`.env` 只要被 Git 忽略就可以复制，审查不会读取它的内容。
+组内所有成员都准备成功并通过 Git 干净检查后才开始开发。批次计划保存这些设置，已准备的成员在原批次恢复时跳过准备。
+遇到失败可打开结果所列的本地日志，修好源文件或环境后对原批次 `advance`。要改准备命令，请更新项目配置并用新批次 ID 重新生成计划。
+
 只读探索可以并行；不满足上述条件时工作流自动串行。
 
 ```text

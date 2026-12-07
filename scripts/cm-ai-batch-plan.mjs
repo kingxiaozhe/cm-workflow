@@ -45,6 +45,7 @@ const FIXED=new Set(['unclosed quote or inline collection','empty scalar is not 
   'invalid_runtime','runtime_not_declared','cross_runtime_review_required']);
 const FIELD='(?:config|user|project|roles|policies|parallel|runtimes|preset)(?:\\.[a-z_]{1,32}){0,4}';
 const TEMPLATES=[/^invalid JSON near byte \d+$/,/^configuration(?: text)? exceeds \d+ bytes$/,
+  /^config\.worktree\.(?:copy must contain at most 32 distinct relative POSIX file paths|setup must contain at most 8 non-empty strings|timeout_seconds must be an integer from 1 to 3600)$/,
   new RegExp(`^${FIELD} (?:must be a mapping|must be a non-empty string|contains unsupported characters|must be boolean|must equal integer 1|must be an integer from 1 to 4|must be a non-empty list(?: of logic/commands/browser)?|contains an unsupported test kind|must be one of: [A-Za-z0-9_.-]+(?:, [A-Za-z0-9_.-]+)*)$`),
   /^multiple CM workflow configs found: \.cm-workflow\.(?:yml|yaml|json)(?:, \.cm-workflow\.(?:yml|yaml|json))+$/,
   /^(?:config\.)?roles\.[a-z_]{1,32}\.(?:adapter cannot be external-browser; only external_expert may use (?:the external browser|it)|adapter browser is reserved for browser_qa|source browser is reserved for external_expert)$/,
@@ -87,12 +88,12 @@ export function main(argv=process.argv.slice(2)){
   if(!input){process.stderr.write(usage+'\n');return 2;}
   try{
     const specsDir=fs.realpathSync(path.resolve(input.specsDir)),codeProject=fs.realpathSync(path.resolve(input.codeProject));
-    const settings=parallelSettings(loadConfig({projectRoot:codeProject}));
+    const project=loadConfig({projectRoot:codeProject}),settings=parallelSettings(project);
     // The single-task workflow configuration the batch host gets for these tasks: its
     // QA critical paths keep tasks that would hit them out of one-member groups.
     const workflow=input.workflowConfig===undefined?null
       :validateHostWorkflowConfiguration(JSON.parse(fs.readFileSync(path.resolve(input.workflowConfig),'utf8')));
-    const plan=planCmAiBatch({specsDir,codeProject,repositoryId:input.repositoryId,batchId:input.batchId,settings,workflow});
+    const plan=planCmAiBatch({specsDir,codeProject,repositoryId:input.repositoryId,batchId:input.batchId,settings,workflow,worktree:project.worktree});
     process.stdout.write(JSON.stringify(plan)+'\n');return 0;
   }catch(error){
     process.stderr.write(JSON.stringify({error:{code:error.code??'batch_plan_failed',...planFailureReason(error)}})+'\n');return 1;

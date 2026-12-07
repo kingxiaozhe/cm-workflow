@@ -66,3 +66,9 @@ policies:
   generate_cases: true
   auto_fix: explicit                 # explicit | never | auto
   delivery: draft-mr                 # diff | branch | draft-mr；push/MR 仍需本次明确授权
+
+# 批次成员的工作树可选准备步骤。copy 的目标必须被 Git 忽略。
+# worktree:
+#   copy: [".env", "config/local.json"]
+#   setup: ["npm ci"]
+#   timeout_seconds: 600             # 每条命令，1–3600 秒
