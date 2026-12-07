@@ -606,6 +606,11 @@ test('the requirements excerpt is counted apart from the 2 MiB material limit an
   assert.equal(prefixedCodexDeveloperPrompt('abcd',full,reduced),'abcd'+full);
   assert.equal(prefixedCodexDeveloperPrompt('abcde',full,reduced),'abcde'+reduced);
   assert.equal(prefixedCodexDeveloperPrompt('abcde',full,undefined),'abcde'+full);
+  // Every entry that puts text before a Codex developer prompt goes through that choice.
+  const source=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8');
+  assert.match(source('./cm-ai-run.mjs'),/prompt:prefixedCodexDeveloperPrompt\([^;]*,request\.prompt,buildReducedDeveloperPrompt\(bound,'codex'\)\)/s);
+  for(const file of ['./cm-ai-run.mjs','../runtime/js/cm-ai/host-conversation-execution.mjs'])
+    assert.doesNotMatch(source(file),/'\\n'\s*\+\s*(?:request\.)?prompt\b/,file+' concatenates a prefix without the limit check');
   assert.match(fs.readFileSync(new URL('../runtime/js/cm-ai/host-conversation-execution.mjs',import.meta.url),'utf8'),
     /prompt=prefixedCodexDeveloperPrompt\(\s*'Synchronize approved documentation inside this invocation: '\+JSON\.stringify\(documentationPaths\)\+'\\n',prompt,\s*buildReducedDeveloperPrompt\(bound,'codex'\)\)/);
 });
