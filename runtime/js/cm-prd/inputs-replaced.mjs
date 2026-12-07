@@ -2,12 +2,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
 import {need,json,digest} from '../cm-ai/effect-contract.mjs';
 import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {replaceSessionFile,readPrdSessionFile} from './session.mjs';
 import {inspectCmPrdSources} from '../../../scripts/cm-prd-entry.mjs';
 import {loadConfig} from '../../../scripts/cm-workflow-config.mjs';
 import {inspectPrdReview} from '../../../scripts/cm-prd-review-gate.mjs';
+// Cyclic with change.mjs; used only at call time.
+import {assertPrdReviewsSettled} from './change.mjs';
 const limit=16*1024*1024;
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const validId=id=>typeof id==='string'&&/^prd-[a-zA-Z0-9-]{1,80}$/.test(id);
@@ -102,13 +106,97 @@ export function readPrdPredecessor(specs){
     &&digest(link)===digest({sessionId:id,path:file,receiptDigest:receipt.receiptDigest,reason:receipt.reason}),
     'prd_predecessor_binding');return link;
 }
+// rev-parse/worktree list only, with a Git executable outside the given roots and no inherited Git
+// environment (same approach as cm-ai reviewed integration). Returns the common dir only for a registered
+// worktree root; anything else, or any failure, is null.
+function worktreeCommonDir(root,excludedRoots){
+  try{
+    need(fs.realpathSync(root)===root,'prd_predecessor_binding');
+    const inside=(dir,file)=>file===dir||file.startsWith(dir+path.sep),untrusted=file=>excludedRoots.some(dir=>inside(dir,file));
+    let bin=null;const safe=[];
+    for(const directory of (process.env.PATH??'').split(path.delimiter)){
+      if(!directory||!path.isAbsolute(directory))continue;
+      try{
+        const dir=fs.realpathSync(directory);if(untrusted(dir))continue;safe.push(dir);
+        const candidate=fs.realpathSync(path.join(dir,process.platform==='win32'?'git.exe':'git'));
+        if(!bin&&!untrusted(candidate)&&fs.statSync(candidate).isFile()){fs.accessSync(candidate,fs.constants.X_OK);bin=candidate;}
+      }catch{}
+    }
+    if(!bin)return null;
+    const run=args=>spawnSync(bin,['--no-optional-locks','-c','core.fsmonitor=false','-C',root,...args],{
+      env:{PATH:safe.join(path.delimiter),HOME:os.tmpdir(),USERPROFILE:os.tmpdir(),LANG:'C',LC_ALL:'C',
+        GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:os.devNull,GIT_NO_REPLACE_OBJECTS:'1',GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0',
+        ...(process.env.SystemRoot?{SystemRoot:process.env.SystemRoot}:{})},timeout:5000,maxBuffer:65536});
+    const result=run(['rev-parse','--path-format=absolute','--show-toplevel','--git-common-dir']);
+    if(result.error||result.status!==0)return null;
+    const lines=result.stdout.toString('utf8').trim().split('\n');
+    if(lines.length!==2||fs.realpathSync(lines[0])!==root)return null;
+    const listing=run(['worktree','list','--porcelain','-z']);
+    if(listing.error||listing.status!==0||listing.stdout.toString('utf8').split('\0').filter(line=>line==='worktree '+root).length!==1)return null;
+    return fs.realpathSync(lines[1]);
+  }catch{return null;}
+}
+// The same code root, or another registered worktree root of the same Git repository.
+const sameProject=(a,b,specs)=>{
+  let x,y;try{x=fs.realpathSync(a);y=fs.realpathSync(b);}catch{return false;}
+  if(x===y)return true;
+  const excluded=[x,y,specs],common=worktreeCommonDir(x,excluded);
+  return common!==null&&common===worktreeCommonDir(y,excluded);
+};
+// The successor specs carries a publication (summary or controlled revision); whether the owed reviews were done
+// is decided from the review receipts, never from the status itself.
+function published(specs){
+  const bytes=readCmInitSource(specs,'.cm-specs-status');if(bytes===null)return false;
+  // A revision first writes awaiting_review with empty specFiles to revoke approval; only a finished write lists them.
+  const status=JSON.parse(bytes);return status!==null&&typeof status==='object'&&['awaiting_review','approved'].includes(status.status)
+    &&Array.isArray(status.specFiles)&&status.specFiles.length>0;
+}
+// A batch feature missing from disk counts only when a saved revision removed it into its archive.
+function removedByRevision(specs,dir){
+  const base=path.join(specs,'.reviews');
+  for(const name of fs.existsSync(base)?fs.readdirSync(base):[]){
+    const hex=name.match(/^prd-change-([a-f0-9]{64})\.json$/)?.[1];if(!hex)continue;
+    try{
+      const value=JSON.parse(readCmInitSource(specs,`.reviews/${name}`));
+      if(value.proposal?.proposalDigest!==hex||!Array.isArray(value.proposal.removed)||!value.proposal.removed.includes(dir))continue;
+      const target=path.join(base,`prd-change-${hex}-removed`,dir);
+      if(fs.existsSync(target)&&fs.realpathSync(target)===target&&fs.statSync(target).isDirectory())return true;
+    }catch{}
+  }
+  return false;
+}
 export function bindPrdPredecessor({entry,runtime,sessionId,predecessor}){
+  // Omitted means "use the stored link"; an explicit value must name a receipt (an empty string is not "none").
+  need(predecessor===undefined||typeof predecessor==='string'&&predecessor.length>0,'prd_predecessor_binding');
   const existing=readPrdPredecessor(entry.specs);
   if(existing){need(!predecessor||predecessor===existing.path,'prd_predecessor_binding');}
   const file=predecessor??existing?.path;if(!file)return null;
   need(path.isAbsolute(file)&&path.basename(file)==='inputs-replaced.json'&&fs.realpathSync(file)===file,'prd_predecessor_binding');
   const oldSpecs=path.resolve(path.dirname(file),'../../..'),oldId=path.basename(path.dirname(file));
   const receipt=readPrdInputsReplacement(oldSpecs,oldId);
+  if(existing&&receipt&&receipt.successor.sessionId!==sessionId){
+    // Only the first successor is bound to the receipt; later sessions (such as a change) reuse the verified
+    // link once that successor has durably started on it and its batch was published with settled reviews. Neither the link nor the receipt is rewritten.
+    // Reopening a later session that was admitted here: openPrdSession re-checks its stored identity (with this link).
+    if(readPrdSessionFile(directory(entry.specs,sessionId),'state.json')!==null)return existing;
+    const first=directory(entry.specs,receipt.successor.sessionId);
+    need(fs.existsSync(first)&&fs.realpathSync(first)===first,'prd_predecessor_binding');
+    const bytes=readPrdSessionFile(first,'state.json');need(bytes!==null,'prd_predecessor_binding');
+    // The first successor must have started with the receipt's exact identity and inputs.
+    const state=JSON.parse(bytes),analysis=(state.active?.before??state.checkpoint)?.analysis;
+    need(digest(state.identity)===digest({entry:receipt.successor.entry,runtime:receipt.successor.runtime,predecessor:existing})
+      &&analysis&&digest({sourceDigest:analysis.sourceDigest,configDigest:analysis.configDigest})===digest(receipt.successor.inputs),
+      'prd_predecessor_binding');
+    need(published(entry.specs)&&sameProject(entry.project,receipt.successor.entry.project,entry.specs),'prd_predecessor_binding');
+    // A status alone is not proof: every feature of the first successor's own batch that is still present must have
+    // review receipts settled exactly as a revision requires (features a later change added are not owed here).
+    const batch=(analysis.draft??analysis.designDraft)?.features?.map(feature=>feature.directory)??[];
+    need(batch.length>0&&batch.every(dir=>typeof dir==='string'&&/^[1-9]\d*\.[^/\\]+$/.test(dir)&&!dir.includes('..')),'prd_predecessor_binding');
+    const present=batch.filter(dir=>fs.existsSync(path.join(entry.specs,dir)));
+    need(batch.every(dir=>present.includes(dir)||removedByRevision(entry.specs,dir)),'prd_predecessor_binding');
+    assertPrdReviewsSettled(entry.specs,present,{requireSplit:true});
+    return existing;
+  }
   need(receipt&&receipt.successor.sessionId===sessionId&&receipt.successor.runtime===runtime
     &&digest(receipt.successor.entry)===digest(entry),'prd_predecessor_binding');
   const link={sessionId:oldId,path:file,receiptDigest:receipt.receiptDigest,reason:receipt.reason};
