@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {syncBuiltinESMExports} from 'node:module';
+import {createRequire,syncBuiltinESMExports} from 'node:module';
 import {captureReviewBaseline,compareReviewBaseline,compareReviewInventoryToBaseline,createReviewPackage,readReviewBaseline,readReviewPackage,verifyReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {digest} from '../runtime/js/cm-ai/contracts.mjs';
 import {buildReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
@@ -618,13 +618,22 @@ test('committed environment placeholders are inventoried while real secret files
 // Ignored secrets are skipped unread; an unignored one is still refused.
 // The serialized-baseline check alone misses an implementation that reads a secret
 // and then drops it, so every scan below also records opens of the .env files.
-// The counter wraps the fs and fs/promises openers and then syncs Node's builtin
-// ESM exports, so named imports (`import {openSync} from 'node:fs'`) and
-// `node:fs/promises` see the wrappers too. Outside its reach: a reference copied
-// before the wrap (e.g. a top-level `const {openSync}=fs`) and child processes,
-// which the scanner uses only for Git listings.
-const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open'];
+// Covered: calls made while the synchronous callback runs to the functions in
+// FS_OPENERS and PROMISE_OPENERS, reached through the default fs object or any
+// named/namespace import (the wrap is pushed into the ESM bindings with
+// syncBuiltinESMExports). Not covered: other fs functions, calls after the
+// callback returns, references copied before the wrap, and child processes.
+// review-package.mjs starts only the Git binary, and its local imports none.
+const FS_OPENERS=['openSync','readFileSync','createReadStream','readFile','open','openAsBlob'];
 const PROMISE_OPENERS=['open','readFile'];
+// syncBuiltinESMExports syncs every builtin, so an unsynced mock left on one of
+// the scanner's other builtins would leak into its named bindings. Refuse instead.
+const SCANNER_BUILTINS=await Promise.all(['node:path','node:os','node:crypto','node:child_process']
+  .map(async name=>[name,createRequire(import.meta.url)(name),await import(name)]));
+function assertBuiltinsSynced(){
+  for(const [name,cjs,esm] of SCANNER_BUILTINS)for(const key of Object.keys(esm))
+    if(key!=='default'&&esm[key]!==cjs[key])throw Error(`${name}.${key} has an unsynced mock; restore it before counting opens`);
+}
 function secretOpens(root,secrets,fn){
   const watched=new Set(secrets.map(p=>path.join(root,p))),opened=[];
   const seen=p=>{
@@ -633,6 +642,7 @@ function secretOpens(root,secrets,fn){
     const file=p instanceof URL?fileURLToPath(p):path.resolve(String(p));
     if(watched.has(file))opened.push(path.relative(root,file));
   };
+  assertBuiltinsSynced();
   const original=Object.fromEntries(FS_OPENERS.map(name=>[name,fs[name]]));
   const promises=Object.fromEntries(PROMISE_OPENERS.map(name=>[name,fs.promises[name]]));
   try{
@@ -645,23 +655,36 @@ function secretOpens(root,secrets,fn){
 }
 
 // Pins the premise above: a named import of a builtin is a live binding that
-// syncBuiltinESMExports updates, so the counter sees opens made through it.
+// syncBuiltinESMExports updates, so the counter sees opens made through it, and
+// every binding points back at the original function afterwards.
 test('the .env open counter sees opens through named fs and fs/promises imports',async()=>{
   const named=await import('node:fs'),promised=await import('node:fs/promises');
+  const before={sync:FS_OPENERS.map(name=>named[name]),promises:PROMISE_OPENERS.map(name=>promised[name])};
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-open-counter-')));
   try{
     write(root,'.env','SECRET=x\n');
     const file=path.join(root,'.env');
+    let pending;
     // Each route alone must register; one route may call another internally.
     const routes={
       'named openSync':()=>named.closeSync(named.openSync(file,'r')),
       'named readFileSync with a URL':()=>named.readFileSync(new URL(`file://${file}`)),
-      'fs/promises readFile':()=>{promised.readFile(file).catch(()=>{});},
+      'named openAsBlob':()=>{pending=named.openAsBlob(file).then(blob=>blob.text());},
+      'fs/promises readFile':()=>{pending=promised.readFile(file,'utf8');},
     };
-    for(const [route,open] of Object.entries(routes))
+    for(const [route,open] of Object.entries(routes)){
+      pending=undefined;
       assert.ok(secretOpens(root,['.env'],open).includes('.env'),`${route} was not counted`);
-    assert.equal(named.openSync,fs.openSync,'the named binding was not restored');
+      if(pending)assert.equal(await pending,'SECRET=x\n',`${route} did not read through the wrapper`);
+    }
+    assert.deepEqual(FS_OPENERS.map(name=>named[name]),before.sync,'a named fs binding was not restored');
+    assert.deepEqual(PROMISE_OPENERS.map(name=>promised[name]),before.promises,'a named fs/promises binding was not restored');
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('the .env open counter refuses to run over an unsynced builtin mock',t=>{
+  t.mock.method(path,'join',(...a)=>a.join('/'));
+  assert.throws(()=>secretOpens(os.tmpdir(),['.env'],()=>{}),/node:path\.join has an unsynced mock/);
 });
 
 test('a Git-ignored .env is skipped unread so the baseline captures, while an unignored .env stays refused',()=>fixture(root=>{
