@@ -132,7 +132,7 @@ export function parallelSettings(config){
 // batch host for these tasks); its qa.criticalPaths and applicableAgentFiles keep tasks
 // that would hit a registered path out of one-member groups, and every member's
 // workflows entry is that configuration (null without one).
-export function planCmAiBatch({specsDir,codeProject,repositoryId,batchId,settings:given=PARALLEL_DEFAULTS,workflow=null}){
+export function planCmAiBatch({specsDir,codeProject,repositoryId,batchId,settings:given=PARALLEL_DEFAULTS,workflow=null,worktree=null}){
   const settings=parallelSettings({parallel:given});
   const admission=inspectCmAiAdmission({specsDir,codeProject});
   if(admission.state==='complete')return {mode:'complete'};
@@ -187,8 +187,11 @@ export function planCmAiBatch({specsDir,codeProject,repositoryId,batchId,setting
   const sessions=tasks.filter(task=>scopes.sessions.has(task.taskId));
   if(groups.some(members=>members.some(id=>scopes.sessions.has(id))))
     throw Object.assign(new Error('session_task_parallel'),{code:'session_task_parallel',reason:`${selected}：会话任务不能进并行组`});
+  const worktreeSetup=groups.length&&(worktree?.copy.length||worktree?.setup.length)
+    ?{version:1,copy:[...worktree.copy],setup:[...worktree.setup],timeoutSeconds:worktree.timeout_seconds}:null;
   const config={batch:{version:1,repositoryId,batchId,specsDir,codeProject,tasks,
     ...(groups.length?{parallel:groups.map(members=>members.map(key))}:{}),
+    ...(worktreeSetup?{worktreeSetup}:{}),
     ...(sessions.length?{memberDevelopment:Object.fromEntries(sessions.map(task=>[key(task.taskId),'session']))}:{})},
     workflows:Object.fromEntries(tasks.map(task=>[key(task.taskId),workflow]))};
   return {mode:'batch',feature:selected,config,groups};

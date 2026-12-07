@@ -609,3 +609,31 @@ test('committed environment placeholders are inventoried while real secret files
     'a symlink wearing a placeholder name was captured');
   fs.rmSync(path.join(root,'.env.template'));
 }));
+
+// Regression: one Git-ignored .env made every task in the repository unstartable.
+// The ignore inventory was validated with filePath, which refuses secret names, so
+// the policy fell back to builtin_limit and the walk then refused .env itself.
+// Ignored secrets are skipped unread; an unignored one is still refused.
+test('a Git-ignored .env is skipped unread so the baseline captures, while an unignored .env stays refused',()=>fixture(root=>{
+  assert.equal(spawnSync('git',['init','-q',root]).status,0);
+  fs.mkdirSync(path.join(root,'app'));
+  write(root,'.env','SECRET=root\n');
+  write(root,'app/.env.local','SECRET=nested\n');
+  assert.throws(()=>capture(root),{code:'unsupported_path'},'an unignored .env was captured');
+  write(root,'.gitignore','.env\n.env.local\n');
+  const baseline=capture(root);
+  assert.equal(baseline.ignorePolicy.mode,'git','one ignored .env must not drop the Git ignore inventory');
+  assert.deepEqual(baseline.ignorePolicy.ignoredPaths.filter(p=>/\.env/.test(p)).sort(),['.env','app/.env.local']);
+  assert.ok(!baseline.files.some(f=>/(^|\/)\.env/.test(f.path)),'an ignored secret entered the inventory');
+  assert.ok(!JSON.stringify(baseline).includes('SECRET='),'secret content entered the baseline');
+  assert.throws(()=>captureReviewBaseline({root,identity,scope:['.env'],requirements:['requirements.md']}),
+    {code:'unsupported_path'},'an ignored .env became selectable');
+  // The persisted baseline (ignore inventory naming .env) reads back and re-scans.
+  const persisted=readReviewBaseline(JSON.parse(JSON.stringify(baseline)));
+  assert.deepEqual(compareReviewInventoryToBaseline(root,persisted),[]);
+  // The .env loses its ignore rule after the baseline: the baseline's old decision
+  // must not keep skipping it, or a later `git add -A` commits it unreviewed.
+  write(root,'.gitignore','.env.local\n');
+  assert.throws(()=>compareReviewInventoryToBaseline(root,persisted),{code:'unsupported_path'},
+    'an .env that is no longer ignored was skipped on the baseline decision');
+}));

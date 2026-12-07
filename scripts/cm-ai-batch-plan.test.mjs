@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {createCmAiBatch,batchTaskRunId} from './cm-ai-batch-run.mjs';
 import {main,redactConfigMessage} from './cm-ai-batch-plan.mjs';
@@ -385,6 +386,31 @@ test('the CLI reads the project parallel settings and prints the plan',t=>{
   let code;try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1']);}
   finally{process.stdout.write=original;}
   assert.equal(code,0);assert.deepEqual(JSON.parse(writes.join('')).groups,[]);
+});
+
+test('the planner snapshots worktree setup only for grouped batches with non-empty options',t=>{
+  const f=project(t,diamond());
+  const settings={...legacy},worktree={copy:['.env'],setup:['true'],timeout_seconds:32};
+  const input={specsDir:f.specsDir,codeProject:f.codeProject,repositoryId:'r',batchId:'plan-batch-1',settings};
+  const plan=planCmAiBatch({...input,worktree});
+  assert.deepEqual(plan.groups,[['T-002','T-003']]);
+  worktree.copy.push('other');worktree.setup[0]='false';worktree.timeout_seconds=5;
+  assert.deepEqual(plan.config.batch.worktreeSetup,{version:1,copy:['.env'],setup:['true'],timeoutSeconds:32});
+  assert.ok(createCmAiBatch({configuration:plan.config.batch,executionFor:async()=>({}),logHome:path.join(f.root,'log')}));
+  for(const candidate of [planCmAiBatch(input),planCmAiBatch({...input,worktree:{copy:[],setup:[],timeout_seconds:32}}),
+    planCmAiBatch({...input,worktree,settings:{...settings,enabled:false}})])
+    assert.equal(Object.hasOwn(candidate.config.batch,'worktreeSetup'),false);
+});
+
+test('the batch planner CLI carries project worktree setup and its default timeout into the plan',t=>{
+  const f=project(t,diamond());
+  const configPath=path.join(f.codeProject,'.cm-workflow.yaml');
+  fs.writeFileSync(configPath,'version: 1\nparallel: {worktree_all: false}\nworktree: {copy: [".env"], setup: ["true"]}\n');
+  const entry=fileURLToPath(new URL('./cm-ai-batch-plan.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[entry,'--specs-dir',f.specsDir,'--code-project',f.codeProject,
+    '--repository-id','r','--batch-id','plan-batch-1'],{encoding:'utf8',env:{...process.env,CM_WORKFLOW_HOME:path.join(f.root,'home')}});
+  assert.equal(run.status,0,run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout).config.batch.worktreeSetup,{version:1,copy:['.env'],setup:['true'],timeoutSeconds:600});
 });
 
 test('the CLI reads parallel.worktree_all; the default gives every task before the last its own worktree',t=>{

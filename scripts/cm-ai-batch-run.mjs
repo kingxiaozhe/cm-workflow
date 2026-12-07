@@ -15,7 +15,7 @@ import {batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
-import {loadConfig} from './cm-workflow-config.mjs';
+import {loadConfig,validateFrozenWorktreeSetup} from './cm-workflow-config.mjs';
 import {parseFeatureTaskText} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {approvedTaskGrammar,TASK_GRAMMAR} from '../runtime/js/spec-task-line.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
@@ -33,6 +33,7 @@ import {strictPriorAttemptResolved,sameTaskPriorAttemptResolved} from '../runtim
 const writer=fileURLToPath(new URL('./cm-log-event.py',import.meta.url));
 const MERGE_BEFORE_COMPLETE='merge-before-complete-v1';
 const INTEGRATION_PHASES=['batch_member_sealing','batch_merge_tree','batch_merge_check_started','batch_merge_check_spawned','batch_merge_verified'];
+const WORKTREE_PREPARED='batch_worktree_prepared';
 const key=task=>`${task.feature}/${task.taskId}`;
 // Generation-1 member run id; the batch host uses it to tell a new batch from a resumed one.
 export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:taskKey}).slice(0,48)}`;
@@ -105,7 +106,15 @@ export function memberSupersedeAdmitted(specsDir,runId,history){
 export function createCmAiBatch({configuration,executionFor,logHome,runtime='codex',checkCommands=null,checkTimeoutMs=60000,
   rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,holdRevisions=[],bootstrapKeys=[],memberActions={},workflows=null}){
   const config=json(configuration);
-  shape(config,['version','repositoryId','batchId','specsDir','codeProject','tasks',...['externalModels','executionPolicy','codeProjects','parallel','controlPolicy','memberDevelopment','reviewRuntime'].filter(name=>Object.hasOwn(config,name))]);
+  shape(config,['version','repositoryId','batchId','specsDir','codeProject','tasks',...['externalModels','executionPolicy','codeProjects','parallel','controlPolicy','memberDevelopment','reviewRuntime','worktreeSetup'].filter(name=>Object.hasOwn(config,name))]);
+  let worktreeSetup=null,setupDigest=null;
+  if(Object.hasOwn(config,'worktreeSetup')){
+    const options=config.worktreeSetup;
+    shape(options,['version','copy','setup','timeoutSeconds']);
+    need(options.version===1,'invalid_worktree_setup');
+    validateFrozenWorktreeSetup(options);
+    if(options.copy.length||options.setup.length){worktreeSetup=options;setupDigest=digest(options);}
+  }
   // reviewRuntime (cm-ai-batch-host.mjs --review-runtime): present only when chosen, so
   // the plan digest of every batch without it is unchanged.
   need(!Object.hasOwn(config,'reviewRuntime')||['codex','claude'].includes(config.reviewRuntime),'invalid_runtime');
@@ -187,6 +196,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     reason:'批次的 QA 计数方式在本宿主启动后被另一个驾驶员改变（新建了成员运行或写下批次开始记录）；本次没有派发任何操作，重新启动批次宿主即可按新的记录复核'});};
   // The solo prediction plans with the stricter historical count while it is unknown.
   const groups=validateGroups(config,plans,{declared,workflows,qaCadence:qaCadence==='unknown'?'legacy':qaCadence}),membership=new Map(groups.flatMap(group=>group.map(key=>[key,group])));
+  need(!worktreeSetup||groups.length>0,'invalid_worktree_setup');
   validateMemberDevelopment(config,plans,groups,{declared});
   const originalMembership=new Map(membership),originalPlans=new Map(plans);
   // A one-member group (batch-plan.mjs worktree_all) is a task developed alone in its
@@ -215,7 +225,10 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   const checkDigest=completionProtocol?digest({commands:postMergeCommands,timeoutMs:checkTimeoutMs}):null;
   const batchControlTarget=async(taskKey,state=progress())=>{
     const definition=plans.get(taskKey);need(definition,'batch_member_action_unavailable');
-    if(membership.has(taskKey))bindWorktree(taskKey);
+    if(membership.has(taskKey)){
+      need(!worktreeSetup||state.prepared.has(taskKey),'batch_member_action_unavailable');
+      bindWorktree(taskKey);
+    }
     const run=await open(taskKey);need(run.controlHost,'fingerprint_mismatch');
     try{
       const observed=await run.controlHost.handle({version:2,operation:'status',requestId:'control-preview',identity:definition.identity});
@@ -258,7 +271,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const rows=[];
     if(fs.existsSync(log))scanRows(log,row=>{
       if(row?.workflow==='cm-ai'&&row.event==='decision'&&row.run_id===config.batchId
-        &&['batch_start','batch_task_committed','batch_handoff','batch_cancel','batch_member_ready','batch_member_blocked','batch_merge_conflict','batch_merge_started','batch_merge_blocked','batch_member_qa_failed',...INTEGRATION_PHASES].includes(row.phase))rows.push(row);
+        &&['batch_start','batch_task_committed','batch_handoff','batch_cancel','batch_member_ready','batch_member_blocked','batch_merge_conflict','batch_merge_started','batch_merge_blocked','batch_member_qa_failed',WORKTREE_PREPARED,...INTEGRATION_PHASES].includes(row.phase))rows.push(row);
     });
     if(groups.length)return parallelProgress(rows);
     let current=first,stopped=false;const seen=new Set();
@@ -326,7 +339,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     return {...run,host:decorate(run.host),...(run.controlHost?{controlHost:decorate(run.controlHost)}:{})};
   }
   function parallelProgress(rows){
-    const done=new Set(),ready=new Map(),merging=new Map(),blocked=new Map();
+    const done=new Set(),prepared=new Set(),ready=new Map(),merging=new Map(),blocked=new Map();
     const sealing=new Map(),trees=new Map(),checks=new Map(),verified=new Map();
     let stopped=false,code=null;
     for(const [index,row] of rows.entries()){
@@ -339,6 +352,14 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       }
       if(row.phase==='batch_cancel'){stopped=true;code='cancelled';continue;}
       if(['batch_merge_conflict','batch_merge_blocked'].includes(row.phase)){stopped=true;code=row.code;continue;}
+      if(row.phase===WORKTREE_PREPARED){
+        const key=row.from_key;
+        need(worktreeSetup&&originalMembership.has(key)&&!prepared.has(key)&&!done.has(key)&&!blocked.has(key)
+          &&row.setup_digest===setupDigest,'batch_history_invalid');
+        prepared.add(key);continue;
+      }
+      if(worktreeSetup&&['batch_member_ready','batch_member_blocked','batch_member_qa_failed'].includes(row.phase))
+        need(prepared.has(row.from_key),'batch_history_invalid');
       if(row.phase==='batch_member_qa_failed'){
         need(soloMember(row.from_key)&&!done.has(row.from_key)&&!ready.has(row.from_key)&&row.code==='batch_solo_qa_failed','batch_history_invalid');
         const expected=location(row.from_key);
@@ -422,7 +443,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         runId:`task-${digest({batchId:config.batchId,task:key,generation:2}).slice(0,48)}`}}));
       membership.delete(key);executions.delete(key);
     }
-    return {rows,current:[...plans.keys()].find(key=>!done.has(key)),stopped,code,done,ready,merging,blocked,sealing,trees,checks,verified};
+    return {rows,current:[...plans.keys()].find(key=>!done.has(key)),stopped,code,done,prepared,ready,merging,blocked,sealing,trees,checks,verified};
   }
   // The batch prefix goes into the branch as well, not only into the worktree path.
   // A blocked member keeps its branch on purpose (its WIP is evidence), and without a
@@ -456,8 +477,9 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     // definition the scheduler validates.
     for(const key of remaining){
       const {worktree,branch}=location(key);
-      if(!fs.existsSync(worktree)){
-        need(!state.ready.has(key),'batch_worktree_missing');
+      const reusing=fs.existsSync(worktree);
+      if(!reusing){
+        need(!state.ready.has(key)&&!state.prepared.has(key),'batch_worktree_missing');
         // A branch left without its worktree (a cleanup stopped between removing the
         // worktree and deleting the branch) is deleted only when it holds nothing beyond
         // the main checkout's HEAD (`branch -d`, never -D); one with its own commits is
@@ -470,6 +492,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         batchGit(config.codeProject,['worktree','add','-b',branch,worktree,'HEAD'],'batch_worktree_failed');
       }
       need(batchGit(worktree,['branch','--show-current'])===branch,'batch_worktree_mismatch');
+      if(worktreeSetup&&!state.prepared.has(key)){
+        const failure=prepareMemberEnvironment(config,plans.get(key).identity.taskId,worktree,reusing);
+        if(failure)return setupBlocked(key,worktree,branch,failure);
+        record(WORKTREE_PREPARED,{from_key:key,setup_digest:setupDigest});
+      }
       plans.set(key,worktreeDefinition(key));
     }
     // One remaining member (a one-member group, or the rest after a partial merge) is the
@@ -499,6 +526,12 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     }
     return null;
   }
+  function setupBlocked(key,worktree,branch,{code,detail,logPath}){
+    const summary=`任务 ${key} 的工作树准备失败（${detail}）。日志 ${logPath}。工作树 ${worktree} 与分支 ${branch} 已保留，本组尚未派发开发。`;
+    const nextStep='修好主目录文件或本机环境后，对本批次 advance 重试。命令本身写错时，修改项目配置并用 cm-ai-batch-plan.mjs 以新批次 ID 重新生成。';
+    return Object.freeze({outcome:'blocked',state:'blocked',code,batchId:config.batchId,currentTask:key,pendingAction:'advance',
+      reason:`${summary}${nextStep}`,guidance:stopGuidance(summary,nextStep,[])});
+  }
   function branchExists(branch){
     return spawnSync('git',['-C',config.codeProject,'rev-parse','--verify','--quiet',`refs/heads/${branch}`],gitOptions()).status===0;
   }
@@ -511,7 +544,12 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // Both checkouts' effective configurations, loaded the way QA and the browser check
   // load them (loadConfig). A reason, or null when they are the same.
   function memberConfigDivergence(key){
-    const load=root=>{try{return {value:digest(json(loadConfig({projectRoot:root})))};}catch(error){return {error:error.message??String(error)};}};
+    const load=root=>{try{
+      const effective=loadConfig({projectRoot:root});
+      // Preparation is frozen in the batch, independent of the QA configuration here.
+      if(worktreeSetup)delete effective.worktree;
+      return {value:digest(json(effective))};
+    }catch(error){return {error:error.message??String(error)};}};
     const main=load(config.codeProject),member=load(location(key).worktree);
     if(main.error)return `主目录的项目配置无法加载（${main.error}）`;
     if(member.error)return `worktree 里的项目配置无法加载（${member.error}）`;
@@ -1362,6 +1400,119 @@ function git(cwd,args,code='batch_git_failed'){
   const result=spawnSync('git',['-C',cwd,...args],gitOptions());
   need(!result.error&&result.status===0&&result.signal===null,code);return args.includes('-z')?result.stdout:result.stdout.trim();
 }
+
+const WORKTREE_LOG_LIMIT=1024*1024;
+const NOFOLLOW=(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0);
+function worktreeDirectory(root,segments,createMode=null){
+  let dir=root;
+  for(const segment of segments){
+    dir=path.join(dir,segment);
+    const stat=fs.lstatSync(dir,{throwIfNoEntry:false});
+    if(!stat&&createMode!==null)fs.mkdirSync(dir,{mode:createMode});
+    else if(!stat?.isDirectory())return null;
+  }
+  return dir;
+}
+
+function readWorktreeCopy(file){
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|NOFOLLOW);
+  try{
+    const stat=fs.fstatSync(fd);
+    if(!stat.isFile())throw new Error('not a regular file');
+    return {bytes:fs.readFileSync(fd),mode:stat.mode&0o777};
+  }finally{fs.closeSync(fd);}
+}
+
+// Return only fixed diagnostics. Filesystem errors and Git output may contain local data.
+function copyWorktreeFile(main,worktree,relative,retry){
+  const segments=relative.split('/'),name=segments.pop();
+  try{
+    // A POSIX name must also be an actual path component on the current platform.
+    if(process.platform==='win32'&&[...segments,name].some(segment=>/[:*?"<>|]|[. ]$/u.test(segment)))
+      return '路径包含本机文件系统不支持的名称';
+    const sourceParent=worktreeDirectory(main,segments);
+    if(!sourceParent)return '源目录缺失、包含符号链接或不是目录';
+    const source=path.join(sourceParent,name);
+    if(!fs.lstatSync(source,{throwIfNoEntry:false})?.isFile())return '源文件缺失、是符号链接或不是普通文件';
+    const ignored=spawnSync('git',['-C',worktree,'check-ignore','-q','--',`./${relative}`],gitOptions());
+    if(ignored.error||ignored.signal||ignored.status!==0)
+      return ignored.status===1?'目标路径未被 Git 忽略（退出码 1）':'Git 无法核对目标路径的忽略规则';
+    const targetParent=worktreeDirectory(worktree,segments,0o777);
+    if(!targetParent)return '目标目录包含符号链接或不是目录';
+    const target=path.join(targetParent,name),existing=fs.lstatSync(target,{throwIfNoEntry:false});
+    const {bytes,mode}=readWorktreeCopy(source);
+    if(existing){
+      if(retry&&existing.isFile()&&readWorktreeCopy(target).bytes.equals(bytes))return null;
+      return '目标路径已存在，且无法作为字节相同的重试副本使用';
+    }
+    const fd=fs.openSync(target,'wx',0o600);
+    try{fs.writeFileSync(fd,bytes);fs.fchmodSync(fd,mode);}
+    finally{fs.closeSync(fd);}
+    return null;
+  }catch{return '复制文件时发生本机文件系统错误';}
+}
+
+function runWorktreeSetup(command,{worktree,codeProject,timeoutSeconds,fd}){
+  const detached=process.platform!=='win32';
+  let result;
+  try{
+    result=spawnSync(command,{shell:true,cwd:worktree,timeout:timeoutSeconds*1000,killSignal:'SIGKILL',detached,
+      stdio:['ignore',fd,fd],env:{...process.env,CM_WORKTREE_ROOT:worktree,CM_MAIN_ROOT:codeProject,GIT_TERMINAL_PROMPT:'0'}});
+  }catch{return '无法启动';}
+  if(detached&&result.pid>0&&(result.signal||result.error?.code==='ETIMEDOUT')){
+    // A timed-out shell may have children that still hold the log open.
+    try{process.kill(-result.pid,'SIGKILL');}catch{/* an exited group needs no cleanup */}
+  }
+  if(result.error?.code==='ETIMEDOUT')return `超时（${timeoutSeconds} 秒）`;
+  if(result.error)return '无法执行';
+  if(result.signal)return `收到信号 ${result.signal}`;
+  return result.status===0?null:`退出码 ${result.status}`;
+}
+
+function trimWorktreeSetupLog(fd){
+  const size=fs.fstatSync(fd).size;
+  if(size<=WORKTREE_LOG_LIMIT)return;
+  const tail=Buffer.alloc(WORKTREE_LOG_LIMIT);
+  if(fs.readSync(fd,tail,0,tail.length,size-tail.length)!==tail.length
+    ||fs.writeSync(fd,tail,0,tail.length,0)!==tail.length)throw new Error('incomplete setup log');
+  fs.ftruncateSync(fd,tail.length);
+}
+
+function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},taskId,worktree,reusing){
+  const {copy,setup,timeoutSeconds}=worktreeSetup;
+  const segments=['.reviews','.batch-setup',batchId.slice(0,8)],name=`${taskId}.log`;
+  const logPath=path.join(specsDir,...segments,name),failure=(code,detail)=>({code,detail,logPath});
+  let fd;
+  try{
+    const dir=worktreeDirectory(specsDir,segments,0o700);
+    if(!dir)throw new Error('invalid setup log directory');
+    const previous=fs.lstatSync(logPath,{throwIfNoEntry:false});
+    if(previous&&(!previous.isFile()||previous.nlink!==1))throw new Error('invalid setup log');
+    fd=fs.openSync(logPath,fs.constants.O_CREAT|fs.constants.O_RDWR|NOFOLLOW,0o600);
+    const stat=fs.fstatSync(fd);
+    if(!stat.isFile()||stat.nlink!==1)throw new Error('invalid setup log');
+    fs.fchmodSync(fd,0o600);
+    fs.ftruncateSync(fd,0);
+    for(const relative of copy){
+      const error=copyWorktreeFile(codeProject,worktree,relative,reusing&&!!previous);
+      if(error)return failure('batch_worktree_copy_failed',`文件 ${JSON.stringify(relative)}：${error}`);
+    }
+    for(const [index,command] of setup.entries()){
+      const error=runWorktreeSetup(command,{worktree,codeProject,timeoutSeconds,fd});
+      if(error){
+        trimWorktreeSetupLog(fd);
+        return failure('batch_worktree_setup_failed',`第 ${index+1} 条命令${error}`);
+      }
+    }
+    trimWorktreeSetupLog(fd);
+  }catch{return failure('batch_worktree_setup_failed','无法安全写入或截断准备日志');}
+  finally{if(fd!==undefined)fs.closeSync(fd);}
+  try{
+    if(git(worktree,['status','--porcelain','--untracked-files=all'])==='')return null;
+    return failure('batch_worktree_setup_dirty','Git 检测到跟踪文件改动或未忽略的新文件');
+  }catch{return failure('batch_worktree_setup_dirty','无法核实工作树处于干净状态');}
+}
+
 function commitChanges(cwd,messageArgs){
   if(!git(cwd,['status','--porcelain']).split('\n').filter(line=>!['?? .cm-external-models-v1.json','?? .cm-model-config.lock'].includes(line)).join('\n'))return null;
   git(cwd,['add','-A','--','.',':!.cm-external-models-v1.json',':!.cm-model-config.lock']);git(cwd,['commit',...messageArgs]);
