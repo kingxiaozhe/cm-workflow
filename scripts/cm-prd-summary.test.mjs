@@ -315,6 +315,10 @@ test('historical feature text stays out of summary evidence but its bytes stay b
   assert.ok(evidence.documents.find(item=>item.directory==='2.appendix').documents.length>0);
   assert.ok(evidence.evidenceFiles.some(item=>item.path==='1.guide/design.md'));
   const before=digest(evidence);
+  // Evidence that fits keeps the original shape (historical text included), so in-flight
+  // summaries prepared before the change still match (review 审查-1).
+  const small=fixture(t);
+  assert.ok(inspectPrdSummaryEvidence(small.specs,currentScope).documents.find(item=>item.directory==='1.guide').documents.length>0);
   fs.appendFileSync(path.join(specs,'1.guide/tasks.md'),'\n- [ ] T-002: Later edit');
   assert.notEqual(digest(inspectPrdSummaryEvidence(specs,currentScope)),before);
 });
