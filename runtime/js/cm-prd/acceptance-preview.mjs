@@ -7,7 +7,7 @@ import {buildManifest,normalizeRuntimeMarks,verifyApprovedManifest} from '../../
 import {buildTaskAcceptanceContract} from '../cm-ai/specification-material.mjs';
 import {parseFeatureTaskText,inspectTaskGrammarTransition} from '../cm-ai/cm-ai-admission.mjs';
 import {TASK_GRAMMAR,SHARED_TASK_GRAMMAR,LEGACY_TASK_GRAMMAR,recordedTaskGrammar,taskLines} from '../spec-task-line.mjs';
-import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
+import {readCmInitSource,readCmWorkflowRecord} from '../cm-init/draft-inspection.mjs';
 import {digest,freeze,json,need} from '../cm-ai/effect-contract.mjs';
 
 const decode=bytes=>new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
@@ -131,11 +131,11 @@ export function currentAcceptancePreview({specs,preview}){
       return bytes===null?[]:[{path:name,sha256:sha(bytes)}];
     }));
     const rows=current(),same=rows.length===expected.size&&rows.every(row=>expected.get(row.path)===row.sha256);
-    const statusBytes=readCmInitSource(specs,'.cm-specs-status');
+    const statusBytes=readCmWorkflowRecord(specs,'.cm-specs-status');
     const grammar=previewTaskGrammar(statusBytes,preview.taskGrammar);
     need(digest(current())===digest(rows)
       &&digest(unique(buildManifest(specs).map(row=>row.path.split('/')[0])).sort())===digest(inventory)
-      &&(readCmInitSource(specs,'.cm-specs-status')?.toString('base64')??null)===(statusBytes?.toString('base64')??null),
+      &&(readCmWorkflowRecord(specs,'.cm-specs-status')?.toString('base64')??null)===(statusBytes?.toString('base64')??null),
       'acceptance_preview_sources_changed');
     if(!same||grammar!==preview.taskGrammar||digest(inventory)!==digest(preview.featureInventory))return freeze({version:1,status:'stale',reason:'acceptance_preview_sources_changed',
       sourceDigest:preview.sourceDigest,scope:preview.scope,approvalAuthorized:false,executionAuthorized:false,
@@ -157,7 +157,7 @@ export function summaryAcceptancePreview({documents,currentFeatures,statusBytes,
 
 export function inspectAcceptancePreview({specs,feature=null,taskId=null,taskGrammar=TASK_GRAMMAR}){
   need(typeof specs==='string'&&path.isAbsolute(specs)&&fs.realpathSync(specs)===specs,'acceptance_preview_root_invalid');
-  const statusBytes=readCmInitSource(specs,'.cm-specs-status'),grammar=previewTaskGrammar(statusBytes,taskGrammar);
+  const statusBytes=readCmWorkflowRecord(specs,'.cm-specs-status'),grammar=previewTaskGrammar(statusBytes,taskGrammar);
   const manifest=buildManifest(specs),names=unique(manifest.map(item=>item.path.split('/')[0]));
   need(names.length<=100,'acceptance_preview_scope_invalid');
   need(feature===null||names.includes(feature),'acceptance_preview_feature_missing');
@@ -180,7 +180,7 @@ export function inspectAcceptancePreview({specs,feature=null,taskId=null,taskGra
   const result=buildAcceptancePreview({features,taskGrammar:grammar,taskId,featureInventory:names,
     approvalTransition:sourceStatus==='awaiting_review'});
   need([...snapshots].every(([file,bytes])=>readCmInitSource(specs,file)?.equals(bytes))
-    &&(readCmInitSource(specs,'.cm-specs-status')?.toString('base64')??null)===(statusBytes?.toString('base64')??null)
+    &&(readCmWorkflowRecord(specs,'.cm-specs-status')?.toString('base64')??null)===(statusBytes?.toString('base64')??null)
     &&digest(buildManifest(specs))===digest(manifest),'acceptance_preview_sources_changed');
   return freeze({...result,sourceStatus});
 }

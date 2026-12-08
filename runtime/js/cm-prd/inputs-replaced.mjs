@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {need,json,digest} from '../cm-ai/effect-contract.mjs';
-import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
+import {readCmInitSource,readCmWorkflowRecord} from '../cm-init/draft-inspection.mjs';
 import {replaceSessionFile,readPrdSessionFile} from './session.mjs';
 import {inspectCmPrdSources} from '../../../scripts/cm-prd-entry.mjs';
 import {loadConfig} from '../../../scripts/cm-workflow-config.mjs';
@@ -63,7 +63,7 @@ export function replacePrdInputs({session,sessionId,approved,reason,successorSpe
   need(digest(inspectCmPrdSources(nextEntry).sourceInspection)===digest(inspectCmPrdSources(entry).sourceInspection),
     'prd_successor_inputs_changed');
   const features=(analysis.draft??analysis.designDraft)?.features.map(f=>f.directory)??[];
-  const published=readCmInitSource(entry.specs,'.cm-specs-status');
+  const published=readCmWorkflowRecord(entry.specs,'.cm-specs-status');
   if(published!==null){
     const status=JSON.parse(published);
     need(Array.isArray(status.features)&&!status.features.some(feature=>features.includes(feature)),
@@ -146,7 +146,7 @@ const sameProject=(a,b,specs)=>{
 // The successor specs carries a publication (summary or controlled revision); whether the owed reviews were done
 // is decided from the review receipts, never from the status itself.
 function published(specs){
-  const bytes=readCmInitSource(specs,'.cm-specs-status');if(bytes===null)return false;
+  const bytes=readCmWorkflowRecord(specs,'.cm-specs-status');if(bytes===null)return false;
   // A revision first writes awaiting_review with empty specFiles to revoke approval; only a finished write lists them.
   const status=JSON.parse(bytes);return status!==null&&typeof status==='object'&&['awaiting_review','approved'].includes(status.status)
     &&Array.isArray(status.specFiles)&&status.specFiles.length>0;
@@ -157,7 +157,7 @@ function removedByRevision(specs,dir){
   for(const name of fs.existsSync(base)?fs.readdirSync(base):[]){
     const hex=name.match(/^prd-change-([a-f0-9]{64})\.json$/)?.[1];if(!hex)continue;
     try{
-      const value=JSON.parse(readCmInitSource(specs,`.reviews/${name}`));
+      const value=JSON.parse(readCmWorkflowRecord(specs,`.reviews/${name}`));
       if(value.proposal?.proposalDigest!==hex||!Array.isArray(value.proposal.removed)||!value.proposal.removed.includes(dir))continue;
       const target=path.join(base,`prd-change-${hex}-removed`,dir);
       if(fs.existsSync(target)&&fs.realpathSync(target)===target&&fs.statSync(target).isDirectory())return true;

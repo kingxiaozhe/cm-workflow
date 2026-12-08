@@ -5,7 +5,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {need,json,digest,shape} from '../cm-ai/effect-contract.mjs';
 import {readExecutionPolicy} from '../cm-ai/execution-policy.mjs';
 import {recoverPrdResponse,readPrdRepairBinding} from './response-recovery.mjs';
-import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
+import {readCmInitSource,readCmWorkflowRecord} from '../cm-init/draft-inspection.mjs';
 import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {readSpecsStatus} from '../specs-status.mjs';
 import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,ruleReadsGrammar3} from './self-check.mjs';
@@ -13,6 +13,8 @@ import {executorRelease,createdByRecord,checkCreatedBy,assertResumable} from '..
 import {PRD_AI_DRAFT_POLICY,prdAiDraftPolicy} from './ai-draft.mjs';
 
 export function readPrdSessionFile(root,relative){
+  if(relative==='.cm-specs-status'||/^\.reviews\/prd-change-[a-f0-9]{64}\.json$/.test(relative))
+    return readCmWorkflowRecord(root,relative)?.toString('utf8')??null;
   if(!['state.json','inputs-replaced.json'].includes(relative))return readCmInitSource(root,relative)?.toString('utf8')??null;
   const file=path.join(root,relative);let stat;try{stat=fs.lstatSync(file);}catch(e){if(e.code==='ENOENT')return null;throw e;}
   need(stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1&&stat.size<=16*1024*1024&&(stat.mode&0o777)===0o600,'prd_session_file_invalid');

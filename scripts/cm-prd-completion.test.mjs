@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {semanticDigest} from './cm-spec-manifest.mjs';
 import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,applyPrdChange,assertPrdReviewsSettled} from '../runtime/js/cm-prd/change.mjs';
 import {loadConfig} from './cm-workflow-config.mjs';
+import {readCmInitSource,readCmWorkflowRecord,CM_WORKFLOW_RECORD_LIMIT} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {recordPrdReview} from './cm-prd-review-gate.mjs';
 import {parseFeatureTaskText} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {aiDraftAnalyzed,withAiDraftSections} from './cm-prd-ai-draft-fixture.mjs';
@@ -129,6 +130,30 @@ test('approved change retains revision history for the next real cm-prd change',
   const secondSaved=applyPrdChange({specs:dir,before:nextBefore,proposal:nextProposal,selected});
   assert.equal(secondSaved.status,'awaiting_review');
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).revisionDigest,nextProposal.proposalDigest);
+});
+// 回归（2026-12-08 本机手改补丁）：cm-prd 自己写的修改存档会带上所有规格全文，项目一大就超过 1 MiB；
+// 旧版用普通源文件的 1 MiB 上限读回自己的存档，重试或下一次变更都报 init_draft_target_invalid 卡死。
+test('change archive larger than 1 MiB is read back on retry instead of blocking the change',t=>{
+  const dir=fixture(t);
+  for(const name of ['2.alpha','3.beta']){const bulk=path.join(dir,name);fs.mkdirSync(bulk);
+    for(const doc of docs())fs.writeFileSync(path.join(bulk,doc.path),doc.path==='requirements.md'
+      ?doc.content+'\n'+'Bulk requirement detail line.\n'.repeat(26000):doc.content,{mode:0o600});}
+  const selected=['1.guide'],config=loadConfig({projectRoot:dir}),before=inspectPrdChangeSnapshot(dir);
+  const proposal=inspectPrdChangeProposal(before,{status:'draft',summary:'Add example',removed:[],features:[
+    {directory:'1.guide',documents:revised(),testCasesReason:'no_observable_behavior'}]},selected,config);
+  assert.equal(applyPrdChange({specs:dir,before,proposal,selected}).status,'awaiting_review');
+  const archive=path.join(dir,'.reviews',`prd-change-${proposal.proposalDigest}.json`);
+  assert.ok(fs.statSync(archive).size>1024*1024,`archive is ${fs.statSync(archive).size} bytes`);
+  assert.equal(applyPrdChange({specs:dir,before,proposal,selected}).status,'awaiting_review');
+});
+test('workflow records read up to the 16 MiB write cap; ordinary sources keep the 1 MiB cap',t=>{
+  const dir=fixture(t),big='x'.repeat(2*1024*1024);
+  fs.writeFileSync(path.join(dir,'.cm-specs-status'),big,{mode:0o600});fs.writeFileSync(path.join(dir,'docs/big.md'),big);
+  assert.equal(readCmWorkflowRecord(dir,'.cm-specs-status').length,big.length);
+  assert.throws(()=>readCmInitSource(dir,'.cm-specs-status'),/init_draft_target_invalid/);
+  assert.throws(()=>readCmInitSource(dir,'docs/big.md'),/init_draft_target_invalid/);
+  fs.writeFileSync(path.join(dir,'.cm-specs-status'),'x'.repeat(CM_WORKFLOW_RECORD_LIMIT+1),{mode:0o600});
+  assert.throws(()=>readCmWorkflowRecord(dir,'.cm-specs-status'),/init_draft_target_invalid/);
 });
 test('unknown host generation resumes only its exact original receipt, no repeat call', {timeout:25000},async t=>{
   const dir=fixture(t);let original;

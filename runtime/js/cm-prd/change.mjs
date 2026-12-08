@@ -11,7 +11,7 @@ import {buildManifest} from '../../../scripts/cm-spec-manifest.mjs';
 import {specLines,taskDeclarations,TASK_GRAMMAR,LEGACY_TASK_GRAMMAR,recordedTaskGrammar} from '../spec-task-line.mjs';
 import {inspectPrdReview} from '../../../scripts/cm-prd-review-gate.mjs';
 import {approvedSpecBaseline} from '../cm-ai/spec-amendment.mjs';
-import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
+import {readCmInitSource,readCmWorkflowRecord} from '../cm-init/draft-inspection.mjs';
 import {prdTreeFileDigest} from './tree-digest.mjs';
 import {writeImmutableWorkflowFile} from '../cm-ai/review-evidence-file.mjs';
 import {need,json,shape,digest} from '../cm-ai/effect-contract.mjs';
@@ -24,6 +24,8 @@ const names=['requirements.md','design.md','tasks.md','test-cases.json'];
 const valid=name=>/^[1-9]\d*\.[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
 const text=value=>typeof value==='string'&&value.trim();
 const read=(root,file)=>readCmInitSource(root,file)?.toString('utf8')??null;
+// Change archives and .cm-specs-status are this workflow's own records (see readCmWorkflowRecord).
+const readArchive=(root,file)=>readCmWorkflowRecord(root,file)?.toString('utf8')??null;
 const sha=value=>createHash('sha256').update(value).digest('hex');
 export function inspectPrdChangeSnapshot(specs){
   const directories=fs.readdirSync(specs).filter(name=>/^\d+\./.test(name)).sort(),files={},trees={},reviews={};
@@ -56,7 +58,7 @@ export function inspectPrdChangeSnapshot(specs){
     const file=prdSelfCheckRevisionPath(directory),bytes=readCmInitSource(specs,file);
     if(bytes!==null)reviews[file]=sha(bytes);
   }
-  const status=read(specs,'.cm-specs-status');
+  const status=readArchive(specs,'.cm-specs-status');
   // Version 2 also binds the task-scope records (task-scope-record.mjs). A
   // snapshot taken before it has no version and is compared in its own shape.
   return json({directories,files,trees,reviews,status,snapshotVersion:2,scopeRecords:prdTaskScopeRecords(specs,directories)},4*1024*1024);
@@ -306,10 +308,10 @@ export function createPrdChange({admission,runtime,call,restored=null,selected=[
 
 export function assertPrdReviewsSettled(specs,selected,{requireSplit=false}={}){
   const reviews=path.join(specs,'.reviews');
-  const status=JSON.parse(read(specs,'.cm-specs-status')??'null');
+  const status=JSON.parse(readArchive(specs,'.cm-specs-status')??'null');
   let historical=null;
   if(/^[a-f0-9]{64}$/.test(status?.revisionDigest??'')){
-    const archive=read(specs,`.reviews/prd-change-${status.revisionDigest}.json`);
+    const archive=readArchive(specs,`.reviews/prd-change-${status.revisionDigest}.json`);
     if(archive!==null){const value=JSON.parse(archive);need(value.proposal.proposalDigest===status.revisionDigest,'prd_revision_archive_invalid');historical=value.before.reviews;}
   }
   // Receipts predate later human approvals and applied amendments; those bound bytes count too.
@@ -332,7 +334,7 @@ export function applyPrdChange({specs,before,proposal,selected,selfCheckRules}){
   const reviews=path.join(specs,'.reviews');try{fs.mkdirSync(reviews,{mode:0o700});}catch(e){if(e.code!=='EEXIST')throw e;}
   need(fs.realpathSync(reviews)===reviews,'prd_change_archive_invalid');
   const name=`prd-change-${proposal.proposalDigest}.json`,archive={version:1,before,proposal,selected};
-  const existing=read(specs,`.reviews/${name}`);
+  const existing=readArchive(specs,`.reviews/${name}`);
   if(existing===null){need(snapshotUnchanged(specs,before),'prd_change_inputs_changed');assertPrdReviewsSettled(specs,selected);}
   const archiveBytes=JSON.stringify(archive)+'\n';
   if(existing===null)replaceSessionFile(specs,`.reviews/${name}`,null,archiveBytes);
@@ -357,7 +359,7 @@ export function applyPrdChange({specs,before,proposal,selected,selfCheckRules}){
       for(const row of before.trees[dir]??[])if(!names.includes(row.path.slice(dir.length+1)))
         need(prdTreeFileDigest(specs,row.path)===row.sha256,'prd_change_asset_changed');
     }
-    const status=read(specs,'.cm-specs-status');
+    const status=readArchive(specs,'.cm-specs-status');
     if(status!==before.status){const value=JSON.parse(status);need(value.status==='awaiting_review'&&value.revisionDigest===proposal.proposalDigest,'prd_change_status_conflict');}
   };
   current();
@@ -366,7 +368,7 @@ export function applyPrdChange({specs,before,proposal,selected,selfCheckRules}){
     at:new Date().toISOString(),features:newDirs,specFiles:[],testCases:[],
     // Carry the last approval's tasks.md grammar to the next approval.
     ...(approvedGrammar(before)!==LEGACY_TASK_GRAMMAR?{taskGrammar:approvedGrammar(before)}:{})})+'\n';
-  if(read(specs,statusFile)===before.status)replaceSessionFile(specs,statusFile,before.status,invalidated);
+  if(readArchive(specs,statusFile)===before.status)replaceSessionFile(specs,statusFile,before.status,invalidated);
   // Before any spec byte: later re-checks keep the scopes this proposal carries.
   current();recordPrdTaskScopes(specs,proposal.features,
     approvedScopeExemptions(before,proposal.features.map(feature=>feature.directory),approvedGrammar(before)),{selfCheckRules});
@@ -389,10 +391,17 @@ export function applyPrdChange({specs,before,proposal,selected,selfCheckRules}){
   }
   current();const specFiles=buildManifest(specs);
   need(digest(fs.readdirSync(specs).filter(dir=>/^\d+\./.test(dir)).sort())===digest(newDirs),'prd_change_inventory_conflict');
-  const result={status:'awaiting_review',at:JSON.parse(read(specs,statusFile)).at,revisionDigest:proposal.proposalDigest,
+  const result={status:'awaiting_review',at:JSON.parse(readArchive(specs,statusFile)).at,revisionDigest:proposal.proposalDigest,
     features:newDirs,specFiles,testCases:specFiles.filter(item=>item.path.endsWith('/test-cases.json')),
     ...(approvedGrammar(before)!==LEGACY_TASK_GRAMMAR?{taskGrammar:approvedGrammar(before)}:{})};
-  replaceSessionFile(specs,statusFile,read(specs,statusFile),JSON.stringify(result)+'\n');
-  return json({...result,archive:`.reviews/${name}`,counts:proposal.counts,priorReviews:'retained_as_history_not_current_approval',
-    next:'human_review_then_explicit_cm_ai',completionAuthorized:false});
+  const statusBytes=JSON.stringify(result)+'\n';
+  replaceSessionFile(specs,statusFile,readArchive(specs,statusFile),statusBytes);
+  const reply={...result,archive:`.reviews/${name}`,counts:proposal.counts,priorReviews:'retained_as_history_not_current_approval',
+    next:'human_review_then_explicit_cm_ai',completionAuthorized:false};
+  // The full manifest lives in the status file just written. Echoing it would exceed the 1 MiB reply cap for very
+  // large specs after the status was already rewritten, failing every retry; such replies point at the file instead.
+  if(Buffer.byteLength(JSON.stringify(reply))<=1024*1024)return json(reply);
+  const {specFiles:_files,testCases:_cases,...compact}=reply;
+  return json({...compact,specFileCount:specFiles.length,testCaseCount:result.testCases.length,
+    manifest:{path:statusFile,sha256:sha(statusBytes)}});
 }
