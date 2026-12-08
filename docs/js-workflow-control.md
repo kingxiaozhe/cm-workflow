@@ -1517,7 +1517,7 @@ QA 报告修复、删除工作树与分支、剩余任务用 `cm-ai-batch-plan.m
   恢复时仍用前 8 个字符。驾驶员、批次宿主与调度器共用 `runtime/js/cm-ai/batch-location.mjs`。
 
 项目配置里有非空的 `worktree.copy` 或 `worktree.setup` 时，生成器将其及每条命令的超时冻结为 `batch.worktreeSetup`（`version: 1`）。
-调度器确认成员工作树和分支后，按配置顺序复制本地普通文件并保留权限。源路径和目标路径的各级目录须为实际目录，目标文件必须被 Git 忽略。
+调度器确认成员工作树和分支后，按配置顺序复制本地普通文件并保留权限。成员工作树须登记在本仓库名下且分支相符；路径上是别的仓库的工作树时，在该成员的复制检查和准备命令之前报错，批次宿主返回 `blocked/batch_host_failed`，不属于下面三种 `batch_worktree_*` 返回码。源路径和目标路径的各级目录须为实际目录，目标文件必须被 Git 忽略。
 然后在成员工作树内依次用 shell 执行准备命令。命令沿用当前环境，并得到 `CM_WORKTREE_ROOT`、`CM_MAIN_ROOT` 和 `GIT_TERMINAL_PROMPT=0`。
 准备后，`git status --porcelain --untracked-files=all` 须为空。成功的成员在批次日志里记录 `batch_worktree_prepared` 和配置摘要，后续推进跳过它的准备步骤。
 被 Git 忽略的 `.env` 可以复制：审查快照跳过被忽略的文件、不读内容；没被忽略的 `.env` 仍以 `unsupported_path` 拒绝。
@@ -1525,9 +1525,10 @@ QA 报告修复、删除工作树与分支、剩余任务用 `cm-ai-batch-plan.m
 准备失败时整组停在开发派发前，保留工作树和分支。返回码为 `batch_worktree_copy_failed`、`batch_worktree_setup_failed` 或 `batch_worktree_setup_dirty`。
 stdout 与 stderr 只保存在 `{specsDir}/.reviews/.batch-setup/{批次目录段}/{taskId}.log`，同一批次每次准备覆盖自己的旧日志，最多保留末尾 1 MiB。
 批次目录段由完整 `batchId` 派生：前 8 字符（点换成连字符）加 `-` 和完整 `batchId` 的 SHA-256 前 12 位。前 8 字符相同的两个批次各用各的目录，互不覆盖。
-此前版本的日志在 `{specsDir}/.reviews/.batch-setup/{batchId 前 8 字符}/{taskId}.log`，不迁移也不改写。升级前已停在准备失败且已有副本的成员，升级后第一次 `advance` 会因新目录还没有该成员的日志，以 `batch_worktree_copy_failed` 多停一次。
-副本与源文件字节相同时，再执行一次 `advance` 可通过这次额外的复制检查，接着执行原准备步骤；内容不同则照旧再停。
-修好主目录文件或本机环境后，对原批次执行 `advance`。未完成准备的成员从复制重试，已存在且与源文件字节相同的副本可以复用，内容不同则再停。
+此前版本的日志在 `{specsDir}/.reviews/.batch-setup/{batchId 前 8 字符}/{taskId}.log`，不迁移也不改写。
+修好主目录文件或本机环境后，对原批次执行 `advance`。未完成准备的成员从复制重试。目标路径已有文件时调度器不改动它，只按文件本身判断能否复用：
+它是只有一个硬链接的普通文件，且字节和权限位都与源文件相同才复用；否则以 `batch_worktree_copy_failed` 再停。
+判断不看本批次之前有没有尝试过或留下日志，同样的现场每次 `advance` 结果相同。权限不同时停止原因写出两边的权限位；把副本权限改成与源一致，或删掉副本，再执行 `advance`。
 命令本身写错时，改项目配置后用 `cm-ai-batch-plan.mjs` 和新批次 ID 生成计划。
 
 成员全部准备完成后检查写入分配，单成员组使用 `checkSoloWrite`，其余使用 `checkParallelWrite`。新建的 2 人及以上组并行开发和独立审查，成员通过审查后停在
