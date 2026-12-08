@@ -42,7 +42,7 @@ export function inspectPrdSummaryEvidence(specs,{currentFeatures}={}){
       evidenceFiles.push({path:item.path,sha256:sha(bytes)});
       return {path:item.path.slice(directory.length+1),content:new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)};
     });
-    documents.push({directory,name:slug,documents:files});
+    documents.push({directory,name:slug,documents:files,...(historical?{historical:true}:{})});
     const reviews={};
     for(const stage of ['design','split']){
       const prefix=`.reviews/prd-${slug}-${stage}`;
@@ -133,9 +133,17 @@ export function inspectPrdSummaryEvidence(specs,{currentFeatures}={}){
   const checked=documents.filter(item=>currentFeatures===undefined||currentFeatures.includes(item.directory));
   const mechanical=checkPrdDraftMechanics({draftDigest:digest(evidenceFiles),features:checked},
     prdTaskScopeOptions(specs,checked.map(item=>item.directory)));
-  return json({specs,specFiles,features,documents,mechanical,evidenceFiles,
+  const evidence=docs=>({specs,specFiles,features,documents:docs,mechanical,evidenceFiles,
     ...(predecessor?{predecessor}:{}),
-    ...(currentFeatures===undefined?{}:{currentFeatures})},1024*1024);
+    ...(currentFeatures===undefined?{}:{currentFeatures})});
+  const plain=documents.map(({historical,...item})=>item);
+  // Evidence that fits keeps its original shape, so summaries prepared before this change still
+  // match on publish and replay. Only when a project's history pushes the full text past the
+  // 1 MiB cap (Wue: 14 features, 1.03 MB of specs) do historical features drop their text; their
+  // bytes stay bound through evidenceFiles, and only the current batch is checked or previewed.
+  const full=evidence(plain);
+  if(Buffer.byteLength(JSON.stringify(full))<=1024*1024)return json(full,1024*1024);
+  return json(evidence(documents.map(({historical,...item})=>historical?{...item,documents:[]}:item)),1024*1024);
 }
 
 // taskGrammar is the one the publishing session bound (session.mjs); a first
