@@ -239,10 +239,13 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     // A single qa step only records the decision; with an executor attached the next
     // advance runs QA (qaExecutor is set by cm-ai-conversation-entry.mjs). A batch never
     // executes it here, so it keeps the guidance below.
+    if(result.qaExecutor==='incomplete'&&!batch)return explain('上一轮必需 QA 没有正常结束（宿主中途退出、整轮超时或答复不合格），还没有完整结果；这不是 QA PASS。',
+      '运行 advance 会停在 qa_execution_unknown：先确认上一轮的会话、浏览器或模拟器已停止、设备已空闲，再按 skills/cm-ai/references/js-host-qa-recovery.md「未 complete 的 QA 中断」重跑。',
+      null,['保留原 QA 日志，只追加不改写']);
     if(result.qaExecutor==='executed'&&!batch)return explain('本轮必需 QA 已执行过；本次操作只是重新读到了原判定，结果以执行记录为准。',
       '用原策略与配置运行 advance 读取已有执行记录，按结果继续（PASS 则收尾，FAIL／BLOCKED 按对应恢复入口处理）。',null,['不把判定当作通过，也不重跑已有的 QA 轮次']);
-    if(result.qaExecutor==='attached'&&!batch)return explain('必需 QA 已触发并登记，本运行挂有 QA 执行器；本次操作只登记了判定，QA 还没有执行，这不是 QA PASS。',
-      '用原策略与配置运行 advance 执行 QA；通过后才继续收尾。',null,['QA 结果以执行记录为准，不把判定当作通过']);
+    if(result.qaExecutor==='attached'&&!batch)return explain('必需 QA 已触发并登记，本运行挂有 QA 执行器；本次操作只登记了判定，没有核对执行状态，这不是 QA PASS。',
+      '用原策略与配置运行 advance：它核对执行记录，还没执行就执行 QA，已有记录就按记录继续或报出原因；通过后才继续收尾。',null,['QA 结果以执行记录为准，不把判定当作通过']);
     const summary='任务已完成，必需 QA 已触发（功能最后一个任务、连续五项未 QA 或登记的关键路径），但本运行没有挂 QA 执行器'
       +'（策略 qa:"disabled"，或工作流配置没有 qa 段），QA 没有执行；这不是 QA PASS，也不是 run_done。';
     const kept=['任务完成记录与审查证据保留，不重新开发或审查','不把任务完成当作 QA 通过'];

@@ -537,6 +537,8 @@ test(`QA cadence reaches the decision and the plan: ${name}`,()=>fixture(async({
         ...(choice?.periodic?{periodic_deferred_cases:[{id:'TC-009'}]}:{}),
 }}};}}});
   assert.equal((await entry.handle(operation('advance'))).code,'qa_passed');
+  // A round that ended: the single qa step now says executed (advance reads that result).
+  assert.equal((await entry.handle(operation('qa',{requestId:'qa-after',packageDigest}))).qaExecutor,'executed');
   assert.deepEqual(prepared,expected);
   // The notes stay out of the start row (review s4: it has a size limit).
   assert.equal(Object.keys(started[0]).some(key=>key.startsWith('acceptance')),false);
@@ -659,12 +661,12 @@ test('QA trigger records one existing-log event and stops before QA execution',(
     qaExecutor:{mode:'commands',caseCount:1,timeoutMs:1000,run:async()=>assert.fail('qa step does not execute')}});
   const step=await attached.handle(operation('qa',{requestId:'qa-3',packageDigest}));
   assert.deepEqual([step.code,step.pendingAction,step.qaExecutor],['qa_triggered','qa_execution','attached']);
-  // Codex review r7: once a round of this task round exists, the same step says executed
-  // (advance reads that record), not that QA still has to run.
+  // Codex review r7/r8: a round that started and never ended is incomplete (advance stops at
+  // qa_execution_unknown), not executed and not still to run.
   fs.appendFileSync(path.join(specsDir,'运行日志.jsonl'),JSON.stringify({schema_version:1,workflow:'cm-ai',event:'test_run',node:'N6',
     phase:'start',feature:'1.login',task:'T-001',attempt:1,repository_id:'fixture',run_id:'conversation',package_digest:packageDigest,
     qa_decision_id:'qa-triggered',operation_id:'qa-round-1'})+'\n');
-  assert.equal((await attached.handle(operation('qa',{requestId:'qa-4',packageDigest}))).qaExecutor,'executed');
+  assert.equal((await attached.handle(operation('qa',{requestId:'qa-4',packageDigest}))).qaExecutor,'incomplete');
   assert.equal(repeated.code,'qa_triggered');assert.equal(rows.length,1);assert.equal(effects.length,0);
   void step;
   assert.equal(rows[0].at,'2026-09-04T19:00:00+00:00');

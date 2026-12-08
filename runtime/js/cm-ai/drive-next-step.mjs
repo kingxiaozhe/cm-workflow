@@ -23,7 +23,7 @@ const askUser=text=>line('需要你',`${text}。向用户说明并等待回答�
 // same advance cannot run QA. Same wording as the notice (notify.mjs noticeAction). A
 // single qa step with an executor attached (qaExecutor:"attached") keeps the plain line.
 // A batch has no QA attach: its only exit is reopening the task (operator-guidance.mjs).
-const noQaExecutor=(result,batch=false)=>result.state==='fixture_completed'&&result.code==='qa_triggered'&&!['attached','executed'].includes(result.qaExecutor)
+const noQaExecutor=(result,batch=false)=>result.state==='fixture_completed'&&result.code==='qa_triggered'&&!['attached','executed','incomplete'].includes(result.qaExecutor)
   ?(batch?'：必需 QA 已触发但本运行没挂 QA 执行器，重发 advance 不会执行 QA；批次不能补开 QA，由用户决定是否重开任务'
     :'：必需 QA 已触发但本运行没挂 QA 执行器，重发 advance 不会执行 QA；由用户决定补开 QA 还是重开任务'):'';
 
@@ -57,10 +57,12 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
     return line('完成','本任务已收尾；按上面的「会话边界」结论汇报并停下（想连跑多个任务时用批次入口，任务之间不停）');
   // A single qa step with an executor attached only recorded the decision: QA runs on advance.
   const qaPending=result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='attached';
+  if(result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='incomplete')
+    return askUser('上一轮必需 QA 没有正常结束（宿主中途退出或整轮超时）；advance 会停在 qa_execution_unknown，按恢复指引确认设备空闲后重跑');
   if(result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='executed')
     return (v2Conversation?keepGoing:askUser)('本轮必需 QA 已执行过；运行 advance 读取已有执行记录，按结果继续');
-  if(qaPending&&v2Conversation)return keepGoing('必需 QA 已登记，本运行挂有 QA 执行器；运行 advance 执行 QA，结果以执行记录为准');
-  if(qaPending)return askUser('必需 QA 已登记，本运行挂有 QA 执行器；用户同意后运行 advance 执行 QA');
+  if(qaPending&&v2Conversation)return keepGoing('必需 QA 已登记，本运行挂有 QA 执行器；运行 advance，由它核对执行记录并执行或读取 QA，结果以执行记录为准');
+  if(qaPending)return askUser('必需 QA 已登记，本运行挂有 QA 执行器；用户同意后运行 advance，由它核对执行记录并执行或读取 QA');
   if(!v2Conversation)return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
   if(operation==='status'&&mode==='create'&&result.state==='ready'&&!bootstrap)
     return keepGoing('任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
