@@ -1517,7 +1517,7 @@ QA 报告修复、删除工作树与分支、剩余任务用 `cm-ai-batch-plan.m
   恢复时仍用前 8 个字符。驾驶员、批次宿主与调度器共用 `runtime/js/cm-ai/batch-location.mjs`。
 
 项目配置里有非空的 `worktree.copy` 或 `worktree.setup` 时，生成器将其及每条命令的超时冻结为 `batch.worktreeSetup`（`version: 1`）。
-调度器确认成员工作树和分支后，按配置顺序复制本地普通文件并保留权限。源路径和目标路径的各级目录须为实际目录，目标文件必须被 Git 忽略。
+调度器确认成员工作树和分支后，按配置顺序复制本地普通文件并保留权限。成员工作树须登记在本仓库名下且分支相符；路径上是别的仓库的工作树时，在任何复制检查和准备命令之前报错。源路径和目标路径的各级目录须为实际目录，目标文件必须被 Git 忽略。
 然后在成员工作树内依次用 shell 执行准备命令。命令沿用当前环境，并得到 `CM_WORKTREE_ROOT`、`CM_MAIN_ROOT` 和 `GIT_TERMINAL_PROMPT=0`。
 准备后，`git status --porcelain --untracked-files=all` 须为空。成功的成员在批次日志里记录 `batch_worktree_prepared` 和配置摘要，后续推进跳过它的准备步骤。
 被 Git 忽略的 `.env` 可以复制：审查快照跳过被忽略的文件、不读内容；没被忽略的 `.env` 仍以 `unsupported_path` 拒绝。

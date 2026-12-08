@@ -14,7 +14,7 @@ import {developmentRetryable,completionRetryable,reviewRetryable} from '../runti
 import {batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
-import {checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
+import {checkMemberWorktree,checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
 import {loadConfig,validateFrozenWorktreeSetup} from './cm-workflow-config.mjs';
 import {parseFeatureTaskText} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {approvedTaskGrammar,TASK_GRAMMAR} from '../runtime/js/spec-task-line.mjs';
@@ -493,6 +493,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       }
       need(batchGit(worktree,['branch','--show-current'])===branch,'batch_worktree_mismatch');
       if(worktreeSetup&&!state.prepared.has(key)){
+        // Review r1 of the copy-reuse fix: a sibling repository derives the same path and
+        // branch name from the same batch id, feature and task id. The group's write guard
+        // below runs only after every member is prepared, so without this check the copy
+        // test and the setup commands would run inside the other repository's checkout.
+        checkMemberWorktree({repo:config.codeProject,assignment:`${plans.get(key).identity.taskId}=${worktree}`});
         const failure=prepareMemberEnvironment(config,plans.get(key).identity.taskId,worktree);
         if(failure)return setupBlocked(key,worktree,branch,failure);
         record(WORKTREE_PREPARED,{from_key:key,setup_digest:setupDigest});

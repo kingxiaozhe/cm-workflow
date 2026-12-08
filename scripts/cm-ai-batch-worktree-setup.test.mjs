@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
-import {batchSegment} from '../runtime/js/cm-ai/batch-location.mjs';
+import {batchMemberBranch,batchSegment} from '../runtime/js/cm-ai/batch-location.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 
 const frozen=(copy=[],setup=[],timeoutSeconds=600)=>({version:1,copy,setup,timeoutSeconds});
@@ -255,6 +255,27 @@ test('regression: copy refuses an existing byte-identical target that has a seco
       assertPreparationStop(f,result,'batch_worktree_copy_failed');
       assert.match(result.reason,/硬链接/);
       assert.equal(fs.statSync(copy).nlink,2);
+    },
+  }));
+
+test('regression: a member path that is another repository\'s worktree is refused before any copy check or setup command',()=>
+  run(frozen(['.env'],['printf ran > .setup-marker']),{
+    beforeBaseline(root){write(root,'.gitignore','/.env\n/.setup-marker\n');},
+    afterBaseline:copyFixture.afterBaseline,
+    async exercise(f){
+      // A sibling repository derives the same worktree path and branch from the same batch id,
+      // feature and task id, and its checkout already holds a file this batch would reuse.
+      const other=path.join(f.root,'other'),segment=batchSegment(f.config.batchId);
+      fs.mkdirSync(other);f.git(other,['init','-b','main']);
+      f.git(other,['config','user.name','Fixture']);f.git(other,['config','user.email','fixture@example.invalid']);
+      write(other,'.gitignore','/.env\n/.setup-marker\n');f.git(other,['add','-A']);f.git(other,['commit','-m','other']);
+      const branch=batchMemberBranch({segments:{ref:segment},feature:f.feature,taskId:'T-001'});
+      f.git(other,['worktree','add','-b',branch,member(f),'HEAD']);
+      write(member(f),'.env','secret\n');fs.chmodSync(path.join(member(f),'.env'),0o600);
+      await assert.rejects(advance(f),error=>error.name==='GateError'&&/T-001 path is not a registered worktree/.test(error.message));
+      assert.ok(!fs.existsSync(path.join(member(f),'.setup-marker')));
+      assert.ok(!fs.existsSync(logPath(f)));
+      assert.deepEqual(f.calls,[]);
     },
   }));
 
