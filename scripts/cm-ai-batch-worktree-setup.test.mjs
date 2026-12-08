@@ -203,6 +203,42 @@ test('a batch stopped before the log moved off the bare 8-character prefix still
     },
   }));
 
+// Review r1: the bare-prefix log is evidence only under the checks the current log passes.
+for(const [label,plant] of [
+  ['reached through a symbolic link directory',(f,legacy)=>{
+    const archive=path.join(f.root,'archive');fs.mkdirSync(archive);
+    fs.renameSync(logPath(f),path.join(archive,'T-001.log'));fs.symlinkSync(archive,legacy,'dir');}],
+  ['with a second hard link',(f,legacy)=>{
+    fs.mkdirSync(legacy);fs.renameSync(logPath(f),path.join(legacy,'T-001.log'));
+    fs.linkSync(path.join(legacy,'T-001.log'),path.join(f.root,'T-001.linked'));}],
+  ['whose directory is a regular file',(f,legacy)=>{fs.rmSync(logPath(f));write(legacy,'','not a directory');}],
+]){
+  test(`a bare-prefix setup log ${label} is not evidence of an earlier attempt, so the existing copy is refused`,()=>
+    run(frozen(['.env'],['exit 7']),{
+      beforeBaseline(root){write(root,'.gitignore','/.env\n');},
+      afterBaseline(root){write(root,'.env','fixture\n');},
+      async exercise(f){
+        assertPreparationStop(f,await advance(f),'batch_worktree_setup_failed');
+        plant(f,path.join(f.specsDir,'.reviews','.batch-setup',f.config.batchId.slice(0,8)));
+        assert.ok(!fs.existsSync(logPath(f)));
+        const result=await advance(f,'retry-unsafe-legacy');
+        assertPreparationStop(f,result,'batch_worktree_copy_failed');
+        assert.match(result.reason,/目标路径已存在/);
+      },
+    }));
+}
+
+test('a new batch never probes the bare-prefix path: a regular file there does not fail its first preparation',()=>
+  run(frozen([],['exit 7']),{
+    async exercise(f){
+      fs.mkdirSync(path.join(f.specsDir,'.reviews','.batch-setup'),{recursive:true});
+      write(f.specsDir,path.join('.reviews','.batch-setup',f.config.batchId.slice(0,8)),'not a directory');
+      const result=await advance(f);
+      assertPreparationStop(f,result,'batch_worktree_setup_failed');
+      assert.match(result.reason,/第 1 条命令退出码 7/);
+    },
+  }));
+
 test('copy retries refuse an existing file with changed bytes and leave it intact',()=>
   run(frozen(['.env'],['exit 7']),{
     beforeBaseline(root){write(root,'.gitignore','/.env\n');},

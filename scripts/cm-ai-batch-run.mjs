@@ -1497,8 +1497,16 @@ function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},t
     fs.fchmodSync(fd,0o600);
     fs.ftruncateSync(fd,0);
     // A batch stopped by an older host left its log under the bare prefix. That log still
-    // marks an earlier attempt, so the copies it made stay reusable; it is never opened.
-    const attempted=!!previous||!!fs.lstatSync(path.join(specsDir,...base,batchId.slice(0,8),name),{throwIfNoEntry:false})?.isFile();
+    // marks an earlier attempt, so the copies it made stay reusable. It is consulted only
+    // when a reused worktree has no current log, is held to the current log's checks (real
+    // directories, a regular file with one link) and is never opened; anything else counts
+    // as no earlier attempt, so an existing copy is refused.
+    let attempted=!!previous;
+    if(reusing&&!attempted){
+      const legacyDir=worktreeDirectory(specsDir,[...base,batchId.slice(0,8)]);
+      const legacy=legacyDir&&fs.lstatSync(path.join(legacyDir,name),{throwIfNoEntry:false});
+      attempted=!!legacy&&legacy.isFile()&&legacy.nlink===1;
+    }
     for(const relative of copy){
       const error=copyWorktreeFile(codeProject,worktree,relative,reusing&&attempted);
       if(error)return failure('batch_worktree_copy_failed',`文件 ${JSON.stringify(relative)}：${error}`);
