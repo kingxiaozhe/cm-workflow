@@ -198,8 +198,63 @@ test('copy retries refuse an existing file with changed bytes and leave it intac
       write(f.codeProject,'.env','after\n');
       const result=await advance(f,'retry-mismatch');
       assertPreparationStop(f,result,'batch_worktree_copy_failed');
-      assert.match(result.reason,/目标路径已存在/);
+      assert.match(result.reason,/目标路径已存在，且内容与源文件不同/);
       assert.equal(read(member(f),'.env'),'before\n');
+    },
+  }));
+
+const copyFixture={
+  beforeBaseline(root){write(root,'.gitignore','/.env\n');},
+  afterBaseline(root){write(root,'.env','secret\n');fs.chmodSync(path.join(root,'.env'),0o600);},
+};
+const mode=file=>fs.statSync(file).mode&0o777;
+
+test('regression: every advance refuses an existing byte-identical copy whose permission bits differ from the source, and never changes them',()=>
+  run(frozen(['.env'],['exit 7']),{
+    ...copyFixture,
+    async exercise(f){
+      const copy=path.join(member(f),'.env');
+      assertPreparationStop(f,await advance(f),'batch_worktree_setup_failed');
+      assert.equal(mode(copy),0o600);
+      fs.chmodSync(copy,0o644);
+      // The second refusal matters as much as the first: a stop must not unlock the next advance.
+      for(const requestId of ['retry-wide-mode','retry-wide-mode-again']){
+        const result=await advance(f,requestId);
+        assertPreparationStop(f,result,'batch_worktree_copy_failed');
+        assert.match(result.reason,/权限与源文件不同/);
+        assert.equal(mode(copy),0o644);
+        assert.equal(read(member(f),'.env'),'secret\n');
+      }
+      fs.chmodSync(copy,0o600);
+      assertPreparationStop(f,await advance(f,'retry-restored-mode'),'batch_worktree_setup_failed');
+    },
+  }));
+
+test('regression: an existing copy identical to its source is reused on the first advance that finds no setup log (upgrade from the 8-character log directory)',()=>
+  run(frozen(['.env'],['exit 7']),{
+    ...copyFixture,
+    async exercise(f){
+      assertPreparationStop(f,await advance(f),'batch_worktree_setup_failed');
+      // An upgraded scheduler looks for the log in a new directory and finds none.
+      fs.rmSync(logPath(f));
+      const result=await advance(f,'retry-without-log');
+      assertPreparationStop(f,result,'batch_worktree_setup_failed');
+      assert.match(result.reason,/第 1 条命令退出码 7/);
+    },
+  }));
+
+test('regression: copy refuses an existing byte-identical target that has a second hard link',()=>
+  run(frozen(['.env'],['exit 7']),{
+    ...copyFixture,
+    async exercise(f){
+      const copy=path.join(member(f),'.env');
+      assertPreparationStop(f,await advance(f),'batch_worktree_setup_failed');
+      fs.rmSync(copy);
+      fs.linkSync(path.join(f.codeProject,'.env'),copy);
+      const result=await advance(f,'retry-hard-link');
+      assertPreparationStop(f,result,'batch_worktree_copy_failed');
+      assert.match(result.reason,/硬链接/);
+      assert.equal(fs.statSync(copy).nlink,2);
     },
   }));
 

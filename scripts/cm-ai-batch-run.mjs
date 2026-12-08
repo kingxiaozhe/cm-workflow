@@ -493,7 +493,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       }
       need(batchGit(worktree,['branch','--show-current'])===branch,'batch_worktree_mismatch');
       if(worktreeSetup&&!state.prepared.has(key)){
-        const failure=prepareMemberEnvironment(config,plans.get(key).identity.taskId,worktree,reusing);
+        const failure=prepareMemberEnvironment(config,plans.get(key).identity.taskId,worktree);
         if(failure)return setupBlocked(key,worktree,branch,failure);
         record(WORKTREE_PREPARED,{from_key:key,setup_digest:setupDigest});
       }
@@ -1414,17 +1414,22 @@ function worktreeDirectory(root,segments,createMode=null){
   return dir;
 }
 
+const octal=mode=>mode.toString(8).padStart(4,'0');
 function readWorktreeCopy(file){
   const fd=fs.openSync(file,fs.constants.O_RDONLY|NOFOLLOW);
   try{
     const stat=fs.fstatSync(fd);
     if(!stat.isFile())throw new Error('not a regular file');
-    return {bytes:fs.readFileSync(fd),mode:stat.mode&0o777};
+    return {bytes:fs.readFileSync(fd),mode:stat.mode&0o777,nlink:stat.nlink};
   }finally{fs.closeSync(fd);}
 }
 
 // Return only fixed diagnostics. Filesystem errors and Git output may contain local data.
-function copyWorktreeFile(main,worktree,relative,retry){
+// An existing target is never modified. It is reused only when the file itself is what
+// this function would have created: a regular file with one link, the source's bytes and
+// the source's permission bits. Whether an earlier attempt left a setup log is not
+// evidence: the log is created before any copy, so a refused advance leaves one too.
+function copyWorktreeFile(main,worktree,relative){
   const segments=relative.split('/'),name=segments.pop();
   try{
     // A POSIX name must also be an actual path component on the current platform.
@@ -1442,8 +1447,12 @@ function copyWorktreeFile(main,worktree,relative,retry){
     const target=path.join(targetParent,name),existing=fs.lstatSync(target,{throwIfNoEntry:false});
     const {bytes,mode}=readWorktreeCopy(source);
     if(existing){
-      if(retry&&existing.isFile()&&readWorktreeCopy(target).bytes.equals(bytes))return null;
-      return '目标路径已存在，且无法作为字节相同的重试副本使用';
+      if(!existing.isFile())return '目标路径已存在，且不是普通文件';
+      const copied=readWorktreeCopy(target);
+      if(copied.nlink!==1)return '目标路径已存在，且有其他硬链接';
+      if(!copied.bytes.equals(bytes))return '目标路径已存在，且内容与源文件不同';
+      if(copied.mode!==mode)return `目标路径已存在，且权限与源文件不同（源 ${octal(mode)}，副本 ${octal(copied.mode)}）`;
+      return null;
     }
     const fd=fs.openSync(target,'wx',0o600);
     try{fs.writeFileSync(fd,bytes);fs.fchmodSync(fd,mode);}
@@ -1478,7 +1487,7 @@ function trimWorktreeSetupLog(fd){
   fs.ftruncateSync(fd,tail.length);
 }
 
-function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},taskId,worktree,reusing){
+function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},taskId,worktree){
   const {copy,setup,timeoutSeconds}=worktreeSetup;
   // The directory comes from the full batch id (batchSegment, as the member worktree's
   // does). The bare 8-character prefix let batch-202612-a and batch-202612-b share
@@ -1497,7 +1506,7 @@ function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},t
     fs.fchmodSync(fd,0o600);
     fs.ftruncateSync(fd,0);
     for(const relative of copy){
-      const error=copyWorktreeFile(codeProject,worktree,relative,reusing&&!!previous);
+      const error=copyWorktreeFile(codeProject,worktree,relative);
       if(error)return failure('batch_worktree_copy_failed',`文件 ${JSON.stringify(relative)}：${error}`);
     }
     for(const [index,command] of setup.entries()){
