@@ -1522,8 +1522,8 @@ QA 报告修复、删除工作树与分支、剩余任务用 `cm-ai-batch-plan.m
 准备失败时整组停在开发派发前，保留工作树和分支。返回码为 `batch_worktree_copy_failed`、`batch_worktree_setup_failed` 或 `batch_worktree_setup_dirty`。
 stdout 与 stderr 只保存在 `{specsDir}/.reviews/.batch-setup/{批次目录段}/{taskId}.log`，同一批次每次准备覆盖自己的旧日志，最多保留末尾 1 MiB。
 批次目录段由完整 `batchId` 派生：前 8 字符（点换成连字符）加 `-` 和完整 `batchId` 的 SHA-256 前 12 位。前 8 字符相同的两个批次各用各的目录，互不覆盖。
-此前版本的日志在 `.batch-setup/{batchId 前 8 字符}/`，不迁移也不改写。升级前已停在准备失败且已有副本的成员，升级后第一次 `advance` 会因新目录还没有日志，以 `batch_worktree_copy_failed` 多停一次。
-副本与源文件字节相同时，再执行一次 `advance` 继续；内容不同则照旧再停。
+此前版本的日志在 `{specsDir}/.reviews/.batch-setup/{batchId 前 8 字符}/{taskId}.log`，不迁移也不改写。升级前已停在准备失败且已有副本的成员，升级后第一次 `advance` 会因新目录还没有该成员的日志，以 `batch_worktree_copy_failed` 多停一次。
+副本与源文件字节相同时，再执行一次 `advance` 可通过这次额外的复制检查，接着执行原准备步骤；内容不同则照旧再停。
 修好主目录文件或本机环境后，对原批次执行 `advance`。未完成准备的成员从复制重试，已存在且与源文件字节相同的副本可以复用，内容不同则再停。
 命令本身写错时，改项目配置后用 `cm-ai-batch-plan.mjs` 和新批次 ID 生成计划。
 
