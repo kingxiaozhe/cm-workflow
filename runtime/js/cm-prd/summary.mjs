@@ -42,7 +42,10 @@ export function inspectPrdSummaryEvidence(specs,{currentFeatures}={}){
       evidenceFiles.push({path:item.path,sha256:sha(bytes)});
       return {path:item.path.slice(directory.length+1),content:new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)};
     });
-    documents.push({directory,name:slug,documents:files});
+    // Historical features stay bound through evidenceFiles (every file's sha256) but do not carry
+    // their full text: only the current batch is checked or previewed, and a project's history
+    // otherwise grows the evidence past its 1 MiB cap (Wue: 14 features, 1.03 MB of specs).
+    documents.push({directory,name:slug,documents:historical?[]:files});
     const reviews={};
     for(const stage of ['design','split']){
       const prefix=`.reviews/prd-${slug}-${stage}`;

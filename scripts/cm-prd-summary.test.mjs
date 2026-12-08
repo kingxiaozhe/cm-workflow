@@ -302,3 +302,19 @@ test('R1 G5 change preview inventory includes unchanged features outside proposa
   assert.deepEqual(value.acceptancePreview.featureInventory,['1.guide','2.appendix']);
   assert.deepEqual(value.acceptancePreview.scope.features,['1.guide']);
 });
+// 回归（2026-12-08 Wue 实跑）：项目已有 14 个 feature、规格合计 1.03 MB，摘要证据把历史 feature
+// 的全文也装进去，超过 1 MiB 报 limit_exceeded，prepare_summary 无法进行。
+test('historical feature text stays out of summary evidence but its bytes stay bound',t=>{
+  const {specs}=fixture(t);
+  for(const [name,size] of [['design.md',700*1024],['requirements.md',500*1024]]){
+    const file=path.join(specs,'1.guide',name);fs.appendFileSync(file,'\n'+'历史内容行。\n'.repeat(Math.floor(size/19)));
+  }
+  const evidence=inspectPrdSummaryEvidence(specs,currentScope);
+  const historical=evidence.documents.find(item=>item.directory==='1.guide');
+  assert.deepEqual(historical.documents,[]);
+  assert.ok(evidence.documents.find(item=>item.directory==='2.appendix').documents.length>0);
+  assert.ok(evidence.evidenceFiles.some(item=>item.path==='1.guide/design.md'));
+  const before=digest(evidence);
+  fs.appendFileSync(path.join(specs,'1.guide/tasks.md'),'\n- [ ] T-002: Later edit');
+  assert.notEqual(digest(inspectPrdSummaryEvidence(specs,currentScope)),before);
+});
