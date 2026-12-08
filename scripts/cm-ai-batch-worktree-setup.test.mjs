@@ -10,7 +10,7 @@ const frozen=(copy=[],setup=[],timeoutSeconds=600)=>({version:1,copy,setup,timeo
 const write=(root,file,bytes)=>fs.writeFileSync(path.join(root,file),bytes);
 const read=(root,file)=>fs.readFileSync(path.join(root,file),'utf8');
 const member=({root,config},taskId='T-001')=>path.join(root,'.cm-worktrees',batchSegment(config.batchId),taskId);
-const logPath=({specsDir,config},taskId='T-001')=>path.join(specsDir,'.reviews','.batch-setup',config.batchId.slice(0,8),`${taskId}.log`);
+const logPath=({specsDir,config},taskId='T-001')=>path.join(specsDir,'.reviews','.batch-setup',batchSegment(config.batchId),`${taskId}.log`);
 const rows=f=>read(f.specsDir,'运行日志.jsonl').trim().split('\n').map(JSON.parse);
 const prepared=f=>rows(f).filter(row=>row.phase==='batch_worktree_prepared');
 const advance=(f,requestId='first-advance')=>f.open().handle({operation:'advance',requestId});
@@ -171,6 +171,37 @@ test('nonzero setup exit records only the last MiB locally, and advance retries 
     },
   });
 });
+
+test('regression: two batches sharing their first 8 id characters keep separate setup logs for the same task id',()=>
+  run(frozen([],['printf %s "$CM_WORKTREE_ROOT"; exit 7']),{
+    async exercise(f){
+      const later={...f,config:{...f.config,batchId:`${f.config.batchId.slice(0,8)}-later`}};
+      assert.equal(later.config.batchId.slice(0,8),f.config.batchId.slice(0,8));
+      assert.notEqual(logPath(later),logPath(f));
+      assertPreparationStop(f,await advance(f),'batch_worktree_setup_failed');
+      assert.equal(fs.readFileSync(logPath(f),'utf8'),member(f));
+      const result=await f.open({configuration:later.config}).handle({operation:'advance',requestId:'later-advance'});
+      assert.equal(result.code,'batch_worktree_setup_failed',JSON.stringify(result));
+      assert.ok(result.reason.includes(logPath(later)));
+      assert.equal(fs.readFileSync(logPath(later),'utf8'),member(later));
+      // The later batch truncates its log on open; the earlier batch's output must survive it.
+      assert.equal(fs.readFileSync(logPath(f),'utf8'),member(f));
+    },
+  }));
+
+test('a batch stopped before the log moved off the bare 8-character prefix still retries its byte-identical copies',()=>
+  run(frozen(['.env'],['test -f "$CM_MAIN_ROOT/.setup-ready"']),{
+    beforeBaseline(root){write(root,'.gitignore','/.env\n/.setup-ready\n');},
+    afterBaseline(root){write(root,'.env','fixture\n');},
+    async exercise(f){
+      assertPreparationStop(f,await advance(f),'batch_worktree_setup_failed');
+      const legacy=path.join(f.specsDir,'.reviews','.batch-setup',f.config.batchId.slice(0,8));
+      fs.mkdirSync(legacy);fs.renameSync(logPath(f),path.join(legacy,'T-001.log'));
+      write(f.codeProject,'.setup-ready','ready');
+      const result=await advance(f,'retry-after-upgrade');
+      assert.equal(result.code,'run_done',JSON.stringify(result));
+    },
+  }));
 
 test('copy retries refuse an existing file with changed bytes and leave it intact',()=>
   run(frozen(['.env'],['exit 7']),{

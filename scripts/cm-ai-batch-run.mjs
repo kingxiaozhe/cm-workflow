@@ -1480,7 +1480,10 @@ function trimWorktreeSetupLog(fd){
 
 function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},taskId,worktree,reusing){
   const {copy,setup,timeoutSeconds}=worktreeSetup;
-  const segments=['.reviews','.batch-setup',batchId.slice(0,8)],name=`${taskId}.log`;
+  // The directory comes from the full batch id (batchSegment, as the member worktree's
+  // does). The bare 8-character prefix let batch-202612-a and batch-202612-b share
+  // batch-20/T-001.log, where the later batch truncated the earlier batch's output.
+  const base=['.reviews','.batch-setup'],segments=[...base,batchSegment(batchId)],name=`${taskId}.log`;
   const logPath=path.join(specsDir,...segments,name),failure=(code,detail)=>({code,detail,logPath});
   let fd;
   try{
@@ -1493,8 +1496,11 @@ function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},t
     if(!stat.isFile()||stat.nlink!==1)throw new Error('invalid setup log');
     fs.fchmodSync(fd,0o600);
     fs.ftruncateSync(fd,0);
+    // A batch stopped by an older host left its log under the bare prefix. That log still
+    // marks an earlier attempt, so the copies it made stay reusable; it is never opened.
+    const attempted=!!previous||!!fs.lstatSync(path.join(specsDir,...base,batchId.slice(0,8),name),{throwIfNoEntry:false})?.isFile();
     for(const relative of copy){
-      const error=copyWorktreeFile(codeProject,worktree,relative,reusing&&!!previous);
+      const error=copyWorktreeFile(codeProject,worktree,relative,reusing&&attempted);
       if(error)return failure('batch_worktree_copy_failed',`文件 ${JSON.stringify(relative)}：${error}`);
     }
     for(const [index,command] of setup.entries()){
