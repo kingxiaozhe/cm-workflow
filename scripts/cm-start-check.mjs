@@ -309,7 +309,10 @@ export function checkLaunchInputs(plan,planFile,definition){
   const read=file=>{try{return JSON.parse(fs.readFileSync(path.resolve(base,file),'utf8'));}catch{return null;}};
   const workflow=value('--workflow-config')===undefined?null:read(value('--workflow-config'));
   const control=typeof plan.controlConfig==='string'?read(plan.controlConfig):null;
-  const qaEnabled=!control||control.qa!=='disabled';
+  const qaEnabled=!control||control.qa==='run';
+  // The host refuses an external policy without a workflow configuration (it could never reach run_done).
+  if(control?.qa==='external'&&workflow===null)findings.push({level:'error',code:'external_workflow_missing',
+    message:'宿主会拒绝启动（invalid_arguments）：策略 qa:"external" 需要 workflow 配置（--workflow-config，qa 可为 null）：必需 QA 按策略跳过后的文档核对与 run_done 由它提供，缺了运行到不了 run_done。在 PLAN.permissions 里加 --workflow-config'});
   // The host always validates the declaration: without interactive QA there are no
   // carriers, and a stray --browser-qa is refused just the same.
   if(typeof definition.specsDir==='string'&&typeof definition.feature==='string'){
@@ -330,7 +333,7 @@ export function checkLaunchInputs(plan,planFile,definition){
   }
   if(typeof plan.answers==='string'){
     const root=path.resolve(base,plan.answers),need=[];
-    if(control&&control.qa!=='disabled'||!control&&workflow?.qa)need.push('qa-assess.json');
+    if(control&&control.qa==='run'||!control&&workflow?.qa)need.push('qa-assess.json');
     if(workflow?.documentationPaths?.length)need.push('documentation-sync.json');
     if(workflow)need.push('documentation-inspect.json');
     const has=name=>fs.existsSync(path.join(root,name));

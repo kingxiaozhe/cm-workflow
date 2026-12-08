@@ -22,7 +22,7 @@ export function packageMaterialEligible(rawConfig,version=3){
     const verifies=policy!==null&&typeof policy==='object'&&Object.hasOwn(policy,'verification');
     validIdentity(config.identity);shape(policy,['version','development','bootstrap','qa','qaFix',...(verifies?['verification']:[])]);
     must(!verifies||['disabled','precheck','auto'].includes(policy.verification));
-    must(['disabled','run'].includes(policy.qa)&&['disabled','manual','auto'].includes(policy.qaFix)
+    must(['disabled','run','external'].includes(policy.qa)&&['disabled','manual','auto'].includes(policy.qaFix)
       &&(policy.qaFix==='disabled'||policy.qa==='run'));
     return version===3&&typeof config.root==='string'&&path.isAbsolute(config.root)
       &&path.resolve(config.root)===config.root&&!config.root.includes('\0')

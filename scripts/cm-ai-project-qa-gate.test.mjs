@@ -18,7 +18,8 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {createTaskRunner} from '../runtime/js/cm-ai/task-runner.mjs';
 import {completionSummary} from '../runtime/js/cm-ai/completion-summary.mjs';
-import {outstandingFeatureQa} from '../runtime/js/cm-ai/project-qa-gate.mjs';
+import {outstandingFeatureQa,describeOutstandingQa} from '../runtime/js/cm-ai/project-qa-gate.mjs';
+import {explainExternalQaSkip} from '../runtime/js/cm-ai/qa-external-evidence.mjs';
 
 const isolated=fs.mkdtempSync(path.join(os.tmpdir(),'cm-project-qa-gate-'));
 const saved={CM_WORKFLOW_HOME:process.env.CM_WORKFLOW_HOME,CM_WORKFLOW_LOG_HOME:process.env.CM_WORKFLOW_LOG_HOME};
@@ -532,4 +533,54 @@ test('a QA command with reuseCheck takes the identical passed task check; anythi
       assert.match(row.evidence[0],/^reused task check syntax of reviewed package [0-9a-f]{12}: /);
     }else{assert.equal(row.reusedCheck,undefined,name);assert.equal(row.reuseUnavailable,expected,name);}
   }
+});
+
+// 2026-12-07: a pipeline that leaves QA to a later stage creates its runs with policy
+// qa:"external". The finished feature's skip by policy is not this gate's to hold, or the
+// next feature could never reach run_done; an ordinary skip of a finished feature still is.
+test('a terminal feature skipped by policy qa:"external" is not outstanding; an ordinary skip still is',()=>{
+  const specsDir=fs.mkdtempSync(path.join(isolated,'external-'));
+  const row=reason=>({schema_version:1,workflow:'cm-ai',node:'N6',feature:'1.work',repository_id:'r',run_id:'run-1',task:'T-001',
+    attempt:1,package_digest:'a'.repeat(64),event:'qa',decision_id:'qa-1',status:'skipped',reason,score:null,at:'2026-12-07T00:00:00+00:00'});
+  const write=reason=>fs.writeFileSync(path.join(specsDir,'运行日志.jsonl'),JSON.stringify(row(reason))+'\n');
+  const outstanding=(verifyPolicySkip=null)=>outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],currentRunId:'another-run',
+    verifyPolicySkip}).map(item=>item.status);
+  const rewrite=reason=>{fs.rmSync(path.join(specsDir,'运行日志.jsonl'),{force:true});write(reason);};
+  rewrite('external_qa:feature_complete');assert.deepEqual(outstanding(),[]);
+  // Where run_done is gated the owner check decides: the row's own words are not enough
+  // (Codex review: a row from a legacy or disabled run, or from no run, must not exempt).
+  const seen=[];
+  assert.deepEqual(outstanding(input=>{seen.push(input);return true;}),[]);
+  assert.deepEqual(seen.map(input=>[input.specsDir,input.row.run_id,input.row.reason]),[[specsDir,'run-1','external_qa:feature_complete']]);
+  // A feature-completion skip that fails the check is named as such, with the reason.
+  assert.deepEqual(outstanding(()=>false),['qa_policy_skip_unverified']);
+  const named=outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],currentRunId:'another-run',verifyPolicySkip:()=>'原运行 run-1 的存档读不出'});
+  assert.match(describeOutstandingQa(named[0]),/1\.work（T-001 \/ run run-1：按策略 qa:"external" 的功能收尾跳过无法核实：原运行 run-1 的存档读不出）/);
+  // This fixture has no run store at all, so the real owner check refuses it.
+  assert.deepEqual(outstanding(explainExternalQaSkip),['qa_policy_skip_unverified']);
+  assert.match(explainExternalQaSkip({specsDir,row:row('external_qa:feature_complete')}),/原运行 run-1 的存档读不出/);
+  // Codex review r3: a row of another repository never exempts the caller's project.
+  assert.equal(explainExternalQaSkip({specsDir,row:row('external_qa:feature_complete'),repositoryId:'another'}),'记录属于另一个仓库的运行');
+  // Codex review: an earlier skip of the feature (fifth task, registered path) does not
+  // stand in for the feature-completion QA of a last task that never reached N6.
+  for(const reason of ['external_qa:five_tasks_without_qa','external_qa:api,five_tasks_without_qa']){
+    rewrite(reason);assert.deepEqual(outstanding(),['qa_skipped'],reason);assert.deepEqual(outstanding(()=>true),['qa_skipped'],reason);
+  }
+  rewrite('no_fixed_trigger');assert.deepEqual(outstanding(),['qa_skipped']);
+  // The bare prefix names no trigger: not a policy skip.
+  rewrite('external_qa:');assert.deepEqual(outstanding(),['qa_skipped']);
+  // Codex review r2: the caller's own run is held to the same rule. A mid-feature skip by
+  // policy does not close a feature whose later tasks were finished outside N6, and the
+  // feature-completion skip must pass the owner check; an ordinary skip of the caller's
+  // own run is left to its own evidence gate, as before.
+  const own=verifyPolicySkip=>outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],currentRunId:'run-1',verifyPolicySkip})
+    .map(item=>[item.runId,item.status]);
+  rewrite('external_qa:five_tasks_without_qa');assert.deepEqual(own(()=>true),[['run-1','qa_skipped']]);
+  // The item says it is a mid-feature policy skip, so the closeout reason points at the feature's last task.
+  assert.equal(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:0}],currentRunId:'another-run',verifyPolicySkip:()=>true})[0].midFeaturePolicySkip,true);
+  rewrite('external_qa:feature_complete');assert.deepEqual(own(()=>true),[]);assert.deepEqual(own(()=>false),[['run-1','qa_policy_skip_unverified']]);
+  rewrite('no_fixed_trigger');assert.deepEqual(own(()=>false),[]);
+  // While tasks remain, any skip is fine as before.
+  rewrite('external_qa:five_tasks_without_qa');
+  assert.deepEqual(outstandingFeatureQa({specsDir,features:[{name:'1.work',pending:1}],verifyPolicySkip:()=>false}),[]);
 });

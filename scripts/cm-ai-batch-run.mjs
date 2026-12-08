@@ -1662,7 +1662,10 @@ function checkSoloQaCheckpoints(config,plans,groups,workflows,qaCadence){
     const group=groupOf.get(key)??[key];group.forEach(member=>placed.add(member));
     if(group.length>1){counter.placeGroup(group.length);continue;}
     const scope=plans.get(key).scope,workflow=workflows?.[key]??null;
-    const rule=groupOf.has(key)?counter.check(scope,workflow):null;
+    // Policy qa:"external" executes no QA: a checkpoint in a one-member worktree is only
+    // recorded as skipped by policy, so there is no failed QA without a repair path to
+    // avoid. The other rules above (one feature, contiguous groups) still apply.
+    const rule=groupOf.has(key)&&config.controlPolicy?.qa!=='external'?counter.check(scope,workflow):null;
     if(rule)throw Object.assign(new Error('parallel_solo_qa_checkpoint'),{code:'parallel_solo_qa_checkpoint',
       reason:`${key}: 单独在 worktree 里开发时 QA 可能按固定检查点触发（${rule}），批次没有 QA 修复出口；让它在主目录串行（用 cm-ai-batch-plan.mjs 带 --workflow-config 重新生成）`});
     counter.place(groupOf.has(key)?'solo':'main',scope,{workflow,hostDecides:workflowDecidesQa(workflow)||Boolean(config.controlPolicy)});

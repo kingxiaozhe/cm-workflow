@@ -12,7 +12,7 @@ import {createConversationExecution} from '../runtime/js/cm-ai/host-conversation
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {readControlPolicy,readControlPolicyFile,assertControlEntry,controlTarget,withControlPolicyHost}
+import {readControlPolicy,readControlPolicyFile,assertControlEntry,controlTarget,withControlPolicyHost,isControlQaUpgrade}
   from '../runtime/js/cm-ai/control-policy.mjs';
 
 const policy={version:2,development:'conversation',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
@@ -28,6 +28,32 @@ test('control choices are strict and cannot turn data presence into execution pe
   for(const value of [{...policy,allow:true},{...policy,version:1},{...policy,development:'auto'},
     {...policy,qaFix:'auto'},{...policy,qa:'skip'},{...policy,bootstrap:'yes'}])assert.throws(()=>readControlPolicy(value));
   assert.deepEqual(readControlPolicy({...policy,qa:'run',qaFix:'manual'}).qaFix,'manual');
+});
+// 2026-12-07: unattended pipelines used qa:"disabled" and stalled at qa_triggered at every
+// feature end. external is the explicit choice that QA belongs to a later stage.
+test('qa:"external" is a policy value of its own: no QA Fix with it, and never a QA upgrade target or source',()=>{
+  assert.deepEqual(readControlPolicy({...policy,qa:'external'}),{...policy,qa:'external'});
+  for(const qaFix of ['manual','auto'])assert.throws(()=>readControlPolicy({...policy,qa:'external',qaFix}),{code:'invalid_input'});
+  // The one policy change a resume may make stays disabled -> run.
+  assert.equal(isControlQaUpgrade(policy,{...policy,qa:'run'}),true);
+  assert.equal(isControlQaUpgrade({...policy,qa:'external'},{...policy,qa:'run'}),false);
+  assert.equal(isControlQaUpgrade(policy,{...policy,qa:'external'}),false);
+  assert.throws(()=>assertControlEntry(snapshot(),{...policy,qa:'external'},{allowQaUpgrade:true}),{code:'fingerprint_mismatch'});
+});
+// Codex review: without a workflow configuration the run has no closeout capability; an
+// external run would skip its required QA and then stall before run_done. Refused at launch.
+test('qa:"external" is refused without a workflow configuration, whose qa may be null',t=>{
+  const root=temp(t),specsDir=path.join(root,'specs'),codeProject=path.join(root,'app');
+  fs.mkdirSync(specsDir);fs.mkdirSync(codeProject);
+  const definition={version:1,specsDir,codeProject,feature:'1.work',identity,scope:['target.mjs'],requirements:[]};
+  const review={model:'fixture',disabledSkills:[],preflight:{passed:true,cli_model:'fixture',prompt_transport:'stdin',
+    config_fingerprint:configFingerprint({cwd:codeProject,model:'fixture'})}};
+  const execution=(qa,workflow)=>createConversationExecution(definition,'control-fixture-host',{call(){assert.fail('no dispatch');}},
+    review,null,workflow,false,'codex',{controlPolicy:{...policy,qa}});
+  assert.throws(()=>execution('external',null),{code:'invalid_arguments'});
+  assert.equal(typeof execution('external',{qa:null,documentationPaths:[],applicableAgentFiles:[]}).qaDecisionProvider.decide,'function');
+  // disabled keeps launching without one (its documented stop at qa_triggered).
+  assert.equal(typeof execution('disabled',null).qaDecisionProvider.decide,'function');
 });
 test('verification is an optional policy choice that keeps older policies byte-identical',()=>{
   // Absent is the policy every earlier run saved; its digest must not move.

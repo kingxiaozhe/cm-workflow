@@ -125,6 +125,9 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
     need((controlPolicy.development==='provider'&&!sessionMember)===Boolean(provider),'invalid_arguments');
     need(controlPolicy.bootstrap!=='write'||Boolean(options.bootstrap),'invalid_arguments');
     need(controlPolicy.qa!=='run'||workflow?.qa!=null,'invalid_arguments');
+    // external skips a required QA and goes on to run_done, which needs the closeout
+    // capabilities of a workflow configuration (its qa may be null).
+    need(controlPolicy.qa!=='external'||workflow!=null,'invalid_arguments');
     need(!options.bootstrap||controlPolicy.bootstrap==='write','invalid_arguments');
     need(allowQa===(controlPolicy.qa==='run'),'invalid_input');
   }

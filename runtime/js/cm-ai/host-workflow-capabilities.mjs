@@ -4,6 +4,7 @@ import path from 'node:path';
 import {digest,json,need,shape,validIdentity,hex} from './effect-contract.mjs';
 import {createHostQaDecisionProvider,readQaCriticalPaths} from './host-qa-policy.mjs';
 import {markImplicitQaDecision} from './implicit-qa-decision.mjs';
+import {externalQaReason} from './qa-external-policy.mjs';
 import {createHostQaExecutor} from './host-qa-executor.mjs';
 import {loadConfig} from '../../../scripts/cm-workflow-config.mjs';
 import {validateTestCases} from '../../../scripts/validate-test-cases.mjs';
@@ -88,12 +89,13 @@ export function createHostWorkflowCapabilities({definition,configuration,bridge,
     // the host policy (host-qa-policy.mjs). A v2 run whose policy disables QA has
     // nobody to ask when it runs unattended, so the host confirms it here; the
     // decision, its triggers and its record are unchanged.
-    const assess=controlPolicy?.qa==='disabled'?async()=>({confirmed:true})
+    const assess=['disabled','external'].includes(controlPolicy?.qa)?async()=>({confirmed:true})
       :(request,signal)=>bridge.call('qa_assess',request,signal,requestTimeout);
     // parallelMember: a member developed alongside others, whose QA is deferred. A
     // one-member worktree group passes false and keeps the fixed checkpoints.
-    result.qaDecisionProvider=parallelMember?createParallelMemberQaDecisionProvider():createHostQaDecisionProvider({timeoutMs:60000,
+    const provider=parallelMember?createParallelMemberQaDecisionProvider():createHostQaDecisionProvider({timeoutMs:60000,
       criticalPaths:configuration.qa?.criticalPaths??{},assess});
+    result.qaDecisionProvider=controlPolicy?.qa==='external'?createExternalQaDecisionProvider(provider):provider;
   }
   if(configuration.qa!==null&&(controlPolicy===null||controlPolicy.qa==='run')){
     need(allowQa===true,'qa_authorization_required');
@@ -109,6 +111,16 @@ export function createHostWorkflowCapabilities({definition,configuration,bridge,
       browser:(request,signal)=>bridge.call('qa_browser',request,signal,requestTimeout)}),requestTimeoutMs:requestTimeout.timeoutMs});
   }
   return result;
+}
+
+// Policy qa:"external": the same decision, but a required QA is recorded as skipped
+// by policy (reason external_qa:<triggers>) instead of stopping at qa_triggered with
+// no executor. Decisions that already skip, or block, pass through unchanged.
+export function createExternalQaDecisionProvider(provider){
+  return Object.freeze({timeoutMs:provider.timeoutMs,async decide(raw,signal){
+    const decision=await provider.decide(raw,signal);
+    return decision.status==='triggered'?Object.freeze({...decision,status:'skipped',reason:externalQaReason(decision.reason)}):decision;
+  }});
 }
 
 export function createParallelMemberQaDecisionProvider(){

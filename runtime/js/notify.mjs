@@ -265,8 +265,9 @@ function codeChinese(code){
   const subject=CODE_SUBJECTS.find(([word])=>code===word||code.startsWith(`${word}_`)||code.includes(`_${word}_`));
   return `${subject?subject[1]:''}${outcome[1]}`;
 }
-const codeWords=code=>{const value=clean(code,64);if(!value)return '';
-  const words=codeChinese(value);return words?`${words}（${value}）`:value;};
+// qaExecutor:"attached" (a single qa step with an executor): QA is pending, not missing one.
+const codeWords=(code,qaExecutor=null)=>{const value=clean(code,64);if(!value)return '';
+  const words=value==='qa_triggered'&&qaExecutor==='attached'?'QA 已触发，待执行':value==='qa_triggered'&&qaExecutor==='executed'?'QA 已执行，待读取结果':codeChinese(value);return words?`${words}（${value}）`:value;};
 // Custom strings first lose every Unicode format character (\p{Cf}: bidi
 // controls U+202A-202E, U+2066-2069, U+200E/200F, U+061C; zero-width U+200B-200D,
 // U+2060, U+FEFF; soft hyphen, tag characters), so they cannot reorder or hide
@@ -362,7 +363,13 @@ export function noticeAction(fields={}){
   // The classifier saw a question or decision only the person can answer.
   if(fields.ask===true||code==='confirm_reask_decision_required'||USER_STAGES.has(stage))return `${go}，回答它的问题或做决定`;
   if(REVIEW_REDISPATCH.has(code))return `${REVIEWER_WAIT[fields.reviewFailure]??''}${go}说「继续」，让它重派审查`;
-  if(code==='qa_triggered')return `${go}说「继续」，让它执行 QA`;
+  // A stop at qa_triggered normally means no QA executor is attached (policy
+  // qa:"disabled" or no qa in the workflow configuration): "继续" cannot run QA. Same
+  // exits as operator-guidance.mjs and drive-next-step.mjs. Only a single qa step with
+  // an executor attached is continued by the next advance.
+  if(code==='qa_triggered'&&fields.qaExecutor==='attached')return `${go}说「继续」，让它执行 QA`;
+  if(code==='qa_triggered'&&fields.qaExecutor==='executed')return `${go}说「继续」，让它读取已有的 QA 结果`;
+  if(code==='qa_triggered')return `必需 QA 已触发但本运行没挂 QA 执行器，说「继续」不会执行 QA：${go}，决定补开 QA（仅单任务运行）还是重开任务`;
   if(['qa_decision_required','qa_mandatory_required'].includes(code))return `${go}说「继续」，让它做 QA 判定`;
   if(['qa_failed','qa_blocked','qa_result_blocked','project_qa_not_passed'].includes(code))return `QA 没通过：${go}，让它说明失败项和修法`;
   if(code.startsWith('host_'))return `宿主中途停了：${go}说「继续」，让它查状态后恢复`;
@@ -395,7 +402,7 @@ export function buildNotifyMessage(fields,{now=Date.now(),timeZone,text,followUp
     // plain-words entry falls back to the event headline; the code itself stays
     // in the stdin JSON for anyone who needs it.
     const session=clean(fields.sessionTitle,40)||clean(fields.session,24),code=clean(fields.code,64);
-    const reason=(event!=='done'&&codeChinese(code))||spec.headlines[event];
+    const reason=(event!=='done'&&(code==='qa_triggered'&&fields.qaExecutor==='attached'?'QA 已触发，待执行':code==='qa_triggered'&&fields.qaExecutor==='executed'?'QA 已执行，待读取结果':codeChinese(code)))||spec.headlines[event];
     const lines=[`${followUp?'第 2 次：':''}${reason}`];
     if(event!=='done')lines.push(`${actionLabel(spec)}：${noticeAction(fields)}`);
     if(Number.isSafeInteger(suppressed)&&suppressed>0)lines.push(`另有 ${suppressed} 条提醒已合并`);
@@ -410,7 +417,7 @@ export function buildNotifyMessage(fields,{now=Date.now(),timeZone,text,followUp
   const sessionPart=session?` · 会话 ${session}`:'',rest=[workflow,[feature,task].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
   const subtitle=cut(rest,Math.max(1,NOTIFY_LIMITS.titleChars-Array.from(sessionPart).length))+sessionPart;
   const value=name=>name==='time'?localClock(now,timeZone):name==='project'?project:name==='workflow'?workflow
-    :name==='code'?codeWords(fields.code)
+    :name==='code'?codeWords(fields.code,fields.qaExecutor)
     :name==='nextAction'&&(fields.event===undefined||fields.event==='stuck')&&technicalAction(fields.nextAction)?noticeAction(fields)
     :clean(fields[name],FIELD_CAPS[name]);
   const rows=spec.fields[fields.event==='done'?'done':'default'].map(name=>[spec.labels[name],value(name)]);
@@ -990,6 +997,7 @@ export function driveNotice({host,cwd,args=[],operation,row=null,failure=null,en
   const reviewFailure=typeof result.reviewFailure==='string'&&/^reviewer_[a-z_]{1,48}$/.test(result.reviewFailure)?result.reviewFailure:null;
   const developFailure=typeof result.developFailure==='string'&&/^developer_[a-z_]{1,48}$/.test(result.developFailure)?result.developFailure:null;
   const pendingAction=typeof result.pendingAction==='string'&&/^[a-z_]{1,32}$/.test(result.pendingAction)?result.pendingAction:null;
+  const qaExecutor=['attached','executed','missing'].includes(result.qaExecutor)?result.qaExecutor:null;
   const delivery=done||!autonomous&&immediateStop({codes:[failure,row?.error?.code,result.code,result.reason,result.blocker,progress.blocker],
     state:text(result.state),pendingAction,ask})?'now':'later';
   return {key:[workflow,run,task??'',attempt??'',stage??'',done?'done':code??''].join('|'),
@@ -998,7 +1006,7 @@ export function driveNotice({host,cwd,args=[],operation,row=null,failure=null,en
     code:done?(text(result.code)??text(result.overall)??text(nested.overall)??'done'):code,
     // A finished unit is the natural point to start a fresh session (runtime/model-efficiency.md).
     nextAction:done?'会话边界：换新会话，下一项在新会话里运行':text(result.guidance?.nextStep)??text(progress.nextAction)??text(result.nextAction),
-    ...(reviewFailure?{reviewFailure}:{}),...(developFailure?{developFailure}:{}),...(pendingAction&&!done?{pendingAction}:{}),...(ask?{ask:true}:{}),delivery,
+    ...(reviewFailure?{reviewFailure}:{}),...(developFailure?{developFailure}:{}),...(pendingAction&&!done?{pendingAction}:{}),...(qaExecutor&&!done?{qaExecutor}:{}),...(ask?{ask:true}:{}),delivery,
     ...(autonomous?{autonomous:true}:{})};
 }
 

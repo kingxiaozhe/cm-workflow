@@ -584,6 +584,57 @@ test('feature completion requires QA even when the host proposes a low-score ski
   assert(!fs.existsSync(path.join(specsDir,'运行日志.jsonl')));
 }));
 
+// 2026-12-07: policy qa:"external" lets the host provider record a required QA as skipped
+// by policy. The mandatory check stays for every other skip, and a caller-supplied
+// decision cannot claim the policy reason.
+test('only the host provider may skip a required feature-completion QA by policy',()=>fixture(async({root,specsDir,codeProject})=>{
+  const packageDigest='a'.repeat(64),at='2026-09-04T19:00:00Z';
+  fs.writeFileSync(path.join(specsDir,'1.login','tasks.md'),'- [x] T-001: implement login\n');
+  const completed={state:'fixture_completed',code:null,identity,packageDigest};
+  const plain={status:()=>completed,executeEffect:async()=>assert.fail('no dispatch'),cancel:()=>completed,run:async()=>completed};
+  // The run's frozen control policy says external; a run of any other policy cannot take the skip.
+  const runner={...plain,qaPolicyMode:()=>'external'};
+  const {createCmAiConversationEntry}=await import('./cm-ai-conversation-entry.mjs');
+  const base={specsDir,codeProject,feature:'1.login',identity,runner,qaLogHome:path.join(root,'logs')};
+  const log=path.join(specsDir,'运行日志.jsonl');
+  const claimed=createCmAiConversationEntry({...base,qaDecision:qaDecision('skipped',packageDigest,
+    {reason:'external_qa:feature_complete',score:null,at})});
+  const refused=await claimed.handle(operation('qa',{packageDigest}));
+  assert.deepEqual([refused.outcome,refused.code],['rejected','qa_policy_unavailable']);
+  assert(!fs.existsSync(log));
+  const provider=reason=>({timeoutMs:1000,decide:async()=>qaDecision('skipped',packageDigest,{reason,score:null,at})});
+  const ordinary=createCmAiConversationEntry({...base,qaDecisionProvider:provider('no_fixed_trigger')});
+  assert.equal((await ordinary.handle(operation('qa',{packageDigest}))).code,'qa_mandatory_required');
+  assert(!fs.existsSync(log));
+  for(const other of [plain,{...plain,qaPolicyMode:()=>'disabled'},{...plain,qaPolicyMode:()=>'run'}]){
+    const wrongPolicy=createCmAiConversationEntry({...base,runner:other,qaDecisionProvider:provider('external_qa:feature_complete')});
+    const denied=await wrongPolicy.handle(operation('qa',{packageDigest}));
+    assert.deepEqual([denied.outcome,denied.code],['rejected','qa_policy_unavailable']);
+    assert(!fs.existsSync(log));
+  }
+  const external=createCmAiConversationEntry({...base,qaDecisionProvider:provider('external_qa:feature_complete')});
+  const result=await external.handle(operation('qa',{packageDigest}));
+  assert.deepEqual([result.outcome,result.code,result.pendingAction],['recorded','qa_skipped','context_refresh']);
+  assert.deepEqual(result.qaSkippedByPolicy,{policy:'external',triggers:['feature_complete']});
+  const rows=fs.readFileSync(log,'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map(row=>[row.event,row.status,row.reason]),[['qa','skipped','external_qa:feature_complete']]);
+  // The recorded decision is replayed with the same mark, never re-decided.
+  const replay=createCmAiConversationEntry({...base,qaDecisionProvider:{timeoutMs:1000,decide:()=>assert.fail('do not re-ask')}});
+  assert.deepEqual((await replay.handle(operation('qa',{packageDigest}))).qaSkippedByPolicy,{policy:'external',triggers:['feature_complete']});
+  // Codex review r2: the run's own closeout steps check it too. A run of another policy that
+  // finds such a row for itself cannot pass context_refresh / finish on it.
+  for(const name of ['context_refresh','finish','run_finalize']){
+    const denied=await createCmAiConversationEntry({...base,runner:plain}).handle(operation(name,{packageDigest,testRunId:null}));
+    assert.deepEqual([denied.outcome,denied.code],['rejected','context_not_ready'],name);
+    const allowed=await createCmAiConversationEntry(base).handle(operation(name,{packageDigest,testRunId:null}));
+    assert.notEqual(allowed.code,'context_not_ready',name);
+  }
+  // The same recorded row is not taken as a policy skip by a run of another policy.
+  const foreign=createCmAiConversationEntry({...base,runner:plain,qaDecisionProvider:{timeoutMs:1000,decide:()=>assert.fail('do not re-ask')}});
+  const refusedReplay=await foreign.handle(operation('qa',{packageDigest}));
+  assert.deepEqual([refusedReplay.outcome,refusedReplay.code],['rejected','qa_policy_unavailable']);
+}));
+
 test('QA trigger records one existing-log event and stops before QA execution',()=>fixture(async({root,specsDir,codeProject})=>{
   const packageDigest='a'.repeat(64),effects=[];
   const completed={state:'fixture_completed',code:null,identity,packageDigest};
@@ -600,7 +651,22 @@ test('QA trigger records one existing-log event and stops before QA execution',(
 
   assert.equal(first.outcome,'recorded');assert.equal(first.state,'fixture_completed');
   assert.equal(first.code,'qa_triggered');assert.equal(first.pendingAction,'qa_execution');
+  // No executor here: the stop says so, and the hints tell the person "继续" cannot run QA.
+  assert.equal(first.qaExecutor,'missing');assert.equal(repeated.qaExecutor,'missing');
+  // With an executor attached the single qa step only records; the next advance runs it.
+  const attached=createCmAiConversationEntry({specsDir,codeProject,feature:'1.login',identity,runner,qaLogHome:path.join(root,'logs'),
+    qaDecision:qaDecision('triggered',packageDigest,{reason:'feature_complete',score:null,at:'2026-09-04T19:00:00Z'}),
+    qaExecutor:{mode:'commands',caseCount:1,timeoutMs:1000,run:async()=>assert.fail('qa step does not execute')}});
+  const step=await attached.handle(operation('qa',{requestId:'qa-3',packageDigest}));
+  assert.deepEqual([step.code,step.pendingAction,step.qaExecutor],['qa_triggered','qa_execution','attached']);
+  // Codex review r7: once a round of this task round exists, the same step says executed
+  // (advance reads that record), not that QA still has to run.
+  fs.appendFileSync(path.join(specsDir,'运行日志.jsonl'),JSON.stringify({schema_version:1,workflow:'cm-ai',event:'test_run',node:'N6',
+    phase:'start',feature:'1.login',task:'T-001',attempt:1,repository_id:'fixture',run_id:'conversation',package_digest:packageDigest,
+    qa_decision_id:'qa-triggered',operation_id:'qa-round-1'})+'\n');
+  assert.equal((await attached.handle(operation('qa',{requestId:'qa-4',packageDigest}))).qaExecutor,'executed');
   assert.equal(repeated.code,'qa_triggered');assert.equal(rows.length,1);assert.equal(effects.length,0);
+  void step;
   assert.equal(rows[0].at,'2026-09-04T19:00:00+00:00');
   assert.deepEqual({...rows[0],at:undefined,event_id:undefined,project_path:undefined,specs_path:undefined},{
     schema_version:1,run_id:'conversation',at:undefined,workflow:'cm-ai',event:'qa',runtime:'codex',

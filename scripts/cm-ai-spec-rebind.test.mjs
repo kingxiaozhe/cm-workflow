@@ -19,6 +19,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {readRunnerHistory} from '../runtime/js/cm-ai/durable-runner-state.mjs';
+import {completionSummary} from '../runtime/js/cm-ai/completion-summary.mjs';
 
 const home=fs.mkdtempSync(path.join(os.tmpdir(),'cm-spec-rebind-home-'));
 process.env.CM_WORKFLOW_HOME=path.join(home,'user');process.env.CM_WORKFLOW_LOG_HOME=path.join(home,'logs');
@@ -116,6 +117,30 @@ test('another task changed and re-approved: status names spec_drift and the rebi
   // Idempotent relaunch with the same flag writes nothing new.
   await withRun(f,'resume',{specRebindReason:'again'},async()=>{});
   assert.equal(JSON.parse(fs.readFileSync(stateFile(f),'utf8')).records.length,records.length);
+});
+
+// Codex review (qa:"external" change, r6): the runner accepts its baseline as well as its last
+// explicit rebind. A task completed after the spec went back to the original approval must not be
+// shown as spec_drift by the completion receipt while the runner (and the closeout gate) accept it.
+test('completed after a rebind and a return to the original approval: the receipt agrees with the runner',async t=>{
+  const f=fixture(t);await awaitingReview(f);
+  const original=fs.readFileSync(f.file('tasks.md'),'utf8');
+  fs.writeFileSync(f.file('tasks.md'),'# tasks\n- [ ] T-001: 修改 a [AC-001]\n- [ ] T-002: 新增 b（导出 3）\n\n- T-002 依赖 T-001\n');
+  reapprove(f);
+  await withRun(f,'resume',{specRebindReason:'T-002 描述调整，不涉及 T-001'},async(host,identity)=>{
+    assert.equal((await ask(host,identity,'status')).code,null);
+  });
+  fs.writeFileSync(f.file('tasks.md'),original);reapprove(f);
+  const done=await withRun(f,'resume',{decision:{status:'approved'}},async(host,identity)=>{
+    const status=await ask(host,identity,'status');assert.equal(status.code,null,JSON.stringify(status));
+    return ask(host,identity,'advance');
+  });
+  assert.equal(done.state,'fixture_completed',JSON.stringify(done));
+  const records=JSON.parse(fs.readFileSync(stateFile(f),'utf8')).records;
+  assert.equal(records.filter(row=>row.payload.type==='specification-rebound').length,1);
+  const summary=completionSummary({specsDir:f.specsDir,feature:f.feature,result:done});
+  assert.notEqual(summary.task.reason,'spec_drift',JSON.stringify(summary.task));
+  assert.equal(summary.task.status,'completed',JSON.stringify(summary.task));
 });
 
 test('a change to what the run saw fails closed, names it, and both recovery exits work end to end',async t=>{

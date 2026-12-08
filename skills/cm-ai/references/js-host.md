@@ -96,7 +96,8 @@
 | `qa_execution_unknown`、`qa_execution_timeout`、`qa_environment_failure_required`、`qa_rerun_unknown_qa_required`、`qa_round_invalid`（第 3 轮之后）、`qa_resources_open`、`batch_resources_open` | Q「未 complete 的 QA 中断」 |
 | `qa_blocked`、`qa_result_blocked`、`qa_failed` 的宿主证据或环境原因 | Q「已 complete 的宿主证据或环境阻断」 |
 | QA 命令、环境或预算填错；`qa_revision_not_completed`、`qa_revision_invalid` | Q「QA 配置修订」 |
-| 收尾门禁 `project_qa_not_passed`（含未满足的 `qa_missing`／`qa_skipped`） | Q「项目收尾核对全部 feature 的 QA」 |
+| `qa_triggered`（`pendingAction: qa_execution`，没有 QA 执行器） | Q「补挂 QA」；批次按恢复指引重开任务 |
+| 收尾门禁 `project_qa_not_passed`（含未满足的 `qa_missing`／`qa_skipped`／`qa_policy_skip_unverified`） | Q「项目收尾核对全部 feature 的 QA」 |
 | 其余 `reconcile`（含 `execution_error`） | C「`pendingAction: "reconcile"` 时该做什么」 |
 | `reconcile_review`、`review_evidence`（`provider_review_observed`） | E「中断与兼容边界」 |
 | `verification_precheck_failed` | C「交付前验证闸门」 |
@@ -279,7 +280,7 @@ scope、命令及恢复存档。批次宿主没有 `--original-host-context`，�
    - **每组 1–4 个**：生成器按项目 `parallel.max`（默认 2）封顶；凑不成对的候选任务（满足上面除「两两」以外的全部条件）
      默认单独成 1 人组，即在自己的 worktree 里开发、按任务顺序合回（`parallel.worktree_all: false` 时不足 2 个不成组）。
      1 人组和多人组都是合并冲突停下、被阻断时改排主目录串行第二代；但 1 人组 QA 不延后，按固定检查点判定，
-     触发就在它的 worktree 里跑，通过才合回（驾驶员要为它准备 `qa-assess.json`）。功能有交互式（browser 类）
+     触发就在它的 worktree 里跑，通过才合回（策略 `qa:"run"` 时驾驶员要为它准备 `qa-assess.json`；`disabled`／`external` 由宿主自己确认。`external` 不执行 QA，触发只记为按策略跳过，所以宿主不因固定检查点拒绝它的 1 人组）。功能有交互式（browser 类）
      blocking 或策略启用的用例时不给 1 人组（交互式 QA 可能连主目录的服务或 App），新批次手写的会被拒为 `parallel_solo_interactive_qa`。
      批次没有 QA 修复出口，所以生成器还把可能在中途触发固定检查点的任务留在主目录：范围（加 `AGENTS.md` 与工作流的
      `applicableAgentFiles`）命中 `qa.criticalPaths`，或按日志推算可能是连续第 5 个未 QA 的任务；关键路径来自工作流配置，
@@ -361,8 +362,11 @@ v2 的自动审查仍使用冻结模型和完整审查包，恢复不得改变�
 
 首次 create 可同时提供原 `--workflow-config`。v2 在 policy 中选择 `qa:"run"`；
 单任务 QA 修复明确选择 `qaFix:"manual"` 或 `"auto"`，批次必须为 `disabled`。
-配置缺失时如实阻断，不自动开启能力。disabled 仍执行 `qa_assess` 与原必需 QA 判定；v2 没给 `--workflow-config` 时宿主也只补这一步判定（不加执行器和文档能力），驾驶员照样要求 `qa-assess.json`；
-触发后没有 executor 时停在 `qa_triggered/pendingAction:qa_execution`，不能报告 PASS 或 `run_done`。
+配置缺失时如实阻断，不自动开启能力。disabled 仍做原必需 QA 判定，`qa_assess` 的清单确认由宿主自己完成，驾驶员不要求 `qa-assess.json`（只有 `qa:"run"` 才向会话询问）；v2 没给 `--workflow-config` 时宿主也只补这一步判定（不加执行器和文档能力）；
+触发后没有 executor 时停在 `qa_triggered/pendingAction:qa_execution`，不能报告 PASS 或 `run_done`；此时说「继续」不会执行 QA，按 Q「补挂 QA」处理。
+QA 由后续环节负责、不想在开发阶段停下时，建运行时选 `qa:"external"`：必需 QA 记为按策略跳过（结果带 `qaSkippedByPolicy`，不是 PASS），运行继续到 `run_done`；向用户汇报时照实说明 QA 未执行。
+`external` 必须带 workflow 配置（`--workflow-config`，其 `qa` 可为 null；批次成员的 workflows 不能为 null），否则启动前以 `invalid_arguments`／`batch_workflow_missing` 拒绝：收尾的文档核对与 `run_done` 由它提供。
+单步 `qa` 只登记判定：结果的 `qaExecutor` 为 `attached` 时再运行 advance 即执行 QA，为 `executed` 时 advance 读取已有执行记录，为 `missing` 时才是上面的无执行器停点。
 恢复保持原策略与配置，启动型恢复使用专门文档的 `launchControlTarget`，QA 修复子恢复使用 `fix_status` 的含 child 目标。
 QA 的 `qa_assess/qa_logic/qa_browser` 请求独立计时，workflow 的 `qa.timeoutMs` 可设 1–3600000 毫秒，
 省略为 60000；`qa_assess` 的实际应答窗口另受决策通道约 60 秒上限约束。`qa_logic/qa_browser` 超时记
