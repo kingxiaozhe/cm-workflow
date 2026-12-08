@@ -14,11 +14,12 @@ import {fileURLToPath} from 'node:url';
 import {loadConfig} from './cm-workflow-config.mjs';
 import {planCmAiBatch,parallelSettings} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {readControlPolicyFile} from '../runtime/js/cm-ai/control-policy.mjs';
 
-const usage='usage: cm-ai-batch-plan.mjs --specs-dir PATH --code-project PATH --repository-id ID --batch-id ID [--workflow-config PATH]';
+const usage='usage: cm-ai-batch-plan.mjs --specs-dir PATH --code-project PATH --repository-id ID --batch-id ID [--workflow-config PATH] [--control-config POLICY.json]\nOptional --control-config: the v2 control policy the batch host will be launched with; under qa:"external" fixed QA checkpoints no longer keep tasks out of one-member groups.';
 function parse(argv){
   const flags=new Map([['--specs-dir','specsDir'],['--code-project','codeProject'],['--repository-id','repositoryId'],
-    ['--batch-id','batchId'],['--workflow-config','workflowConfig']]);
+    ['--batch-id','batchId'],['--workflow-config','workflowConfig'],['--control-config','controlConfig']]);
   const input={};
   for(let index=0;index<argv.length;index+=2){
     const key=flags.get(argv[index]);
@@ -78,7 +79,7 @@ export function redactConfigMessage(raw){
 }
 function planFailureReason(error){
   if(typeof error?.reason==='string')return {reason:error.reason};
-  if(error instanceof SyntaxError)return {reason:'--workflow-config 文件不是合法 JSON；改正后重新运行 cm-ai-batch-plan'};
+  if(error instanceof SyntaxError)return {reason:'--workflow-config 或 --control-config 文件不是合法 JSON；改正后重新运行 cm-ai-batch-plan'};
   if(error?.name!=='ConfigError'||typeof error.message!=='string')return {};
   return {reason:`项目工作流配置无效：${redactConfigMessage(error.message)}。检查代码根的 .cm-workflow.yml（或 .yaml/.json）与用户级 ~/.cm-workflow/runtimes.yml，改正后重新运行 cm-ai-batch-plan`};
 }
@@ -93,7 +94,13 @@ export function main(argv=process.argv.slice(2)){
     // QA critical paths keep tasks that would hit them out of one-member groups.
     const workflow=input.workflowConfig===undefined?null
       :validateHostWorkflowConfiguration(JSON.parse(fs.readFileSync(path.resolve(input.workflowConfig),'utf8')));
-    const plan=planCmAiBatch({specsDir,codeProject,repositoryId:input.repositoryId,batchId:input.batchId,settings,workflow,worktree:project.worktree});
+    const controlPolicy=input.controlConfig===undefined?null:readControlPolicyFile(path.resolve(input.controlConfig));
+    // The batch launch refuses these pairs (cm-ai-batch-host.mjs, cm-ai-batch-drive.mjs): say so here.
+    if(controlPolicy?.qa==='external'&&workflow===null)throw Object.assign(new Error('batch_workflow_missing'),{code:'batch_workflow_missing',
+      reason:'策略 qa:"external" 需要 --workflow-config（其 qa 可为 null）：必需 QA 按策略跳过后的文档核对与 run_done 由它提供'});
+    if(controlPolicy?.qa==='run'&&workflow?.qa==null)throw Object.assign(new Error('batch_workflow_missing'),{code:'batch_workflow_missing',
+      reason:'策略 qa:"run" 需要 --workflow-config 且其中 qa 不为 null'});
+    const plan=planCmAiBatch({specsDir,codeProject,repositoryId:input.repositoryId,batchId:input.batchId,settings,workflow,worktree:project.worktree,controlPolicy});
     process.stdout.write(JSON.stringify(plan)+'\n');return 0;
   }catch(error){
     process.stderr.write(JSON.stringify({error:{code:error.code??'batch_plan_failed',...planFailureReason(error)}})+'\n');return 1;

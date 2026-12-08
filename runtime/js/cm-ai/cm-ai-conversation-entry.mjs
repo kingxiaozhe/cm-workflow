@@ -125,9 +125,15 @@ const summary=(operation,status,outcome)=>freeze({version:1,workflow:'cm-ai',ope
 const policySkipFields=decision=>{const triggers=externalQaTriggers(decision);
   return triggers===null?{}:{qaSkippedByPolicy:{policy:'external',triggers}};};
 // A stop at qa_triggered: whether this entry has an executor a later advance would run
-// (attached), one whose round already ran (executed: advance reads that result), or none.
-const qaExecutorFields=(decision,executor,ran=()=>false)=>decision.status!=='triggered'?{}
-  :{qaExecutor:executor===null?'missing':ran()?'executed':'attached'};
+// (attached), one whose latest round ended (executed: advance reads that result), one
+// whose latest round never ended (incomplete: advance stops at qa_execution_unknown),
+// or none (missing).
+const qaExecutorFields=(decision,executor,round=()=>'none')=>{
+  if(decision.status!=='triggered')return {};
+  if(executor===null)return {qaExecutor:'missing'};
+  const state=round();
+  return {qaExecutor:state==='ended'?'executed':state==='incomplete'?'incomplete':'attached'};
+};
 const correctionSummary=(operation,status)=>status.code==='correction_review_required'
   ?summary(operation,status,'blocked'):null;
 // run_done is a project claim: every approved feature's latest mandatory QA must
@@ -141,7 +147,7 @@ function projectQaSummary(operation,status,options){
   return freeze({...summary(operation,{...status,code:'project_qa_not_passed',
     reason:`以下 feature 的最新一轮 QA 未通过：${outstanding.map(describeOutstandingQa).join('；')}。`
       +(outstanding.some(item=>item.status!=='qa_policy_skip_unverified'&&item.runId!==null&&!item.midFeaturePolicySkip)?'其中有对应运行的，先恢复该运行让 QA 通过；':'')
-      +(outstanding.some(item=>item.midFeaturePolicySkip)?'按策略 qa:"external" 的中途跳过不代表功能收尾：恢复该功能末任务的原运行，让 N6 记下功能收尾的决定；':'')
+      +(outstanding.some(item=>item.midFeaturePolicySkip)?'按策略 qa:"external" 的中途跳过不代表功能收尾：末任务若在 cm-ai 里完成，恢复它的原运行让 N6 记下功能收尾的决定；若是在流程外勾选的，把末任务改回未勾选后用 cm-ai 重跑；':'')
       +(outstanding.some(item=>item.runId===null)?'没有 QA 决定记录的功能：末任务若在 cm-ai 里完成，恢复它的原运行做完 N6；若是在流程外勾选的，把末任务改回未勾选后用 cm-ai 重跑；':'')
       +(outstanding.some(item=>item.status==='qa_policy_skip_unverified')?'按策略 qa:"external" 跳过却无法核实的，按括号里的原因核对原运行存档与运行日志（它不会执行 QA，不能靠恢复原运行补跑）；':'')
       +'处理后再重新推进本运行收尾。'},'blocked'),
@@ -342,9 +348,14 @@ export function createCmAiConversationEntry(options) {
   // The run's frozen control policy (null for legacy runs): a skip by policy
   // qa:"external" is accepted only in a run that was created with it.
   const externalQaPolicy=()=>runner.qaPolicyMode?.()==='external';
-  // Whether a QA round of this task already exists in this run (any result, or an
-  // incomplete one); unreadable reads as none, so the hint only names the next advance.
-  const qaRan=identity=>()=>{try{return hasCmAiQaRun({specsDir:options.specsDir,feature:options.feature,identity});}catch{return false;}};
+  // The latest QA round of this task round: none yet, ended (a complete result the owner
+  // validator accepts), or incomplete (started without a complete row, the same reading
+  // advance turns into qa_execution_unknown). Any other read problem is left to advance.
+  const qaRan=(identity,packageDigest)=>()=>{
+    try{if(!hasCmAiQaRun({specsDir:options.specsDir,feature:options.feature,identity}))return 'none';}catch{return 'none';}
+    try{return latestCmAiQaRun({specsDir:options.specsDir,feature:options.feature,identity,packageDigest})===null?'none':'ended';}
+    catch(error){return error?.code==='qa_result_incomplete'?'incomplete':'none';}
+  };
   for(const name of ['executeEffect','status','cancel','run'])need(typeof runner[name]==='function');
   if(Object.hasOwn(runner,'completionBlocks'))need(typeof runner.completionBlocks==='function');
   if(Object.hasOwn(runner,'reviewEffectIds'))need(typeof runner.reviewEffectIds==='function');
@@ -810,7 +821,7 @@ export function createCmAiConversationEntry(options) {
         // the existing downstream compatibility path; do not rewrite its log.
         need(decision===null||!isExternalQaSkip(decision)||externalQaPolicy(),'qa_policy_unavailable');
         if(decision!==null)return freeze({...summary(operation,{...status,code:`qa_${decision.status}`,
-          ...(decision.status==='blocked'?{reason:decision.reason}:{})},'recorded'),...policySkipFields(decision),...qaExecutorFields(decision,qaExecutor,qaRan(identity))});
+          ...(decision.status==='blocked'?{reason:decision.reason}:{})},'recorded'),...policySkipFields(decision),...qaExecutorFields(decision,qaExecutor,qaRan(identity,operation.packageDigest))});
         if(decision===null){
           const controller=new AbortController();pendingQa=controller;
           let timer,timedOut=false;
@@ -856,7 +867,7 @@ export function createCmAiConversationEntry(options) {
       if(Object.hasOwn(options,'qaLogHome'))input.logHome=options.qaLogHome;
       if(previousDecisionId!==null)input.previousDecisionId=previousDecisionId;
       recordCmAiQaDecision(input);
-      return freeze({...summary(operation,{...status,code:`qa_${decision.status}`},'recorded'),...policySkipFields(decision),...qaExecutorFields(decision,qaExecutor,qaRan(identity))});
+      return freeze({...summary(operation,{...status,code:`qa_${decision.status}`},'recorded'),...policySkipFields(decision),...qaExecutorFields(decision,qaExecutor,qaRan(identity,operation.packageDigest))});
     }
     if(operation.operation==='qa_result'){
       const status=boundStatus(runner.status(),identity);

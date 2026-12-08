@@ -29,7 +29,8 @@ function project(t,tasks,{feature='1.work',emptyCode=false,caseKinds=null,taskGr
         taskIds:['T-001'],title:`${kind} fixture`,preconditions:[],steps:['Observe fixture'],expected:['Fixture evidence'],cleanup:[]}))}));
   }
   fs.writeFileSync(path.join(specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:[feature],specFiles:buildManifest(specsDir),...(taskGrammar?{taskGrammar}:{})}));
-  return {root,specsDir,codeProject,plan:(settings,workflow)=>planCmAiBatch({specsDir,codeProject,repositoryId:'r',batchId:'plan-batch-1',...(settings?{settings}:{}),...(workflow?{workflow}:{})})};
+  return {root,specsDir,codeProject,plan:(settings,workflow,controlPolicy)=>planCmAiBatch({specsDir,codeProject,repositoryId:'r',batchId:'plan-batch-1',
+    ...(settings?{settings}:{}),...(workflow?{workflow}:{}),...(controlPolicy?{controlPolicy}:{})})};
 }
 // worktree_all:false keeps the earlier planner: only groups of two or more.
 const legacy=Object.freeze({enabled:true,max:2,worktree_all:false});
@@ -183,6 +184,43 @@ test('one-member groups stop before a task could be the fifth without QA',t=>{
     assert.throws(()=>host(f,{...plan.config.batch,parallel:[['1.work/T-005']],controlPolicy:control(qa)}),{code:'parallel_solo_qa_checkpoint'},qa);
   // Two tasks already completed without a QA row count, as the decision counts them.
   assert.deepEqual(project(t,chainOf(7,2)).plan().groups,[['T-003'],['T-004']]);
+  // Codex review (qa:"external" follow-up): given the policy the batch host will run with, the planner
+  // waives the fixed checkpoint as the host does; disabled and run keep the old prediction.
+  const policyOf=qa=>({version:2,development:'conversation',bootstrap:'disabled',qa,qaFix:'disabled'});
+  const external=f.plan(undefined,undefined,policyOf('external'));
+  assert.deepEqual(external.groups,[['T-001'],['T-002'],['T-003'],['T-004'],['T-005'],['T-006']]);
+  assert.ok(host(f,{...external.config.batch,controlPolicy:policyOf('external')}));
+  // disabled and run keep the checkpoint; given the policy, the planner counts as the host does
+  // (any v2 policy has the host decide QA, cm-ai-batch-run.mjs checkSoloQaCheckpoints), so the
+  // fifth task stays in the main checkout, its decision resets the count, and the host accepts the plan.
+  for(const qa of ['disabled','run']){
+    const planned=f.plan(undefined,undefined,policyOf(qa));
+    assert.deepEqual(planned.groups,[['T-001'],['T-002'],['T-003'],['T-004'],['T-006']],qa);
+    assert.ok(host(f,{...planned.config.batch,controlPolicy:policyOf(qa)}),qa);
+    assert.throws(()=>host(f,{...planned.config.batch,parallel:[...planned.config.batch.parallel,['1.work/T-005']],controlPolicy:policyOf(qa)}),
+      {code:'parallel_solo_qa_checkpoint'},qa);
+  }
+  // The CLI reads the same policy file.
+  const policyFile=path.join(f.root,'policy.json');fs.writeFileSync(policyFile,JSON.stringify(policyOf('external')));
+  const writes=[];const original=process.stdout.write.bind(process.stdout);
+  process.stdout.write=chunk=>{writes.push(String(chunk));return true;};
+  const quiet=process.stderr.write.bind(process.stderr);process.stderr.write=()=>true;
+  let code;try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1','--control-config',policyFile]);}
+  finally{process.stdout.write=original;process.stderr.write=quiet;}
+  assert.equal(code,1,'qa:"external" without --workflow-config cannot be launched, so it is not planned');
+  assert.match(writes.join(''),/^$/);
+  const workflowFile=path.join(f.root,'workflow.json');
+  fs.writeFileSync(workflowFile,JSON.stringify({qa:null,documentationPaths:[],applicableAgentFiles:[]}));
+  writes.length=0;process.stdout.write=chunk=>{writes.push(String(chunk));return true;};
+  const errors=[];const originalError=process.stderr.write.bind(process.stderr);process.stderr.write=chunk=>{errors.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1','--control-config',policyFile,'--workflow-config',workflowFile]);}
+  finally{process.stdout.write=original;process.stderr.write=originalError;}
+  assert.equal(code,0,errors.join(''));assert.deepEqual(JSON.parse(writes.join('')).groups,external.groups);
+  // qa:"run" needs a workflow configuration with qa, like its launch.
+  fs.writeFileSync(policyFile,JSON.stringify(policyOf('run')));errors.length=0;process.stderr.write=chunk=>{errors.push(String(chunk));return true;};
+  try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1','--control-config',policyFile,'--workflow-config',workflowFile]);}
+  finally{process.stderr.write=originalError;}
+  assert.equal(code,1);assert.match(errors.join(''),/batch_workflow_missing/);
   // Real groups defer their QA and are unaffected.
   assert.deepEqual(project(t,chainOf(7)).plan({enabled:true,max:2,worktree_all:false}).groups,[]);
 });

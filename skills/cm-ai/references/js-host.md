@@ -250,7 +250,7 @@ scope、命令及恢复存档。批次宿主没有 `--original-host-context`，�
    当前Codex/Claude及批次同仓用 js-host-modes.md 的文本提案模式；未选择保护的同仓仍阻断。不搬动specs或删除保护检查；工具会话不是OS沙箱。
 3. 从已批准任务确定 scope、requirements 和顺序；不跳过未解决的 bootstrap 确认或依赖。
    单代码根用 `cm-ai-admission.mjs --print-run-definition` 生成运行定义，不要手写。`tasks.md` 已为该任务写了 `- 范围:` 时以它为准，不传 `--scope`（传了且不一致报 `task_scope_mismatch`）；没写范围的任务 `--scope` 必填（相对代码根、逗号分隔），缺了报 `scope_required`。
-   **默认先跑生成器**：`cm-ai-batch-plan.mjs --specs-dir … --code-project … --repository-id … --batch-id {新批次ID}`
+   **默认先跑生成器**：`cm-ai-batch-plan.mjs --specs-dir … --code-project … --repository-id … --batch-id {新批次ID}`（v2 运行加 `--control-config` 传入将启动批次的同一份策略，`qa:"external"` 时生成器不再因固定检查点把任务排出 1 人组）
    读已批准 `tasks.md`，为准入选中的功能输出 `{mode:"batch",config}`、`{mode:"serial",reason}` 或 `{mode:"complete"}`；任务按依赖排序。
    功能最后一个任务完成、项目还有下一个功能时，批次返回 `batchComplete:true` 和 `nextFeature`：用新的批次 ID 再跑生成器，接着下一个功能；
    项目最后一个功能完成时照旧返回 `run_done`（或 `run_done_degraded`）。
@@ -366,7 +366,7 @@ v2 的自动审查仍使用冻结模型和完整审查包，恢复不得改变�
 触发后没有 executor 时停在 `qa_triggered/pendingAction:qa_execution`，不能报告 PASS 或 `run_done`；此时说「继续」不会执行 QA，按 Q「补挂 QA」处理。
 QA 由后续环节负责、不想在开发阶段停下时，建运行时选 `qa:"external"`：必需 QA 记为按策略跳过（结果带 `qaSkippedByPolicy`，不是 PASS），运行继续到 `run_done`；向用户汇报时照实说明 QA 未执行。
 `external` 必须带 workflow 配置（`--workflow-config`，其 `qa` 可为 null；批次成员的 workflows 不能为 null），否则启动前以 `invalid_arguments`／`batch_workflow_missing` 拒绝：收尾的文档核对与 `run_done` 由它提供。
-单步 `qa` 只登记判定：结果的 `qaExecutor` 为 `attached` 时再运行 advance 即执行 QA，为 `executed` 时 advance 读取已有执行记录，为 `missing` 时才是上面的无执行器停点。
+单步 `qa` 只登记判定：结果的 `qaExecutor` 为 `attached` 时再运行 advance，由它核对执行记录并执行或读取 QA，为 `executed` 时 advance 读取已有执行记录，为 `incomplete` 时上一轮没有正常结束、按 Q「未 complete 的 QA 中断」恢复，为 `missing` 时才是上面的无执行器停点。
 恢复保持原策略与配置，启动型恢复使用专门文档的 `launchControlTarget`，QA 修复子恢复使用 `fix_status` 的含 child 目标。
 QA 的 `qa_assess/qa_logic/qa_browser` 请求独立计时，workflow 的 `qa.timeoutMs` 可设 1–3600000 毫秒，
 省略为 60000；`qa_assess` 的实际应答窗口另受决策通道约 60 秒上限约束。`qa_logic/qa_browser` 超时记

@@ -222,28 +222,29 @@ test('qa_triggered: driver line, notice and guidance all say QA cannot run here 
   for(const v2Conversation of [true,false])assert.doesNotMatch(cmAiNextStep(attached,{...v2,v2Conversation}),/没挂 QA 执行器|补开 QA|重开任务/);
   // Codex review r2: the line says QA runs on advance (the session's own step under v2 conversation).
   const v2Line=cmAiNextStep(attached,{...v2,v2Conversation:true});
-  assert.equal(verdictOf(v2Line),'继续',v2Line);assert.match(v2Line,/挂有 QA 执行器；运行 advance 执行 QA/);
+  assert.equal(verdictOf(v2Line),'继续',v2Line);assert.match(v2Line,/挂有 QA 执行器；运行 advance，由它核对执行记录并执行或读取 QA/);
   const legacyLine=cmAiNextStep(attached,{...v2,v2Conversation:false});
-  assert.equal(verdictOf(legacyLine),'需要你');assert.match(legacyLine,/用户同意后运行 advance 执行 QA/);
+  assert.equal(verdictOf(legacyLine),'需要你');assert.match(legacyLine,/用户同意后运行 advance，由它核对执行记录/);
   // The notice's stop label agrees with its action line.
   const message=buildNotifyMessage({key:'k',event:'stuck',project:'/srv/work/demo',workflow:'cm-ai',runId:'run',task:'T-001',stage:'fixture_completed',
     code:'qa_triggered',qaExecutor:'attached',sessionTitle:'会话'},{now:Date.parse('2026-12-07T08:00:00Z'),timeZone:'Asia/Shanghai'});
-  assert.match(message.body,/卡在：QA 已触发，待执行（qa_triggered）/);assert.doesNotMatch(message.body,/缺执行器/);
-  assert.match(message.body,/说「继续」，让它执行 QA/);
+  assert.match(message.body,/卡在：QA 已触发，待核对执行（qa_triggered）/);assert.doesNotMatch(message.body,/缺执行器/);
+  assert.match(message.body,/说「继续」，让它核对并执行 QA/);
   // Codex review r5: the compact layout's first line agrees too.
   const compact=fields=>buildNotifyMessage({key:'k',event:'stuck',project:'/srv/work/demo',workflow:'cm-ai',runId:'run',task:'T-001',
     stage:'fixture_completed',code:'qa_triggered',sessionTitle:'会话',...fields},{now:Date.parse('2026-12-07T08:00:00Z'),timeZone:'Asia/Shanghai',layout:'compact'});
-  assert.match(JSON.stringify(compact({qaExecutor:'attached'})),/QA 已触发，待执行/);assert.doesNotMatch(JSON.stringify(compact({qaExecutor:'attached'})),/缺执行器/);
+  assert.match(JSON.stringify(compact({qaExecutor:'attached'})),/QA 已触发，待核对执行/);assert.doesNotMatch(JSON.stringify(compact({qaExecutor:'attached'})),/缺执行器/);
   assert.match(JSON.stringify(compact({})),/QA 已触发，缺执行器/);
   const missing=buildNotifyMessage({key:'k',event:'stuck',project:'/srv/work/demo',workflow:'cm-ai',runId:'run',task:'T-001',stage:'fixture_completed',
     code:'qa_triggered',sessionTitle:'会话'},{now:Date.parse('2026-12-07T08:00:00Z'),timeZone:'Asia/Shanghai'});
   assert.match(missing.body,/卡在：QA 已触发，缺执行器（qa_triggered）/);assert.match(missing.body,/说「继续」不会执行 QA/);
   // driveNotice carries the field from the host result.
   assert.equal(driveNotice({host:'cm-ai',cwd:'/srv/work/demo',operation:'qa',row:{result:{...attached.result}}}).qaExecutor,'attached');
-  assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'attached'}),'回到会话「会话」说「继续」，让它执行 QA');
+  assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'attached'}),'回到会话「会话」说「继续」，让它核对并执行 QA');
   for(const protocol of ['legacy','v2']){
     const guidance=operatorGuidance({...attached.result,identity:{repositoryId:'r',runId:'run',taskId:'T-001',attempt:1}},{protocol});
-    assert.match(guidance.summary,/挂有 QA 执行器.*QA 还没有执行，这不是 QA PASS/);assert.match(guidance.nextStep,/运行 advance 执行 QA/);
+    assert.match(guidance.summary,/挂有 QA 执行器.*没有核对执行状态，这不是 QA PASS/);assert.match(guidance.nextStep,/运行 advance：它核对执行记录，还没执行就执行 QA/);
+    assert.doesNotMatch(guidance.summary,/QA 还没有执行/);
     assert.doesNotMatch(guidance.nextStep,/补挂 QA|重开/);
   }
   assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'missing'}),notice);
@@ -252,7 +253,19 @@ test('qa_triggered: driver line, notice and guidance all say QA cannot run here 
   const executedLine=cmAiNextStep(executed,{...v2,v2Conversation:true});
   assert.equal(verdictOf(executedLine),'继续');assert.match(executedLine,/本轮必需 QA 已执行过；运行 advance 读取已有执行记录/);
   assert.doesNotMatch(executedLine,/执行器|补开/);
-  for(const executor of ['attached','executed'])assert.doesNotMatch(cmAiNextStep({result:{...stop.result,qaExecutor:executor,guidance:{summary:'x'}}},
+  // Codex review r8: a round that never ended is announced as such, with the recovery, in all three.
+  const incomplete={result:{...stop.result,qaExecutor:'incomplete'}};
+  const incompleteLine=cmAiNextStep(incomplete,{...v2,v2Conversation:true});
+  assert.equal(verdictOf(incompleteLine),'需要你');assert.match(incompleteLine,/上一轮必需 QA 没有正常结束.*qa_execution_unknown/);
+  assert.doesNotMatch(incompleteLine,/读取已有|没挂 QA 执行器/);
+  assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'incomplete'}),'上一轮 QA 没有正常结束：回到会话「会话」，确认设备空闲后让它按恢复指引重跑 QA');
+  for(const protocol of ['legacy','v2']){
+    const guidance=operatorGuidance({...incomplete.result,identity:{repositoryId:'r',runId:'run',taskId:'T-001',attempt:1}},{protocol});
+    assert.match(guidance.summary,/上一轮必需 QA 没有正常结束.*不是 QA PASS/);assert.match(guidance.nextStep,/未 complete 的 QA 中断/);
+  }
+  assert.equal(driveNotice({host:'cm-ai',cwd:'/srv/work/demo',operation:'qa',row:{result:{...incomplete.result}}}).qaExecutor,'incomplete');
+  assert.match(JSON.stringify(compact({qaExecutor:'incomplete'})),/上一轮 QA 没有正常结束/);
+  for(const executor of ['attached','executed','incomplete'])assert.doesNotMatch(cmAiNextStep({result:{...stop.result,qaExecutor:executor,guidance:{summary:'x'}}},
     {surface:'batch',exitCode:0,operation:'advance'}),/没挂 QA 执行器/,executor);
   assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'executed'}),'回到会话「会话」说「继续」，让它读取已有的 QA 结果');
   for(const protocol of ['legacy','v2']){

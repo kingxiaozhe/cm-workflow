@@ -220,7 +220,8 @@ function preflight(){
       if(bundle.workflows[key]!==null)validateHostWorkflowConfiguration(bundle.workflows[key]);
     }
     // Use the batch owner's selection/parallel-group validator without opening a run.
-    createCmAiBatch({configuration:batch,executionFor:async()=>({}),bootstrapKeys:Object.keys(bundle.bootstraps??{}),workflows:bundle.workflows,
+    // The host validates groups with the launch policy (cm-ai-batch-host.mjs injects it); so does this check.
+    createCmAiBatch({configuration:{...batch,...(control?{controlPolicy:control.policy}:{})},executionFor:async()=>({}),bootstrapKeys:Object.keys(bundle.bootstraps??{}),workflows:bundle.workflows,
       logHome:path.join(batch.specsDir,'.reviews','host-log-mirror')});
   }catch(error){
     // A release refusal is not an invalid definition: show its own exit (upgrade or reinstall).
