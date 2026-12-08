@@ -22,7 +22,10 @@ const preservedConfig=config=>{
   return preserved;
 };
 
-export function readCmInitSource(root,file){
+// limit: callers reading workflow-owned records that legitimately outgrow 1 MiB
+// (the PRD change archive snapshots every spec and review) pass a larger cap;
+// every other check (no links, single regular file, stable size) stays the same.
+export function readCmInitSource(root,file,{limit=1048576}={}){
   need(typeof file==='string'&&file.split('/').every(part=>part&&part!=='.'&&part!=='..')
     &&!file.includes('\\')&&!file.includes('\0'),'init_draft_path_invalid');
   const segments=file.split('/');let current=root;
@@ -33,17 +36,23 @@ export function readCmInitSource(root,file){
     need(!stat.isSymbolicLink(),'init_draft_link');
     if(i<segments.length-1)need(stat.isDirectory(),'init_draft_parent_invalid');
     else{
-      need(stat.isFile()&&stat.nlink===1&&stat.size<=1048576,'init_draft_target_invalid');
+      need(stat.isFile()&&stat.nlink===1&&stat.size<=limit,'init_draft_target_invalid');
       const fd=fs.openSync(current,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
       try{
         const opened=fs.fstatSync(fd);
-        need(opened.isFile()&&opened.nlink===1&&opened.size<=1048576,'init_draft_target_invalid');
+        need(opened.isFile()&&opened.nlink===1&&opened.size<=limit,'init_draft_target_invalid');
         const bytes=Buffer.alloc(opened.size+1),count=fs.readSync(fd,bytes,0,bytes.length,0);
         need(count===opened.size,'init_draft_target_changed');return bytes.subarray(0,count);
       }finally{fs.closeSync(fd);}
     }
   }
 }
+// Records the workflow writes itself (PRD change archives, .cm-specs-status) embed whole
+// spec/review snapshots or manifests and outgrow the 1 MiB cap for ordinary sources;
+// reading them with that cap blocked every later change once one grew past it.
+// Matches the 16 MiB write cap of replaceSessionFile, so whatever the workflow writes it can read back.
+export const CM_WORKFLOW_RECORD_LIMIT=16*1024*1024;
+export function readCmWorkflowRecord(root,file){return readCmInitSource(root,file,{limit:CM_WORKFLOW_RECORD_LIMIT});}
 
 export function inspectCmInitDraft({project,documents,selection}){
   need(typeof project==='string'&&path.isAbsolute(project),'init_project_path_invalid');

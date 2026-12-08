@@ -10,7 +10,7 @@ import {readSpecsStatus,writeSpecsStatus} from '../specs-status.mjs';
 import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {buildManifest} from '../../../scripts/cm-spec-manifest.mjs';
 import {inspectPrdReview} from '../../../scripts/cm-prd-review-gate.mjs';
-import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
+import {readCmInitSource,readCmWorkflowRecord} from '../cm-init/draft-inspection.mjs';
 import {inspectPrdFindings} from './review-findings.mjs';
 import {checkPrdDraftMechanics} from './self-check.mjs';
 import {prdTaskScopeOptions} from './task-scope-record.mjs';
@@ -31,7 +31,7 @@ export function inspectPrdSummaryEvidence(specs,{currentFeatures}={}){
     &&new Set(currentFeatures).size===currentFeatures.length&&currentFeatures.every(name=>names.includes(name))),
     'prd_summary_scope_unknown');
   const slugs=new Set(),features=[],documents=[],evidenceFiles=[];
-  const statusBytes=readCmInitSource(specs,'.cm-specs-status');
+  const statusBytes=readCmWorkflowRecord(specs,'.cm-specs-status');
   if(statusBytes!==null)evidenceFiles.push({path:'.cm-specs-status',sha256:sha(statusBytes)});
   for(const directory of names){
     const historical=currentFeatures!==undefined&&!currentFeatures.includes(directory);
@@ -156,7 +156,7 @@ export function publishPrdAwaitingReview({specs,summary,writeEnabled,recover=fal
     &&summary.blockers.length===0,'prd_summary_not_ready');
   const scope={currentFeatures:summary.currentFeatures};
   const before=inspectPrdSummaryEvidence(specs,scope);
-  const existing=readCmInitSource(specs,'.cm-specs-status');
+  const existing=readCmWorkflowRecord(specs,'.cm-specs-status');
   if(recover&&existing!==null){
     const value=JSON.parse(existing);
     if(value.summaryDigest===summary.summaryDigest){
@@ -180,7 +180,7 @@ export function publishPrdAwaitingReview({specs,summary,writeEnabled,recover=fal
     writeSpecsStatus(specs,status,{beforeRename:()=>{
       need(digest(inspectPrdSummaryEvidence(specs,scope))===summary.evidenceDigest,'prd_summary_inputs_changed');
     }});
-    need(readCmInitSource(specs,'.cm-specs-status')?.equals(bytes),'prd_summary_status_unknown');
+    need(readCmWorkflowRecord(specs,'.cm-specs-status')?.equals(bytes),'prd_summary_status_unknown');
     need(digest(buildManifest(specs))===digest(before.specFiles),'prd_summary_inputs_changed');
     return json({status:'awaiting_review',path:target,features:status.features,at:status.at,completionAuthorized:false,
       next:'human_review_then_explicit_cm_ai'});
@@ -252,7 +252,7 @@ export function createPrdSummaryOwner({summarize}){
     const humanDetails=riskCard.length||revisionNotes.length?{...details,risks:[...riskCard.map(risk=>
       `${risk.feature}：修正自检失败，待人工裁决；${JSON.stringify(risk.failedChecks)}`),...revisionNotes,details.risks].join('\n')}:details;
     const acceptancePreview=summaryAcceptancePreview({documents:evidence.documents,currentFeatures:scope.currentFeatures,
-      statusBytes:readCmInitSource(specs,'.cm-specs-status'),taskGrammar:options.taskGrammar??2});
+      statusBytes:readCmWorkflowRecord(specs,'.cm-specs-status'),taskGrammar:options.taskGrammar??2});
     need(digest(inspectPrdSummaryEvidence(specs,scope))===evidenceDigest,'prd_summary_inputs_changed');
     const summary=json({...(evidence.predecessor?{predecessor:evidence.predecessor}:{}),status:'human_summary_prepared',evidenceDigest,details:humanDetails,features:evidence.features,totals,
       acceptancePreview,
