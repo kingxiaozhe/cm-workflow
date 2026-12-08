@@ -4,17 +4,24 @@ import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
 import {need} from './effect-contract.mjs';
 
-export function writeReviewEvidence({reviewsDir,name,bytes,validate=()=>{},inspectOnly=false,exclusive=false}){
+export function writeReviewEvidence({reviewsDir,name,bytes,validate=()=>{},inspectOnly=false,exclusive=false,maxBytes}){
   need(typeof name==='string'&&/^[A-Za-z0-9._-]+\.md$/.test(name),'unsupported_path');
-  return writeImmutableWorkflowFile({reviewsDir,name,bytes,validate,inspectOnly,exclusive});
+  return writeImmutableWorkflowFile({reviewsDir,name,bytes,validate,inspectOnly,exclusive,maxBytes});
 }
 
 // Shared no-overwrite publication for fixed workflow Markdown/JSON artifacts.
-export function writeImmutableWorkflowFile({reviewsDir,name,bytes,validate=()=>{},inspectOnly=false,exclusive=false}){
+// maxBytes defaults to 256 KiB. An archive that embeds both the original files and a
+// proposal of up to 256 KiB each needs more; it may raise the cap only up to the 1 MiB
+// that readCmInitSource accepts, so whatever is written can always be read back.
+export const WORKFLOW_FILE_DEFAULT_LIMIT=256*1024;
+export const WORKFLOW_FILE_MAX_LIMIT=1024*1024;
+export function writeImmutableWorkflowFile({reviewsDir,name,bytes,validate=()=>{},inspectOnly=false,exclusive=false,
+  maxBytes=WORKFLOW_FILE_DEFAULT_LIMIT}){
   need(path.isAbsolute(reviewsDir)&&fs.realpathSync(reviewsDir)===reviewsDir
     &&fs.lstatSync(reviewsDir).isDirectory(),'unsupported_path');
   need(typeof name==='string'&&/^[A-Za-z0-9._-]+\.(md|json)$/.test(name)&&Buffer.isBuffer(bytes),'unsupported_path');
-  need(bytes.length<=256*1024,'limit_exceeded');
+  need(Number.isSafeInteger(maxBytes)&&maxBytes>0&&maxBytes<=WORKFLOW_FILE_MAX_LIMIT,'unsupported_limit');
+  need(bytes.length<=maxBytes,'limit_exceeded');
   const target=path.join(reviewsDir,name);
   const verify=()=>{
     const stat=fs.lstatSync(target);

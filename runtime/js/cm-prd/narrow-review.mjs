@@ -9,7 +9,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
 import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
-import {writeImmutableWorkflowFile} from '../cm-ai/review-evidence-file.mjs';
+import {writeImmutableWorkflowFile,WORKFLOW_FILE_MAX_LIMIT} from '../cm-ai/review-evidence-file.mjs';
 import {need,json,shape,digest,id} from '../cm-ai/effect-contract.mjs';
 import {inspectPrdDispositionPlan} from './disposition-plan.mjs';
 
@@ -50,6 +50,13 @@ const readReview=guarded(function readReview(specs,name){
   need(Buffer.from(JSON.stringify(value)+'\n').equals(bytes),'prd_narrow_record_invalid');return value;
 });
 
+// Correction archives hold the reviewed originals plus a proposal of up to 256 KiB, so
+// together they may exceed 256 KiB (split: four spec files). Bound them by the 1 MiB file
+// cap of readCmInitSource instead; the proposal itself keeps its own 256 KiB cap.
+export const PRD_CORRECTION_ARCHIVE_LIMIT=WORKFLOW_FILE_MAX_LIMIT;
+// Recovery must re-apply this cap to the archived proposal: the larger archive limit
+// must not let a proposal that the live answer path would refuse slip in on resume.
+export const PRD_CORRECTION_PROPOSAL_LIMIT=256*1024;
 export function narrowCorrectionBytes(value){
   return Buffer.from('# Narrow design review correction\n\nNot review approval or completion. Private host-attested material.\n```json\n'
     +JSON.stringify(value)+'\n```\n');
@@ -58,7 +65,7 @@ const readCorrection=guarded(function readCorrection(specs,name){
   const bytes=readFileBytes(specs,name);if(bytes===null)return null;
   const match=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes).match(/\n```json\n([^\n]+)\n```\n$/);
   need(match,'prd_narrow_record_invalid');
-  const value=json(JSON.parse(match[1]),256*1024);need(narrowCorrectionBytes(value).equals(bytes),'prd_narrow_record_invalid');
+  const value=json(JSON.parse(match[1]),PRD_CORRECTION_ARCHIVE_LIMIT);need(narrowCorrectionBytes(value).equals(bytes),'prd_narrow_record_invalid');
   return {value,bytes};
 });
 
@@ -148,7 +155,7 @@ export function inspectPrdNarrowState({specs,feature,packageDigest,base,currentD
     // The archived per-finding decisions must still satisfy the same plan rules as when they were saved.
     const design=`${feature}/design.md`;
     try{
-      const proposed=value.proposal;shape(proposed,['decisions','documents']);need(Array.isArray(proposed.documents),'x');
+      const proposed=json(value.proposal,PRD_CORRECTION_PROPOSAL_LIMIT);shape(proposed,['decisions','documents']);need(Array.isArray(proposed.documents),'x');
       const requirements=`${feature}/requirements.md`,after=proposed.documents.find(item=>item.path===design);
       // The archived originals must be exactly what the chain reviewed: this round's design tip and the unchanged requirements.
       need(value.before.length===2&&proposed.documents.length===2,'x');
