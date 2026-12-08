@@ -20,6 +20,7 @@ import {verifyExternalQaSkip,explainExternalQaSkip,policySkipVerifierFor,current
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {openExecutionStore} from '../runtime/js/cm-ai/execution-store.mjs';
 import {outstandingFeatureQa} from '../runtime/js/cm-ai/project-qa-gate.mjs';
+import {planCmAiBatch} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
 // Control-protocol recovery uses its frozen legacy review fixture.
@@ -905,6 +906,36 @@ test('qa:"external" batch: the fifth task without QA hands over, and the last ta
   // The fifth task did not stop the batch: it was handed over to the last one.
   assert.ok(out.rows.some(row=>row.event==='decision'&&row.phase==='batch_handoff'&&row.from_key==='1.work/T-005'&&row.to_key==='1.work/T-006'));
 });
+// Codex review (follow-up): the batch driver checks the plan before the host starts. Given the
+// launch policy, a generator plan that puts the fifth task in a one-member group under
+// qa:"external" passes that check, as it does in the host.
+test('qa:"external" batch: the driver accepts the generator plan with a one-member group at the fifth task',t=>{
+  const f=externalFixture(t,{batch:true,earlier:4,tasks:['T-005','T-006']});
+  const policyFile=path.join(f.root,'control.json'),policyValue=JSON.parse(fs.readFileSync(policyFile,'utf8'));
+  const workflow={qa:null,documentationPaths:[],applicableAgentFiles:[]};
+  // The generator plans from declared scopes and a dependency order (T-006 after T-005).
+  const done=Array.from({length:4},(_,index)=>`- [x] T-9${String(index+1).padStart(2,'0')}: earlier\n`).join('');
+  fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),done+'- [ ] T-005: fixture\n  - 范围: `target-t-005.mjs`\n'
+    +'- [ ] T-006: fixture\n  - 范围: `target-t-006.mjs`\n\n- T-006 依赖 T-005\n');
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));
+  const planned=planCmAiBatch({specsDir:f.specsDir,codeProject:f.codeProject,repositoryId:identity.repositoryId,batchId:'v2-batch-drive-run',
+    workflow,controlPolicy:policyValue});
+  assert.equal(planned.mode,'batch',JSON.stringify(planned));
+  assert.deepEqual(planned.config.batch.parallel,[['1.work/T-005']],JSON.stringify(planned));
+  // Without the policy the generator keeps the fifth task in the main checkout (no one-member group).
+  const plain=planCmAiBatch({specsDir:f.specsDir,codeProject:f.codeProject,repositoryId:identity.repositoryId,batchId:'v2-batch-drive-run',workflow});
+  assert.equal(plain.config.batch.parallel,undefined,JSON.stringify(plain));
+  // The fixture's first task writes target.mjs; the generator scopes T-005 to its own file.
+  const answers005=path.join(f.root,'answers','1.work','T-005');
+  fs.writeFileSync(path.join(answers005,'develop.json'),JSON.stringify({...answer,edits:{'target-t-005.mjs':'target-t-005.txt'}}));
+  fs.writeFileSync(path.join(answers005,'target-t-005.txt'),'export const value = 42;\n');
+  fs.writeFileSync(path.join(f.root,'run.json'),JSON.stringify(planned.config));
+  const r=f.drive(f.plan({checks:{'1.work/T-005':[{id:'syntax',command:[process.execPath,'--check','target-t-005.mjs']}],
+    '1.work/T-006':[{id:'syntax',command:[process.execPath,'--check','target-t-006.mjs']}]}}));
+  assert.doesNotMatch(r.stderr,/parallel_solo_qa_checkpoint|批次定义、scope 或 workflow 无效/,r.stderr);
+  // Codex review r2: and the host really started (the answers write each task's own scope file).
+  assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).requestId,'drive',r.stdout);
+});
 // The same fixtures under qa:"disabled" keep the documented stop (control-policy doc: 必需 QA 不能靠 disabled 跳过).
 test('qa:"disabled" is unchanged: the fifth task without QA still stops at qa_triggered',t=>{
   const f=externalFixture(t,{earlier:4,tasks:['T-005'],later:true});
@@ -939,8 +970,8 @@ function secondFeature(t,{forged}){
   fs.writeFileSync(path.join(answers,'next.txt'),'export const value = 42;\n');
   fs.writeFileSync(path.join(answers,'documentation-inspect.json'),JSON.stringify({status:'completed',reason:'Fixture inspected'}));
   const plan=extra=>f.plan({config:'run2.json',answers:'answers2',checks:[{id:'syntax',command:[process.execPath,'--check','next.mjs']}],...extra});
-  const drive=()=>{
-    let r=f.drive(plan());assert.equal(r.status,0,r.stderr);let result=JSON.parse(r.stdout).result;
+  const drive=(resume=false)=>{
+    let r=f.drive(plan(resume?{mode:'resume',originalHostContext:'v2-fixture-host'}:{}));assert.equal(r.status,0,r.stderr);let result=JSON.parse(r.stdout).result;
     for(let n=0;n<4&&result.state!=='run_done'&&result.code!=='project_qa_not_passed';n++){
       r=f.drive(plan({mode:'resume',originalHostContext:'v2-fixture-host'}));assert.equal(r.status,0,r.stderr);result=JSON.parse(r.stdout).result;
     }
@@ -973,6 +1004,14 @@ test('qa:"external" project: a finished feature whose QA row only claims the pol
   assert.match(result.reason,/原运行 no-such-run 的存档读不出/);assert.match(result.reason,/不能靠恢复原运行补跑/);
   // Codex review r5: the only gap is an unverified policy skip, so no "resume the run to pass QA" line.
   assert.doesNotMatch(result.reason,/先恢复对应运行让 QA 通过/);
+  // A mid-feature policy skip of a feature whose last task was checked off outside N6: the reason
+  // names both exits for the last task (its own run, or uncheck and rerun), not a QA rerun.
+  const log=path.join(f.specsDir,'运行日志.jsonl');
+  fs.writeFileSync(log,fs.readFileSync(log,'utf8').replace('"reason":"external_qa:feature_complete"','"reason":"external_qa:five_tasks_without_qa"'));
+  const mid=f.drive(true);
+  assert.deepEqual(mid.outstandingQa.map(item=>[item.feature,item.status,item.midFeaturePolicySkip]),[['1.work','qa_skipped',true]]);
+  assert.match(mid.reason,/中途跳过不代表功能收尾：末任务若在 cm-ai 里完成，恢复它的原运行.*若是在流程外勾选的，把末任务改回未勾选后用 cm-ai 重跑/);
+  assert.doesNotMatch(mid.reason,/先恢复该运行让 QA 通过/);
 });
 // Codex review: without a workflow configuration an external run would skip its required QA and
 // then stall before run_done with no way to add one (the fingerprint is frozen). Refused before launch.

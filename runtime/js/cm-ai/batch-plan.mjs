@@ -132,7 +132,10 @@ export function parallelSettings(config){
 // batch host for these tasks); its qa.criticalPaths and applicableAgentFiles keep tasks
 // that would hit a registered path out of one-member groups, and every member's
 // workflows entry is that configuration (null without one).
-export function planCmAiBatch({specsDir,codeProject,repositoryId,batchId,settings:given=PARALLEL_DEFAULTS,workflow=null,worktree=null}){
+// controlPolicy: optional v2 control policy the batch host will be launched with. Under
+// qa:"external" a fixed checkpoint only records a skip by policy, so it does not keep a
+// task out of a one-member group (the host waives it the same way, cm-ai-batch-run.mjs).
+export function planCmAiBatch({specsDir,codeProject,repositoryId,batchId,settings:given=PARALLEL_DEFAULTS,workflow=null,worktree=null,controlPolicy=null}){
   const settings=parallelSettings({parallel:given});
   const admission=inspectCmAiAdmission({specsDir,codeProject});
   if(admission.state==='complete')return {mode:'complete'};
@@ -176,8 +179,9 @@ export function planCmAiBatch({specsDir,codeProject,repositoryId,batchId,setting
     const scope=task=>scopes.tasks.get(task.id).scope;
     // Every task gets the same workflow. Without one (or with qa:null) the plan cannot
     // tell whether the host policy decides QA (the session may), so no certain reset.
-    const hostDecides=workflowDecidesQa(workflow);
-    solo={alone:task=>counter.check(scope(task),workflow)===null,
+    const hostDecides=workflowDecidesQa(workflow)||controlPolicy!==null;
+    const external=controlPolicy?.qa==='external';
+    solo={alone:task=>external||counter.check(scope(task),workflow)===null,
       place:(task,placement)=>counter.place(placement,scope(task),{workflow,hostDecides}),
       placeGroup:tasks=>counter.placeGroup(tasks.length)};
   }

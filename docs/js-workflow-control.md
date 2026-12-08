@@ -723,11 +723,11 @@ run_done 是项目级声明：`finish` 与 `run_finalize` 还按权威日志核�
 任务已全部完成（均勾选或 DROPPED）的 feature 必须以 feature 完成时的 QA PASS 结束：没有任何 QA 记录（`qa_missing`，
 runId 为 null）或最新决策仍是 skipped（`qa_skipped`）同样拒绝；唯一例外是 v2 策略 `qa:"external"` 在功能收尾时记下的跳过（`reason` 为 `external_qa:` 且含 `feature_complete`），
 并且门禁核实过它是同一仓库、存档策略为 external、功能一致且未被后来重开替代的原运行在该轮次唯一有效的决定，与其完成轮次、审查包一致，原运行绑定的规格仍是当前批准版本，且原运行完成时写入的 tasks.md 已无该功能的未完成任务（正在收尾的运行自己的这类跳过也照此核实；核实不过报 `qa_policy_skip_unverified` 并写明原因）：那是建运行时明确把 QA 交给后续环节的记录，本门禁不拦，完成回执仍把该功能 QA 标为按策略未执行、不算通过。
-中途的 external 跳过、或日志行只是自称 `external_qa:` 的，照旧按 `qa_skipped` 拒绝。JS 流程没有关闭 N6 的配置——`policies.tests` 不能为空，
-收尾要求本运行的 QA 决策，feature 完成时的 QA 是强制的——所以这类 feature 只可能是在流程外（手工勾选或旧流程）完成的，
-不被信任。恢复方法：把该 feature 的末任务在 `tasks.md` 改回 `- [ ]`，用 cm-ai 重跑它（已有审查证据时加
-`--supersede-reviewed-evidence`），让 N6 在 feature 完成时补上 QA。准入选择仍按 tasks.md，只在 `warnings` 中提示这些
-feature。恢复对应运行让 QA 通过后，再次 `advance` 本运行即可收尾。
+中途的 external 跳过（原因不含 `feature_complete`）照旧按 `qa_skipped` 拒绝；自称功能收尾但核实不过的（包括日志行只是自称 `external_qa:…feature_complete…`、找不到原运行的），按 `qa_policy_skip_unverified` 拒绝并写明原因。以下只说 `qa_missing` 与 `qa_skipped`；`qa_policy_skip_unverified` 按 `reason` 写明的原因核对原运行存档与运行日志，不套用下面的改回未勾选做法。JS 流程没有关闭 N6 的配置——`policies.tests` 不能为空，
+收尾要求本运行的 QA 决策，feature 完成时的 QA 是强制的——所以这类 feature 要么末任务在 cm-ai 里完成后还没做 N6（恢复它的原运行做完 N6 即可），
+要么是在流程外（手工勾选或旧流程）完成的，不被信任。后一种的恢复方法：把该 feature 的末任务在 `tasks.md` 改回 `- [ ]`，用 cm-ai 重跑它（已有审查证据时走受控重开：legacy 加
+`--supersede-reviewed-evidence` 与单行 `--supersede-reason`，v2 按 [control policy v2](cm-control-policy-v2.md)「卡死任务重开」另带固定的 `--supersede-target`），让 N6 在 feature 完成时补上决定。准入选择仍按 tasks.md，只在 `warnings` 中提示这些
+feature。对应运行让 QA 通过，或（`qa:"external"` 运行）记下并经核实的功能收尾跳过后，再次 `advance` 本运行即可收尾。
 
 已完成运行（fixture_completed）的 QA 恢复、QA 修复、配置修订与收尾先照旧核对原审查包；树已变化时，再核对
 变化是否恰好是同一代码根、同一仓库、其他任务的已完成并已提交运行的审查交付（含其已登记 QA 修复）。规则是确定的：
@@ -1480,7 +1480,7 @@ key 形如 `1.work/T-001`，与 `tasks` 的 `feature/taskId` 一致。省略该�
 按任务顺序合回、合并冲突停下、被阻断时改排为主目录串行第二代；**QA 不延后**：成员以 `soloMember` 运行（写进运行指纹），
 N6 与串行任务相同、按固定检查点判定，触发时在该工作树里执行 QA，通过后才封存合并。批次没有 QA 修复出口，所以生成器只把
 不会在中途触发固定检查点的任务单独成组：范围（加 `AGENTS.md` 与 `applicableAgentFiles`）不命中工作流 `qa.criticalPaths`
-（`cm-ai-batch-plan.mjs --workflow-config` 传入），且按日志推算不会成为连续第 5 个未 QA 的任务。推算（`soloQaCounter`）沿批次顺序记下
+（`cm-ai-batch-plan.mjs --workflow-config` 传入），且按日志推算不会成为连续第 5 个未 QA 的任务。v2 策略 `qa:"external"` 不执行 QA，固定检查点只记为按策略跳过：用 `--control-config` 传入同一份策略时，生成器不再因检查点把任务排出 1 人组（宿主同样只豁免这一条）。推算（`soloQaCounter`）沿批次顺序记下
 计数可能的取值：1 人组不触发，加一；留在主目录的任务计数到 5 时 QA 一定触发，回到保底数（从无 QA 记录的已完成任务，触发也不清零）。
 新批次成员冻结 `feature-v1`，推算只计本功能；升级前开始、或已有旧版本建的成员运行的批次整批沿用旧计数；
 范围命中关键路径的主目录任务可能触发也可能不触发（判定看实际改动文件），两种都保留；n 人组成员延后 QA 各加一，但被阻断的成员在组收尾前
