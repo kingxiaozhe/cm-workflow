@@ -1480,7 +1480,10 @@ function trimWorktreeSetupLog(fd){
 
 function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},taskId,worktree,reusing){
   const {copy,setup,timeoutSeconds}=worktreeSetup;
-  const segments=['.reviews','.batch-setup',batchId.slice(0,8)],name=`${taskId}.log`;
+  // The directory comes from the full batch id (batchSegment, as the member worktree's
+  // does). The bare 8-character prefix let batch-202612-a and batch-202612-b share
+  // batch-20/T-001.log, where the later batch truncated the earlier batch's output.
+  const segments=['.reviews','.batch-setup',batchSegment(batchId)],name=`${taskId}.log`;
   const logPath=path.join(specsDir,...segments,name),failure=(code,detail)=>({code,detail,logPath});
   let fd;
   try{
