@@ -6,6 +6,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {cmAiNextStep,NEXT_STEP_PREFIX,NEXT_STEP_VERDICTS} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {cmAiDriveNextStepFacts} from './cm-ai-drive.mjs';
+import {noticeAction,buildNotifyMessage,driveNotice} from '../runtime/js/notify.mjs';
+import {operatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 
 const identity={repositoryId:'fixture',runId:'next-step-run',taskId:'T-001',attempt:1};
 const row=(state,code,pendingAction='none',extra={})=>({result:{workflow:'cm-ai',identity,state,code,pendingAction,outcome:'reported',...extra}});
@@ -188,4 +190,76 @@ test('a batch stop points at guidance only when there is some',()=>{
   assert.match(stop({guidance:{summary:'x'}}),/按上面的恢复指引处理/);
   assert.match(stop({reason:'审查端是 claude'}),/按上面结果里的 reason 处理/);
   assert.match(stop({}),/没有给出原因或恢复指引/);assert.doesNotMatch(stop({}),/恢复指引处理/);
+});
+
+// 2026-12-07 使用方反馈：停在 qa_triggered 时，驾驶员说「不要自行恢复」，通知说「说继续让它执行 QA」，
+// 恢复指引让人补开或重开，三处对不上；没有执行器时「继续」执行不了 QA。
+test('qa_triggered: driver line, notice and guidance all say QA cannot run here and name the same exits',()=>{
+  const stop=row('fixture_completed','qa_triggered','qa_execution',{outcome:'recorded'});
+  const lines=[cmAiNextStep(stop,{...v2,v2Conversation:true}),cmAiNextStep(stop,{...v2,v2Conversation:false})];
+  for(const line of lines){
+    assert.equal(verdictOf(line),'需要你',line);
+    assert.match(line,/没挂 QA 执行器，重发 advance 不会执行 QA/);assert.match(line,/补开 QA 还是重开任务/);
+  }
+  // Codex review r4: a batch cannot attach QA (the batch guidance says so); its line offers only the reopen.
+  const batchLine=cmAiNextStep({result:{...stop.result,guidance:{summary:'x'}}},{surface:'batch',exitCode:0,operation:'advance'});
+  assert.equal(verdictOf(batchLine),'需要你');assert.match(batchLine,/重发 advance 不会执行 QA；批次不能补开 QA，由用户决定是否重开任务/);
+  const notice=noticeAction({code:'qa_triggered',sessionTitle:'会话'});
+  // The notice cannot tell a batch from a single run, so it says where attaching QA applies.
+  assert.match(notice,/没挂 QA 执行器，说「继续」不会执行 QA/);assert.match(notice,/补开 QA（仅单任务运行）还是重开任务/);
+  assert.doesNotMatch(notice,/让它执行 QA/);
+  for(const protocol of ['legacy','v2']){
+    const guidance=operatorGuidance({...stop.result,identity:{repositoryId:'r',runId:'run',taskId:'T-001',attempt:1}},{protocol});
+    assert.match(guidance.nextStep,/没有 QA 执行器，说「继续」或重发 advance 不会执行 QA/);
+    assert.match(guidance.nextStep,/补挂 QA/);
+    // The way not to stop here is chosen when the run is created, v2 only.
+    if(protocol==='v2')assert.match(guidance.nextStep,/新建运行用 qa:"external" 的策略.*不是 QA PASS.*已建的运行不能改成 external/);
+    else assert.doesNotMatch(guidance.nextStep,/external/);
+  }
+  // Codex review: a single qa step with an executor attached only recorded the decision; the
+  // next advance runs QA, so none of the three may send the person to attach QA or reopen.
+  const attached={result:{...stop.result,qaExecutor:'attached'}};
+  for(const v2Conversation of [true,false])assert.doesNotMatch(cmAiNextStep(attached,{...v2,v2Conversation}),/没挂 QA 执行器|补开 QA|重开任务/);
+  // Codex review r2: the line says QA runs on advance (the session's own step under v2 conversation).
+  const v2Line=cmAiNextStep(attached,{...v2,v2Conversation:true});
+  assert.equal(verdictOf(v2Line),'继续',v2Line);assert.match(v2Line,/挂有 QA 执行器；运行 advance 执行 QA/);
+  const legacyLine=cmAiNextStep(attached,{...v2,v2Conversation:false});
+  assert.equal(verdictOf(legacyLine),'需要你');assert.match(legacyLine,/用户同意后运行 advance 执行 QA/);
+  // The notice's stop label agrees with its action line.
+  const message=buildNotifyMessage({key:'k',event:'stuck',project:'/srv/work/demo',workflow:'cm-ai',runId:'run',task:'T-001',stage:'fixture_completed',
+    code:'qa_triggered',qaExecutor:'attached',sessionTitle:'会话'},{now:Date.parse('2026-12-07T08:00:00Z'),timeZone:'Asia/Shanghai'});
+  assert.match(message.body,/卡在：QA 已触发，待执行（qa_triggered）/);assert.doesNotMatch(message.body,/缺执行器/);
+  assert.match(message.body,/说「继续」，让它执行 QA/);
+  // Codex review r5: the compact layout's first line agrees too.
+  const compact=fields=>buildNotifyMessage({key:'k',event:'stuck',project:'/srv/work/demo',workflow:'cm-ai',runId:'run',task:'T-001',
+    stage:'fixture_completed',code:'qa_triggered',sessionTitle:'会话',...fields},{now:Date.parse('2026-12-07T08:00:00Z'),timeZone:'Asia/Shanghai',layout:'compact'});
+  assert.match(JSON.stringify(compact({qaExecutor:'attached'})),/QA 已触发，待执行/);assert.doesNotMatch(JSON.stringify(compact({qaExecutor:'attached'})),/缺执行器/);
+  assert.match(JSON.stringify(compact({})),/QA 已触发，缺执行器/);
+  const missing=buildNotifyMessage({key:'k',event:'stuck',project:'/srv/work/demo',workflow:'cm-ai',runId:'run',task:'T-001',stage:'fixture_completed',
+    code:'qa_triggered',sessionTitle:'会话'},{now:Date.parse('2026-12-07T08:00:00Z'),timeZone:'Asia/Shanghai'});
+  assert.match(missing.body,/卡在：QA 已触发，缺执行器（qa_triggered）/);assert.match(missing.body,/说「继续」不会执行 QA/);
+  // driveNotice carries the field from the host result.
+  assert.equal(driveNotice({host:'cm-ai',cwd:'/srv/work/demo',operation:'qa',row:{result:{...attached.result}}}).qaExecutor,'attached');
+  assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'attached'}),'回到会话「会话」说「继续」，让它执行 QA');
+  for(const protocol of ['legacy','v2']){
+    const guidance=operatorGuidance({...attached.result,identity:{repositoryId:'r',runId:'run',taskId:'T-001',attempt:1}},{protocol});
+    assert.match(guidance.summary,/挂有 QA 执行器.*QA 还没有执行，这不是 QA PASS/);assert.match(guidance.nextStep,/运行 advance 执行 QA/);
+    assert.doesNotMatch(guidance.nextStep,/补挂 QA|重开/);
+  }
+  assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'missing'}),notice);
+  // Codex review r7: a round that already ran is read by advance, never announced as still to run.
+  const executed={result:{...stop.result,qaExecutor:'executed'}};
+  const executedLine=cmAiNextStep(executed,{...v2,v2Conversation:true});
+  assert.equal(verdictOf(executedLine),'继续');assert.match(executedLine,/本轮必需 QA 已执行过；运行 advance 读取已有执行记录/);
+  assert.doesNotMatch(executedLine,/执行器|补开/);
+  for(const executor of ['attached','executed'])assert.doesNotMatch(cmAiNextStep({result:{...stop.result,qaExecutor:executor,guidance:{summary:'x'}}},
+    {surface:'batch',exitCode:0,operation:'advance'}),/没挂 QA 执行器/,executor);
+  assert.equal(noticeAction({code:'qa_triggered',sessionTitle:'会话',qaExecutor:'executed'}),'回到会话「会话」说「继续」，让它读取已有的 QA 结果');
+  for(const protocol of ['legacy','v2']){
+    const guidance=operatorGuidance({...executed.result,identity:{repositoryId:'r',runId:'run',taskId:'T-001',attempt:1}},{protocol});
+    assert.match(guidance.summary,/本轮必需 QA 已执行过/);assert.doesNotMatch(guidance.nextStep,/补挂 QA|执行 QA；/);
+  }
+  assert.equal(driveNotice({host:'cm-ai',cwd:'/srv/work/demo',operation:'qa',row:{result:{...executed.result}}}).qaExecutor,'executed');
+  // Any other stop keeps its plain line.
+  assert.doesNotMatch(cmAiNextStep(row('fixture_completed','qa_failed'),{...v2,v2Conversation:true}),/QA 执行器/);
 });

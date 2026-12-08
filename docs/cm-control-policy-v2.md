@@ -23,16 +23,32 @@ control policy v2 把运行能力集中到一个严格的策略文件。原配�
 | `version` | `2` | 固定为新版协议 |
 | `development` | `conversation`、`provider` | 由当前会话应答开发请求，或使用原 provider 开发配置与保护边界 |
 | `bootstrap` | `disabled`、`write` | 禁用或启用已批准 bootstrap 目标的规范写入；启用仍需原 bootstrap 配置与固定目标 |
-| `qa` | `disabled`、`run` | 禁用或运行原测试合同与 QA 配置；必需 QA 不能靠 disabled 跳过 |
+| `qa` | `disabled`、`run`、`external` | 禁用或运行原测试合同与 QA 配置；必需 QA 不能靠 disabled 跳过。`external` 表示 QA 由 CM 之外的后续环节负责：不挂执行器，必需 QA 记为按策略跳过，运行继续收尾，不是 QA PASS |
 | `qaFix` | `disabled`、`manual`、`auto` | 禁用 QA 修复、显式选择原修复入口，或使用原已配置的自动修复；不改变修复子运行的门禁 |
 | `verification`（可选） | `disabled`、`precheck` | 省略等同 `disabled`。`precheck` 开启交付前验证闸门：审查前逐条核对任务描述与验证要求，答案的证据写进交接文件供独立审查阅读。驾驶员 PLAN 须配置 `liveEvidence` 的 `verification_precheck` |
 
 `qaFix` 选择 `manual` 或 `auto` 时，`qa` 必须为 `run`；不满足时返回 `invalid_input`。
 批次目前不支持 QA 修复，`qaFix` 必须为 `disabled`。其他值返回 `invalid_arguments`。
 模式与配置冲突用 `invalid_arguments`；缺少必需配置仍沿原具体阻断，例如 `qa_fix_source_required`、`qa_fix_auto_authorization_required`。不得自动补开能力或改用另一入口。
-`qa:"disabled"` 只关闭实际 QA executor，仍执行 `qa_assess` 清单来源确认和固定检查点判定；驾驶员只需合法的 `{"confirmed":true}` 答案。
+`qa:"disabled"` 只关闭实际 QA executor，仍做固定检查点判定；`qa_assess` 的清单来源确认由宿主自己完成，驾驶员不要求 `qa-assess.json`（只有 `qa:"run"` 才向会话询问并需要合法的 `{"confirmed":true}` 答案）。
 关键路径登记使用现有工作流配置的 `qa.criticalPaths`，详见 [JS workflow control](js-workflow-control.md)。未登记关键路径的项目，N6 不做任何风险识别，只有这两个固定点。两点为 feature 完成及连续五项未 QA。`policies.tests` 只控制执行类型，不取消必跑；blocking cases 与环境 BLOCKED 合同不变。
 触发必需 QA 却没有 executor 时，真实停点为 `qa_triggered`、`pendingAction:"qa_execution"`；不得报告 QA PASS 或 `run_done`。
+这个停点没有执行器，说「继续」或重发 `advance` 不会执行 QA；驾驶员的下一步、提醒通知和恢复指引给的出口相同：单任务补开 QA，批次重开任务。
+结果的 `qaExecutor` 字段区分三种 `qa_triggered`：`missing` 是上述无执行器停点；`attached` 只出现在挂了执行器的单步 `qa` 操作之后（只登记了判定），此时三处提示都改为「运行 advance 执行 QA」；`executed` 表示本运行该任务已有 QA 轮次，三处提示改为「运行 advance 读取已有执行记录」。
+`qa:"external"`（QA 由联调、提测等后续环节负责，不想在开发阶段停下）与 disabled 一样不挂 executor、宿主自己确认 `qa_assess`，判定照旧按固定检查点和登记路径做；
+区别只在判定为必需 QA 时：N6 决策记为 `skipped`，`reason` 为 `external_qa:` 加原触发原因（如 `external_qa:feature_complete`、`external_qa:five_tasks_without_qa`），
+运行不停在 `qa_triggered`，照常做 context_refresh、文档核对并到 `run_done`。这不是 QA PASS：结果带 `qaSkippedByPolicy:{policy:"external",triggers:[...]}`，
+`run_done` 日志行带 `qa_skipped_by_policy:"external"`，完成回执里该功能 QA 显示 SKIPPED（按策略未执行）、当前资格 UNKNOWN，由下游决定认不认。
+项目收尾门禁不把按 `external` 跳过的已完成功能算作未通过（否则后续功能永远到不了 `run_done`），条件有三条，缺一条都照旧按 `qa_skipped` 拒绝：
+跳过是在功能最后一个任务完成时记下的（触发原因含 `feature_complete`；中途的五任务或登记路径跳过不能代替功能收尾）；
+该行所属运行的存档策略确实是 `qa:"external"`，属于正在收尾的同一仓库，是该任务轮次唯一有效的 QA 决定；该行与那次运行的功能、已完成的任务轮次和审查包一致，那次运行绑定的规格（含显式换绑）仍是当前批准版本，完成时写入的 tasks.md（存档里的完成计划）确实已无该功能的未完成任务，且那次运行没有被后来的重开替代（`evidence-superseded`；同仓库有存档读不出时也不能排除，按未核实处理）。日志行自己写着 `external_qa:` 不算证据，其他 skipped 照旧拒绝。
+功能收尾的 external 跳过核实不过时报 `qa_policy_skip_unverified`，`reason` 写明是哪一条核对不过；它不会执行 QA，不能靠恢复原运行补跑，按原因核对原运行存档与运行日志。
+正在收尾的运行自己也一样：它的决定是 external 跳过而功能已全部完成时，必须是功能收尾那一条并通过上述核对；非 external 运行即使日志里有这样一行，也不能凭它做 context_refresh、finish 或 run_finalize（`context_not_ready`）。
+完成回执按同样三条才显示「按策略未执行」。准入的 `warnings` 只按日志行提示，不作门禁依据。
+`external` 须在建运行时选定：`qaFix` 必须为 `disabled`；必须带 workflow 配置（单任务 `--workflow-config`，批次成员的 workflows 不能为 null；其中 `qa` 可为 null），
+否则启动前以 `invalid_arguments`（批次驾驶员为 `batch_workflow_missing`）拒绝——没有它运行跳过必需 QA 后也做不了文档核对，到不了 `run_done`。
+已建的 disabled 运行不能改成 external，external 运行也不能补开 QA（都报 `fingerprint_mismatch`）。批次同样可用；
+`external` 不执行 QA，批次宿主不再因固定检查点拒绝它的 1 人 worktree 组（`parallel_solo_qa_checkpoint` 只对会执行或会停下的策略有意义）。
 已完成运行补开 QA：用 `qa:"disabled"` 建的单任务运行到了 `fixture_completed` 后，可以 `mode:"resume"` 换一份只把 `qa` 改成 `run`
 （其余字段逐字不变）的策略，并带含 `qa` 的 `--workflow-config`。宿主按原策略与去掉 QA 的原配置核对原指纹，
 在运行存档追加一条 `qa-attached`（与旧版「已完成任务的一次性 QA 附加」同一记录），日志写 `decision/qa_attach`，
@@ -243,6 +259,9 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
 | 旧运行通过 v2 执行，或 v2 运行通过 legacy 执行 | `fingerprint_mismatch`，不转换历史后继续 |
 | 策略启用的能力缺配置 | 沿原具体配置阻断；模式冲突用 `invalid_arguments`，不自动开启 |
 | disabled QA 仍由原判定触发必需 QA | `qa_triggered`、`pendingAction:"qa_execution"`，没有 PASS 或 run_done |
+| 已停在 `qa_triggered` 的 disabled 运行想改用 `qa:"external"` | `fingerprint_mismatch`，不迁移；沿原出口补开 QA 或重开任务，external 只用于新建运行 |
+| `qa:"external"` 没带 workflow 配置 | `invalid_arguments`（批次驾驶员 `batch_workflow_missing`），不建运行 |
+| legacy 调用方给的 QA 决定或非 external 运行里的日志行自称 `external_qa:` | `qa_policy_unavailable`，不记录、不放行 |
 | 批次 `qaFix` 不是 disabled | `invalid_arguments` |
 | 显式恢复缺固定目标 | `invalid_input` 或驾驶员启动前拒绝 |
 | 固定目标已陈旧或不匹配当前状态 | `snapshot_changed`，不自动刷新 |

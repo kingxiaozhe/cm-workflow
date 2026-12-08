@@ -257,6 +257,10 @@ function preflight(){
     const missing=keys.filter(key=>bundle.workflows[key]?.qa==null);
     if(missing.length)stop(2,`batch_workflow_missing: 策略 qa:"run" 的成员缺少 QA workflow: ${missing.join(', ')}；用 cm-ai-batch-plan --workflow-config 生成或补齐`);
   }
+  if(operation==='advance'&&control?.policy.qa==='external'){
+    const missing=keys.filter(key=>bundle.workflows[key]==null);
+    if(missing.length)stop(2,`batch_workflow_missing: 策略 qa:"external" 的成员缺少 workflow（其 qa 可为 null；必需 QA 按策略跳过后的文档核对与 run_done 由它提供）: ${missing.join(', ')}；用 cm-ai-batch-plan --workflow-config 生成或补齐`);
+  }
   const argumentValue=name=>permissions.includes(name)?permissions[permissions.indexOf(name)+1]:undefined;
   if(argumentValue('--external-models-config'))permissions[permissions.indexOf('--external-models-config')+1]=path.resolve(base,argumentValue('--external-models-config'));
   const chosenRuntime=argumentValue('--runtime')??'codex';
@@ -338,8 +342,8 @@ function preflight(){
     if(control||workflow?.qa){
       // A rescheduled second generation runs serially and asks qa_assess like a serial task;
       // so does a one-member worktree group, whose QA keeps the fixed checkpoints.
-      // 策略 qa:"disabled" 时宿主自己确认，不再问（host-workflow-capabilities.mjs）。
-      if((!batch.parallel?.some(group=>group.length>1&&group.includes(key))||rescheduled.has(key))&&control?.policy.qa!=='disabled')kinds.push('qa_assess');
+      // 策略 qa:"disabled" 或 "external" 时宿主自己确认，不再问（host-workflow-capabilities.mjs）。
+      if((!batch.parallel?.some(group=>group.length>1&&group.includes(key))||rescheduled.has(key))&&!['disabled','external'].includes(control?.policy.qa))kinds.push('qa_assess');
       if(workflow?.qa&&(!control||control.policy.qa==='run')){
         const cases=readJson(path.join(batch.specsDir,task.feature,'test-cases.json'),'test-cases');
         for(const kind of ['logic','browser'])if(cases?.cases?.some(item=>item.kind===kind))kinds.push(`qa_${kind}`);

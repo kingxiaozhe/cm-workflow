@@ -253,6 +253,9 @@ test('eligibility is limited to durable v3 single-project conversation v2 withou
   for(const verification of ['disabled','precheck','auto'])
     assert.equal(packageMaterialEligible({...config,controlPolicy:{...config.controlPolicy,verification}},3),true,verification);
   assert.equal(packageMaterialEligible({...config,controlPolicy:{...config.controlPolicy,verification:'bogus'}},3),false);
+  // qa:"external" is a control policy value like the others (control-policy.mjs CONTROL_QA_MODES).
+  assert.equal(packageMaterialEligible({...config,controlPolicy:{...config.controlPolicy,qa:'external'}},3),true);
+  assert.equal(packageMaterialEligible({...config,controlPolicy:{...config.controlPolicy,qa:'skip'}},3),false);
   assert.equal(packageMaterialEligible({...config,controlPolicy:{...config.controlPolicy,extra:true}},3),false);
 });
 

@@ -836,6 +836,8 @@ function load(){
     if(workflow===undefined)stop(2,`workflow-config 不存在: ${file}`);
     permissions[workflowAt+1]=file;
   }
+  // The host refuses this launch (invalid_arguments); say why before starting it.
+  if(control?.policy.qa==='external'&&workflow===null)stop(2,'invalid_arguments: 策略 qa:"external" 需要 workflow 配置（--workflow-config，qa 可为 null）：必需 QA 按策略跳过后的文档核对与 run_done 由它提供，缺了运行到不了 run_done');
   const permissionFiles=[];
   for(let i=0;i<permissions.length;i++)if(PAIR_FLAGS.has(permissions[i])
     &&permissions[i]!=='--browser-qa'&&permissions[i]!=='--accept-integration-digest'
@@ -863,8 +865,8 @@ function load(){
     &&ADVANCE.has(operation))asks.push('verification_precheck');
   if(operation==='complete'&&!protectedMode)asks.push('check');
   // v2 没有 workflow 配置时宿主也会隐式补上 QA 判定（implicit-qa-decision.mjs）。
-  // 策略 qa:"disabled" 时宿主自己确认，不再问（host-workflow-capabilities.mjs）。
-  if((operation==='advance'||operation==='qa')&&(control||workflow?.qa)&&control?.policy.qa!=='disabled'){asks.push('qa_assess');
+  // 策略 qa:"disabled" 或 "external" 时宿主自己确认，不再问（host-workflow-capabilities.mjs）。
+  if((operation==='advance'||operation==='qa')&&(control||workflow?.qa)&&!['disabled','external'].includes(control?.policy.qa)){asks.push('qa_assess');
   }
   if((operation==='advance'||operation==='qa')&&workflow?.qa&&(!control||control.policy.qa==='run')){
     try{asks.push(...predictedQaAsks(definition,workflow.qa));}

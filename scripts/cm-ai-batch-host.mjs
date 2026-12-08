@@ -298,6 +298,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       {code:'invalid_arguments',reason:'--allow-provider-development 不能授权批次执行表里由会话开发的成员'});
     if(controlPolicy){
       allowQa=controlPolicy.qa==='run';allowBootstrap=controlPolicy.bootstrap==='write';
+      const bare=controlPolicy.qa==='external'?keys.filter(key=>workflows[key]===null):[];
+      if(bare.length)throw Object.assign(new Error('invalid_arguments'),{code:'invalid_arguments',
+        reason:`策略 qa:"external" 需要 workflow 配置（成员 workflows 不能为 null，其 qa 可为 null）：必需 QA 按策略跳过后的文档核对与 run_done 由它提供，缺了运行到不了 run_done；缺少的成员：${bare.join(', ')}`});
       need((controlPolicy.development==='provider')===Boolean(providerConfig),'invalid_arguments');
       need(controlPolicy.bootstrap!=='write'||bootstraps!==null,'invalid_arguments');
       need(bootstraps===null||controlPolicy.bootstrap==='write','invalid_arguments');

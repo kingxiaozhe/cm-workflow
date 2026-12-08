@@ -387,6 +387,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       controlPolicy
         ?(workflow===null?'QA 执行需要同时提供 --workflow-config':'QA 执行需要 --workflow-config 中的 qa 不为 null；没有 QA 时不要启用执行')
         :(workflow===null?'--allow-qa 需要同时提供 --workflow-config':'--allow-qa 需要 --workflow-config 中的 qa 不为 null；本运行没有 QA 时去掉 --allow-qa'));
+    refuse(controlPolicy?.qa!=='external'||workflow!==null,'invalid_arguments','策略 qa:"external" 需要 workflow 配置（--workflow-config，qa 可为 null）：必需 QA 按策略跳过后的文档核对与 run_done 由它提供，缺了运行到不了 run_done');
     need(!(extra.has('--rerun-unknown-qa')&&extra.has('--rerun-blocked-qa')),'qa_recovery_authorization_required');
     need(!(extra.has('--rerun-unknown-qa')||extra.has('--rerun-blocked-qa'))||(argv[4]==='resume'&&qaEnabled),'qa_recovery_authorization_required');
     need(!extra.has('--qa-environment-failure')||extra.has('--rerun-blocked-qa')||extra.has('--rerun-unknown-qa'),'qa_recovery_authorization_required');

@@ -2,7 +2,7 @@
 import {inspectCmAiAdmission,matchesCmAiTaskSelection,selectedFeature} from './cm-ai-admission.mjs';
 import {inspectCmAiContextRefresh,inspectCmAiTaskLearningInput} from './cm-ai-context-refresh.mjs';
 import {findCmAiQaDecision,inspectCmAiQaDecision,inspectCmAiQaResult,recordCmAiQaDecision,
-  latestCmAiQaRun,recordCmAiQaRun,inspectCmAiQaRecovery,inspectCmAiQaConfigurationRecovery,timedOutQaDecision,
+  latestCmAiQaRun,hasCmAiQaRun,recordCmAiQaRun,inspectCmAiQaRecovery,inspectCmAiQaConfigurationRecovery,timedOutQaDecision,
   replacesTimedOutQaDecision,validEnvironmentFailureReason,readCmAiQaBlockedNeeds} from './cm-ai-qa-log.mjs';
 import {recordCmAiRunDone} from './cm-ai-run-finalizer.mjs';
 import {releaseVerifiedQaResources} from './qa-resource-release.mjs';
@@ -11,6 +11,8 @@ import {qaRoundDeadlineMs} from './host-qa-executor.mjs';
 import {projectHostResult} from './host-progress.mjs';
 import {operatorGuidance,reviewLimitCard,REVIEW_LIMIT_CARD_CODES} from './operator-guidance.mjs';
 import {outstandingFeatureQa,describeOutstandingQa} from './project-qa-gate.mjs';
+import {isExternalQaSkip,externalQaTriggers} from './qa-external-policy.mjs';
+import {policySkipVerifierFor} from './qa-external-evidence.mjs';
 import {REVIEWED_HANDOFF_HINT} from './host-handoff.mjs';
 import {readHostQaFixHandoff} from './host-qa-fix.mjs';
 import {readCloseoutPolicy,readCloseoutReport,closeoutSummary} from './knowledge-closeout.mjs';
@@ -118,6 +120,14 @@ const summary=(operation,status,outcome)=>freeze({version:1,workflow:'cm-ai',ope
   ...(['blocked','unknown'].includes(status.state)&&typeof status.calls?.at(-1)?.failureCode==='string'
     ?{failureCode:status.calls.at(-1).failureCode}:{}),
   ...(developFailureClass(status)!==null?{developFailure:developFailureClass(status)}:{})});
+// Policy qa:"external": name on the result that a required QA was not executed in
+// this run. It is a statement of what was skipped, never a QA verdict.
+const policySkipFields=decision=>{const triggers=externalQaTriggers(decision);
+  return triggers===null?{}:{qaSkippedByPolicy:{policy:'external',triggers}};};
+// A stop at qa_triggered: whether this entry has an executor a later advance would run
+// (attached), one whose round already ran (executed: advance reads that result), or none.
+const qaExecutorFields=(decision,executor,ran=()=>false)=>decision.status!=='triggered'?{}
+  :{qaExecutor:executor===null?'missing':ran()?'executed':'attached'};
 const correctionSummary=(operation,status)=>status.code==='correction_review_required'
   ?summary(operation,status,'blocked'):null;
 // run_done is a project claim: every approved feature's latest mandatory QA must
@@ -125,10 +135,16 @@ const correctionSummary=(operation,status)=>status.code==='correction_review_req
 function projectQaSummary(operation,status,options){
   const admission=inspectCmAiAdmission({specsDir:options.specsDir,codeProject:options.codeProject,...selectedFeature(options.featureSelection)});
   const outstanding=outstandingFeatureQa({specsDir:options.specsDir,features:admission.features.map(({name,pending})=>({name,pending})),
-    currentRunId:status.identity.runId,inspect:latestCmAiQaRun});
+    currentRunId:status.identity.runId,inspect:latestCmAiQaRun,
+    verifyPolicySkip:policySkipVerifierFor(status.identity.repositoryId)});
   if(!outstanding.length)return null;
   return freeze({...summary(operation,{...status,code:'project_qa_not_passed',
-    reason:`以下 feature 的最新一轮 QA 未通过：${outstanding.map(describeOutstandingQa).join('；')}。先恢复对应运行让 QA 通过，再重新推进本运行收尾。`},'blocked'),
+    reason:`以下 feature 的最新一轮 QA 未通过：${outstanding.map(describeOutstandingQa).join('；')}。`
+      +(outstanding.some(item=>item.status!=='qa_policy_skip_unverified'&&item.runId!==null&&!item.midFeaturePolicySkip)?'其中有对应运行的，先恢复该运行让 QA 通过；':'')
+      +(outstanding.some(item=>item.midFeaturePolicySkip)?'按策略 qa:"external" 的中途跳过不代表功能收尾：恢复该功能末任务的原运行，让 N6 记下功能收尾的决定；':'')
+      +(outstanding.some(item=>item.runId===null)?'没有 QA 决定记录的功能：末任务若在 cm-ai 里完成，恢复它的原运行做完 N6；若是在流程外勾选的，把末任务改回未勾选后用 cm-ai 重跑；':'')
+      +(outstanding.some(item=>item.status==='qa_policy_skip_unverified')?'按策略 qa:"external" 跳过却无法核实的，按括号里的原因核对原运行存档与运行日志（它不会执行 QA，不能靠恢复原运行补跑）；':'')
+      +'处理后再重新推进本运行收尾。'},'blocked'),
   outstandingQa:outstanding});
 }
 
@@ -204,11 +220,17 @@ function effectSummary(operation,result,runner,identity) {
   return summary(operation,boundStatus(result,identity),result?.code==='handoff_exists'?'blocked':'advanced');
 }
 
-function contextEvidence(options,identity,operation) {
+// externalPolicy: the run's frozen control policy is qa:"external"; only such a run may
+// close on a skip by policy (qa-external-policy.mjs).
+function contextEvidence(options,identity,operation,externalPolicy=false) {
   try {
     const decision=inspectCmAiQaDecision({specsDir:options.specsDir,feature:options.feature,identity,
       packageDigest:operation.packageDigest});
-    if(operation.testRunId===null)need(decision.status==='skipped','context_not_ready');
+    if(operation.testRunId===null){
+      need(decision.status==='skipped','context_not_ready');
+      need(externalPolicy||!isExternalQaSkip(findCmAiQaDecision({specsDir:options.specsDir,feature:options.feature,identity,
+        packageDigest:operation.packageDigest})),'context_not_ready');
+    }
     else {
       need(decision.status==='triggered','context_not_ready');
       const result=inspectCmAiQaResult({specsDir:options.specsDir,feature:options.feature,identity,
@@ -276,6 +298,7 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'qaChangedFiles'))runnerKeys.push('qaChangedFiles');
   if(runner&&Object.hasOwn(runner,'qaCompletionChecks'))runnerKeys.push('qaCompletionChecks');
   if(runner&&Object.hasOwn(runner,'qaCadence'))runnerKeys.push('qaCadence');
+  if(runner&&Object.hasOwn(runner,'qaPolicyMode'))runnerKeys.push('qaPolicyMode');
   if(runner&&Object.hasOwn(runner,'reviewLimitEvidence'))runnerKeys.push('reviewLimitEvidence');
   for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
     if(runner&&Object.hasOwn(runner,key))runnerKeys.push(key);
@@ -308,6 +331,7 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'qaChangedFiles'))need(typeof runner.qaChangedFiles==='function');
   if(Object.hasOwn(runner,'qaCompletionChecks'))need(typeof runner.qaCompletionChecks==='function');
   if(Object.hasOwn(runner,'qaCadence'))need(typeof runner.qaCadence==='function');
+  if(Object.hasOwn(runner,'qaPolicyMode'))need(typeof runner.qaPolicyMode==='function');
   if(Object.hasOwn(runner,'reviewLimitEvidence'))need(typeof runner.reviewLimitEvidence==='function');
   for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
     if(Object.hasOwn(runner,key))need(typeof runner[key]==='function');
@@ -315,6 +339,12 @@ export function createCmAiConversationEntry(options) {
   const round=identity=>`${identity.attempt}${runner.reviewContinuationActive?.()===true?'-continuation':''}`;
   // The run's frozen N6 cadence; null keeps the historical decision and plan.
   const qaCadence=()=>{const value=runner.qaCadence?.()??null;need(value===null||value==='feature-v1','invalid_input');return value;};
+  // The run's frozen control policy (null for legacy runs): a skip by policy
+  // qa:"external" is accepted only in a run that was created with it.
+  const externalQaPolicy=()=>runner.qaPolicyMode?.()==='external';
+  // Whether a QA round of this task already exists in this run (any result, or an
+  // incomplete one); unreadable reads as none, so the hint only names the next advance.
+  const qaRan=identity=>()=>{try{return hasCmAiQaRun({specsDir:options.specsDir,feature:options.feature,identity});}catch{return false;}};
   for(const name of ['executeEffect','status','cancel','run'])need(typeof runner[name]==='function');
   if(Object.hasOwn(runner,'completionBlocks'))need(typeof runner.completionBlocks==='function');
   if(Object.hasOwn(runner,'reviewEffectIds'))need(typeof runner.reviewEffectIds==='function');
@@ -489,10 +519,12 @@ export function createCmAiConversationEntry(options) {
           result=await call('complete',result.packageDigest);
         break;
       }
+      let policySkip=null;
       if(['reported','advanced'].includes(result.outcome)&&result.code===null&&result.state==='fixture_completed'){
         let qaTestRunId=null;
         notCancelled();
         result=await call('qa',result.packageDigest);
+        policySkip=result.qaSkippedByPolicy??null;
         if(result.outcome==='recorded'&&result.code==='qa_triggered'&&qaExecutor!==null){
           // The host is constructed before N5 marks the task complete. Freeze the
           // execution plan only now, then retain it throughout this invocation.
@@ -646,7 +678,7 @@ export function createCmAiConversationEntry(options) {
       }
       // Next-task execution and QA execution still need their host adapters;
       // a refreshed nextTask is not permission to dispatch it or claim run_done.
-      const advanced=freeze({...result,operation:'advance',requestDigest:digest(operation)});
+      const advanced=freeze({...result,...(policySkip===null?{}:{qaSkippedByPolicy:policySkip}),operation:'advance',requestDigest:digest(operation)});
       if(admissionReports.has(result))admissionReports.add(advanced);
       return advanced;
     }
@@ -776,8 +808,9 @@ export function createCmAiConversationEntry(options) {
         if(rerunBlockedQa&&timedOutQaDecision(decision)){previousDecisionId=decision.decisionId;decision=null;}
         // A bound historical decision is evidence, not a fresh proposal. Keep
         // the existing downstream compatibility path; do not rewrite its log.
-        if(decision!==null)return summary(operation,{...status,code:`qa_${decision.status}`,
-          ...(decision.status==='blocked'?{reason:decision.reason}:{})},'recorded');
+        need(decision===null||!isExternalQaSkip(decision)||externalQaPolicy(),'qa_policy_unavailable');
+        if(decision!==null)return freeze({...summary(operation,{...status,code:`qa_${decision.status}`,
+          ...(decision.status==='blocked'?{reason:decision.reason}:{})},'recorded'),...policySkipFields(decision),...qaExecutorFields(decision,qaExecutor,qaRan(identity))});
         if(decision===null){
           const controller=new AbortController();pendingQa=controller;
           let timer,timedOut=false;
@@ -802,7 +835,13 @@ export function createCmAiConversationEntry(options) {
         }
       }
       if(decision===null)return summary(operation,{...status,code:'qa_decision_required'},'awaiting');
-      if(decision.status==='skipped'){
+      // Policy qa:"external" (host-workflow-capabilities.mjs): the host provider turned a
+      // required QA into a skip by policy. Only that provider may, and only in a run whose
+      // frozen policy is external; a caller-supplied decision cannot claim it, and every
+      // other skip keeps the mandatory check.
+      const policySkip=isExternalQaSkip(decision);
+      need(!policySkip||qaProvider!==null&&externalQaPolicy(),'qa_policy_unavailable');
+      if(decision.status==='skipped'&&!policySkip){
         const admission=inspectCmAiAdmission({specsDir:options.specsDir,codeProject:options.codeProject,...selectedFeature(options.featureSelection)});
         if(!['ready','complete'].includes(admission.state))
           return summary(operation,{...status,code:admission.reason},'awaiting');
@@ -817,7 +856,7 @@ export function createCmAiConversationEntry(options) {
       if(Object.hasOwn(options,'qaLogHome'))input.logHome=options.qaLogHome;
       if(previousDecisionId!==null)input.previousDecisionId=previousDecisionId;
       recordCmAiQaDecision(input);
-      return summary(operation,{...status,code:`qa_${decision.status}`},'recorded');
+      return freeze({...summary(operation,{...status,code:`qa_${decision.status}`},'recorded'),...policySkipFields(decision),...qaExecutorFields(decision,qaExecutor,qaRan(identity))});
     }
     if(operation.operation==='qa_result'){
       const status=boundStatus(runner.status(),identity);
@@ -847,7 +886,7 @@ export function createCmAiConversationEntry(options) {
       need(status.packageDigest===operation.packageDigest,'stale_qa');
       const correction=correctionSummary(operation,status);if(correction)return correction;
       need(status.state==='fixture_completed','context_not_ready');
-      contextEvidence(options,identity,operation);
+      contextEvidence(options,identity,operation,externalQaPolicy());
       need(applicableAgentFiles!==null,'context_invalid');
       const refresh=inspectCmAiContextRefresh({specsDir:options.specsDir,codeProject:options.codeProject,...(options.featureSelection===undefined?{}:{featureSelection:options.featureSelection}),
         feature:options.feature,applicableAgentFiles});
@@ -860,7 +899,7 @@ export function createCmAiConversationEntry(options) {
       need(status.packageDigest===operation.packageDigest,'stale_qa');
       const correction=correctionSummary(operation,status);if(correction)return correction;
       need(status.state==='fixture_completed','run_not_ready');
-      contextEvidence(options,identity,operation);
+      contextEvidence(options,identity,operation,externalQaPolicy());
       need(applicableAgentFiles!==null,'context_invalid');
       const refresh=inspectCmAiContextRefresh({specsDir:options.specsDir,codeProject:options.codeProject,...(options.featureSelection===undefined?{}:{featureSelection:options.featureSelection}),
         feature:options.feature,applicableAgentFiles});
@@ -869,7 +908,7 @@ export function createCmAiConversationEntry(options) {
       const documentationEpoch=cancellationEpoch;
       const documentation=await documentationFor(status,refresh);
       need(documentationEpoch===cancellationEpoch,'cancelled');
-      contextEvidence(options,identity,operation);
+      contextEvidence(options,identity,operation,externalQaPolicy());
       const current=boundStatus(runner.status(),identity);
       need(current.state==='fixture_completed'&&current.code==null&&current.packageDigest===status.packageDigest,'stale_documentation');
       if(documentation===null)
@@ -885,7 +924,11 @@ export function createCmAiConversationEntry(options) {
       need(status.packageDigest===operation.packageDigest,'stale_qa');
       const correction=correctionSummary(operation,status);if(correction)return correction;
       need(status.state==='fixture_completed','run_not_ready');
-      contextEvidence(options,identity,operation);
+      contextEvidence(options,identity,operation,externalQaPolicy());
+      // Read before anything is written: the run_done row and receipt name a required QA
+      // that policy qa:"external" left unexecuted.
+      const policySkip=policySkipFields(findCmAiQaDecision({specsDir:options.specsDir,feature:options.feature,identity,
+        packageDigest:operation.packageDigest}));
       need(applicableAgentFiles!==null,'context_invalid');
       const refresh=inspectCmAiContextRefresh({specsDir:options.specsDir,codeProject:options.codeProject,...(options.featureSelection===undefined?{}:{featureSelection:options.featureSelection}),
         feature:options.feature,applicableAgentFiles});
@@ -894,7 +937,7 @@ export function createCmAiConversationEntry(options) {
       const documentationEpoch=cancellationEpoch;
       const documentation=await documentationFor(status,refresh);need(documentation!==null,'run_not_ready');
       need(documentationEpoch===cancellationEpoch,'cancelled');
-      contextEvidence(options,identity,operation);
+      contextEvidence(options,identity,operation,externalQaPolicy());
       const current=boundStatus(runner.status(),identity);
       need(!current.cancellationRequested&&!current.cancelAfterCommit,'cancelled');
       need(current.state==='fixture_completed'&&current.code==null&&current.packageDigest===status.packageDigest,'stale_documentation');
@@ -916,12 +959,13 @@ export function createCmAiConversationEntry(options) {
         scopeFeatures:[...new Set(refresh.contextFiles.filter(file=>file.scope==='specs'&&file.path.endsWith('/tasks.md'))
           .map(file=>file.path.split('/')[0]))].sort()};
       if(Object.hasOwn(options,'qaLogHome'))input.logHome=options.qaLogHome;
+      if(policySkip.qaSkippedByPolicy)input.qaSkippedByPolicy=policySkip.qaSkippedByPolicy.policy;
       const result=recordCmAiRunDone(input);
       return freeze({version:1,workflow:'cm-ai',operation:operation.operation,requestDigest:digest(operation),identity,
         outcome:'finalized',state:'run_done',code:result.degraded?'run_done_degraded':'run_done',
         packageDigest:operation.packageDigest,pendingAction:'none',contextDigest:refresh.contextDigest,
         deduplicated:result.deduplicated,degraded:result.degraded,completion:{task:taskCompletion(status)},
-        ...closeoutSummary(knowledgeCloseout,documentation)});
+        ...policySkip,...closeoutSummary(knowledgeCloseout,documentation)});
     }
     need(['start','resume'].includes(operation.operation),'invalid_input');
     need(matchesCmAiTaskSelection(admission,options.feature,identity.taskId,options.parallelSelection??null),'task_mismatch');

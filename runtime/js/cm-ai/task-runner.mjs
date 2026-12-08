@@ -2530,6 +2530,9 @@ export function createTaskRunner(options) {
   };
   // The frozen N6 cadence (null for runs created before it); entry passes it on.
   const qaCadence=()=>metadata.qaCadence??null;
+  // The frozen control policy's qa mode (null for legacy runs); entry checks it before
+  // accepting a skip by policy qa:"external".
+  const qaPolicyMode=()=>metadata.controlPolicy?.qa??null;
   // Read-only facts for the review_limit decision card: replayed receipts and the
   // last reviewed package, plus which evidence files exist. Never dispatches,
   // runs checks, publishes or repairs anything; absent facts stay absent.
@@ -2553,7 +2556,7 @@ export function createTaskRunner(options) {
         ...(continuation!==null&&receipts.length===3?Object.entries({handoff:'handoff',correction_record:'record',
           review:'review',receipt:'receipt'}).map(([kind,key])=>({round:3,kind,present:present(continuationFiles()[key])})):[])]}));
   };
-  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
+  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaPolicyMode,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
   if(bootstrap!==null)api.inspectBootstrapAdmission=()=>bootstrap.inspectAdmission(original);
   if(taskLearning!==null)api.attachLearningEvidence=attachLearningEvidence;
   // A terminal reviewer observation is durable even if the host died before

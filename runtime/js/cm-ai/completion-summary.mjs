@@ -7,6 +7,8 @@ import {verifyApprovedManifest} from '../../../scripts/cm-spec-manifest.mjs';
 import {recordedTaskGrammar} from '../spec-task-line.mjs';
 import {parseFeatureTaskText} from './cm-ai-admission.mjs';
 import {findCmAiQaDecision,latestCmAiQaRun} from './cm-ai-qa-log.mjs';
+import {isExternalQaSkip,externalQaClosesFeature} from './qa-external-policy.mjs';
+import {verifyExternalQaSkip} from './qa-external-evidence.mjs';
 import {readReviewSourceFiles} from './review-package.mjs';
 import {readStableLogRows} from './log-rows.mjs';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
@@ -78,8 +80,10 @@ export function completionSummary({specsDir,feature,result,task=result?.completi
         const snapshot=snapshotFor(identity);binding.runnerRevision=snapshot.revision;
         const baseline=snapshot.records[0]?.payload?.baseline;
         if(baseline)acceptanceProtection=baseline.specification?.acceptanceContract?.version===1?'contract_v1':'legacy_unprotected';
-        if(baseline?.specification)boundSources=snapshot.records.findLast(item=>item.payload?.type==='specification-rebound')?.payload.record?.sources
-          ??baseline.specification.sources;
+        // The run accepts its baseline and its last explicit rebind alike
+        // (specification-material.mjs accepted); either one matching is not drift.
+        if(baseline?.specification)boundSources=[baseline.specification.sources,
+          snapshot.records.findLast(item=>item.payload?.type==='specification-rebound')?.payload.record?.sources].filter(Array.isArray);
       }catch{/* Missing legacy evidence stays unknown; no upgrade or journal write. */}
     }
     if(task.status==='completed')try{
@@ -91,7 +95,8 @@ export function completionSummary({specsDir,feature,result,task=result?.completi
     need(approval.status==='approved'&&Array.isArray(approval.features)&&approval.features.length>0
       &&new Set(approval.features).size===approval.features.length,'completion_inventory_invalid');
     const manifest=verifyApprovedManifest(specsDir,statusFile);
-    if(boundSources!==null&&digest(boundSources)!==digest(manifest.filter(item=>item.path.startsWith(feature+'/'))))
+    const featureSources=digest(manifest.filter(item=>item.path.startsWith(feature+'/')));
+    if(boundSources!==null&&!boundSources.some(sources=>digest(sources)===featureSources))
       task={...task,status:'blocked',reason:'spec_drift'};
     const names=[...approval.features].sort();
     need(digest(names)===digest([...new Set(manifest.map(row=>row.path.split('/')[0]))].sort()),'completion_inventory_invalid');
@@ -112,8 +117,13 @@ export function completionSummary({specsDir,feature,result,task=result?.completi
         for(const item of rows)if(item.event==='test_run'&&item.run_id===qaIdentity.runId&&typeof item.report==='string')
           watch(path.resolve(specsDir,item.report));
         const decision=findCmAiQaDecision(input);need(decision?.decisionId===row.decision_id,'qa_decision_mismatch');
-        if(decision.status==='skipped')return {status:'skipped',reason:pending===0?'terminal_feature_qa_required':decision.reason,
-          evidence,binding:input.identity,packageDigest:input.packageDigest};
+        // Policy qa:"external": the required QA was left to a stage outside CM. Shown as
+        // skipped by policy; the feature's standing is unknown here, never passed.
+        // Shown so only for the owner run's frozen policy, round and package; a finished
+        // feature needs the skip decided at its completion (as project-qa-gate.mjs).
+        const byPolicy=isExternalQaSkip(decision)&&(pending>0||externalQaClosesFeature(decision))&&verifyExternalQaSkip({specsDir,row,repositoryId:identity?.repositoryId??null});
+        if(decision.status==='skipped')return {status:'skipped',reason:pending===0&&!byPolicy?'terminal_feature_qa_required':decision.reason,
+          ...(byPolicy?{byPolicy:'external'}:{}),evidence,binding:input.identity,packageDigest:input.packageDigest};
         if(decision.status==='blocked')return {status:'blocked',reason:decision.reason,evidence,binding:input.identity,packageDigest:input.packageDigest};
         const inspected=latestCmAiQaRun(input);
         if(inspected===null)return {...unknown('qa_not_run'),evidence,binding:input.identity,packageDigest:input.packageDigest};
@@ -144,7 +154,8 @@ export function completionSummary({specsDir,feature,result,task=result?.completi
       const pending=active.length-completed,qa=qaFor(name,pending);
       const tasks={completed,total:active.length,pending,open:active.filter(item=>!item.completed).map(item=>item.id),
         dropped:parsed.tasks.filter(item=>item.dropped).length,evidence:[`${name}/tasks.md#sha256=${record.sha256}`]};
-      return {name,status:pending>0?'pending':qa.status==='passed'?'passed':qa.status==='failed'?'failed':qa.status==='unknown'?'unknown':'blocked',tasks,qa};
+      return {name,status:pending>0?'pending':qa.status==='passed'?'passed':qa.status==='failed'?'failed'
+        :qa.status==='unknown'||qa.byPolicy==='external'?'unknown':'blocked',tasks,qa};
     });
     const finalRow=rows.filter(row=>row.event==='run_done'&&row.node==='N8'&&row.feature===feature
       &&(row.repository_id===identity?.repositoryId||row.repository_id===undefined)&&row.run_id===identity?.runId&&row.task===identity?.taskId
@@ -157,11 +168,14 @@ export function completionSummary({specsDir,feature,result,task=result?.completi
     const currentUnknown=task.status==='unknown'&&task.historicalCompleted;
     const scope=finalRow?.scope_features,scoped=Array.isArray(scope)?features.filter(item=>scope.includes(item.name)):[];
     const scopeCurrent=scoped.length>0&&scoped.length===scope?.length&&scoped.every(item=>item.status==='passed');
+    // Every scoped feature passed, or finished with its required QA skipped by policy.
+    const scopeByPolicy=!scopeCurrent&&scoped.length>0&&scoped.length===scope?.length
+      &&scoped.every(item=>item.status==='passed'||item.status==='unknown'&&item.qa.byPolicy==='external');
     const closeoutBlocked=['documentation_sync_blocked','project_qa_not_passed','qa_resources_open'].includes(result?.code);
-    const run={status:currentBlocked||closeoutBlocked?'blocked':currentUnknown||legacyBinding?'unknown':finalized?(scopeCurrent?'finalized':scope?'blocked':'unknown'):
+    const run={status:currentBlocked||closeoutBlocked?'blocked':currentUnknown||legacyBinding?'unknown':finalized?(scopeCurrent||scopeByPolicy?'finalized':scope?'blocked':'unknown'):
       result?.code==='documentation_synced'?'ready_to_finalize':'pending',
       historicalFinalized:finalized,reason:currentBlocked?task.reason:closeoutBlocked?result.code:legacyBinding?'legacy_closeout_binding_unknown':currentUnknown?task.reason:
-        finalized?(scopeCurrent?null:scope?'scoped_acceptance_not_current':'legacy_closeout_scope_unknown'):'run_done_not_recorded',
+        finalized?(scopeCurrent?null:scopeByPolicy?'qa_skipped_by_policy':scope?'scoped_acceptance_not_current':'legacy_closeout_scope_unknown'):'run_done_not_recorded',
       scope:finalRow?.scope_features??null,evidence:runEvidence};
     const allPassed=features.every(item=>item.status==='passed');
     const fullCloseout=finalized&&!legacyBinding&&Array.isArray(finalRow.scope_features)&&digest([...finalRow.scope_features].sort())===digest(names);

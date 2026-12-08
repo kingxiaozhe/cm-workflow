@@ -566,6 +566,19 @@ test('answers the advance will ask and an invalid interactive QA declaration are
   assert.deepEqual(checkLaunchInputs({config: 'RUN.json', mode: 'create', permissions: ['--browser-qa', 'available']}, planFile, definition)
     .map(item => item.code), ['browser_qa_declaration']);
   assert.deepEqual(checkLaunchInputs({config: 'RUN.json', mode: 'create', permissions: []}, planFile, definition), []);
+  // The host confirms qa_assess itself under qa:"disabled" and qa:"external" (QA left to a later
+  // stage): only qa:"run" asks the session for qa-assess.json.
+  fs.rmSync(path.join(answers, 'qa-assess.json'));
+  for (const [qa, expected] of [['external', []], ['disabled', []], ['run', ['answers_missing']]]) {
+    fs.writeFileSync(path.join(dir, 'POLICY.json'), JSON.stringify({version: 2, qa}));
+    assert.deepEqual(checkLaunchInputs(plan([]), planFile, definition).map(item => item.code), expected, qa);
+  }
+  fs.writeFileSync(path.join(answers, 'qa-assess.json'), '{}');
+  // The host refuses qa:"external" without a workflow configuration: say so before launch.
+  fs.writeFileSync(path.join(dir, 'POLICY.json'), JSON.stringify({version: 2, qa: 'external'}));
+  assert.deepEqual(checkLaunchInputs({config: 'RUN.json', mode: 'create', answers: 'answers', controlConfig: 'POLICY.json', permissions: []},
+    planFile, definition).map(item => item.code), ['external_workflow_missing']);
+  assert.deepEqual(checkLaunchInputs(plan([]), planFile, definition), []);
   // Codex review: a resume reads the first-round answer only while still on attempt 1, so both files warn.
   fs.writeFileSync(path.join(answers, 'develop-a1.json'), '{}');
   const resumed = checkLaunchInputs({...plan([]), mode: 'resume'}, planFile, definition).filter(item => item.code === 'answers_conflict');

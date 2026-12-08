@@ -19,6 +19,13 @@ const name=value=>typeof value==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,79}$/
 const line=(verdict,text)=>`${NEXT_STEP_PREFIX}${verdict}｜${text}`;
 const keepGoing=text=>line('继续',`${text}。这是本运行已授权范围内的会话工作，不要结束本轮。`);
 const askUser=text=>line('需要你',`${text}。向用户说明并等待回答，不要自行恢复。`);
+// A stop at qa_triggered without a QA executor (operator-guidance.mjs qa_execution): the
+// same advance cannot run QA. Same wording as the notice (notify.mjs noticeAction). A
+// single qa step with an executor attached (qaExecutor:"attached") keeps the plain line.
+// A batch has no QA attach: its only exit is reopening the task (operator-guidance.mjs).
+const noQaExecutor=(result,batch=false)=>result.state==='fixture_completed'&&result.code==='qa_triggered'&&!['attached','executed'].includes(result.qaExecutor)
+  ?(batch?'：必需 QA 已触发但本运行没挂 QA 执行器，重发 advance 不会执行 QA；批次不能补开 QA，由用户决定是否重开任务'
+    :'：必需 QA 已触发但本运行没挂 QA 执行器，重发 advance 不会执行 QA；由用户决定补开 QA 还是重开任务'):'';
 
 // row: the printed final host row (null when none was printed).
 // options: surface single|batch; exitCode the driver's real exit code; operation;
@@ -40,7 +47,7 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
     }
     if(result.state==='run_done')return line('完成','本批次已收尾；向用户汇报结果');
     // 2026-12-01 probe: a stop with neither reason nor guidance must not point at guidance that is not there.
-    return askUser(`批次停在 ${where}，${result.guidance?'按上面的恢复指引处理':typeof result.reason==='string'&&result.reason?'按上面结果里的 reason 处理'
+    return askUser(`批次停在 ${where}${noQaExecutor(result,true)}，${result.guidance?'按上面的恢复指引处理':typeof result.reason==='string'&&result.reason?'按上面结果里的 reason 处理'
       :'结果没有给出原因或恢复指引，按 code 只读核对原批次与成员运行证据'}`);
   }
   if(result.workflow!=='cm-ai')return askUser('结果不是 cm-ai 运行结果');
@@ -48,7 +55,13 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
   // defer to its verdict instead of chaining the next task in this session.
   if(result.state==='run_done')
     return line('完成','本任务已收尾；按上面的「会话边界」结论汇报并停下（想连跑多个任务时用批次入口，任务之间不停）');
-  if(!v2Conversation)return askUser(`运行停在 ${where}`);
+  // A single qa step with an executor attached only recorded the decision: QA runs on advance.
+  const qaPending=result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='attached';
+  if(result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='executed')
+    return (v2Conversation?keepGoing:askUser)('本轮必需 QA 已执行过；运行 advance 读取已有执行记录，按结果继续');
+  if(qaPending&&v2Conversation)return keepGoing('必需 QA 已登记，本运行挂有 QA 执行器；运行 advance 执行 QA，结果以执行记录为准');
+  if(qaPending)return askUser('必需 QA 已登记，本运行挂有 QA 执行器；用户同意后运行 advance 执行 QA');
+  if(!v2Conversation)return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
   if(operation==='status'&&mode==='create'&&result.state==='ready'&&!bootstrap)
     return keepGoing('任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
   if(result.state==='changes_requested'&&result.code==='revision_answer_required')
@@ -57,5 +70,5 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
       :'首轮审查要求修改；读取 r1 findings、修订代码、写 answers/develop-a2.json，再以 resume 运行 advance');
   if(result.state==='blocked'&&result.pendingAction==='resume'&&SESSION_REPAIRS.has(result.code))
     return keepGoing(`本轮交付被 ${result.code} 拦下；按上面的恢复指引修好后以 resume 运行 advance`);
-  return askUser(`运行停在 ${where}`);
+  return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
 }

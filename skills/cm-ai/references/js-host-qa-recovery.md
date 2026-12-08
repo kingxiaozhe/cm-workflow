@@ -21,7 +21,8 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
 
 上述示例要求原 policy 已为 `qa:"run"`，原执行/审查/保护配置仍匹配；unknown 中断把开关换成 `--rerun-unknown-qa`，不能两者同用。
 **批次 v2 不开放这些 QA 启动型恢复。** 不传旧权限、不拿单任务 launch target 打开批次成员；QA 配置修订与规格换绑也仍不支持。
-`qa:"disabled"` 仍做 qa_assess 与必需 QA 判定，缺 executor 时停 `qa_triggered/pendingAction:qa_execution`，不是 PASS 或 run_done。
+`qa:"disabled"` 仍做 qa_assess 与必需 QA 判定，缺 executor 时停 `qa_triggered/pendingAction:qa_execution`，不是 PASS 或 run_done。这个停点说「继续」或重发 advance 不会执行 QA，出口只有下文「补挂 QA」（单任务）或重开任务（批次）。
+`qa:"external"` 是建运行时的另一种选择：QA 由后续环节负责，必需 QA 记为 `skipped`／`external_qa:<原触发原因>` 后继续收尾，结果带 `qaSkippedByPolicy`，不是 PASS；它没有可恢复的 QA，不适用本文的 QA 恢复入口（合同见 control policy v2）。（事故：需求 25070284 的流水线用 disabled 建运行，每到功能末尾和连续第五个未 QA 任务都停下等人。）
 QA 修复子操作使用原已配置 `qaFix:"manual"|"auto"`；先 fix_status 取得含 child 的完整 controlTarget，显式恢复携带固定 expectedControl，不能使用普通父 status 冒充子目标。
 
 ## 补挂 QA
@@ -173,7 +174,7 @@ node scripts/cm-ai-host.mjs serve --config run.json --mode resume \
 
 ## 项目收尾核对全部 feature 的 QA
 
-**v2：** 同一finalizer仍要求所有必需QA完整PASS。允许的单任务恢复用上述launch target，子修复恢复用fix_status的含child目标；没有QA/最新skipped不能当通过。`qa:"disabled"` 建的末任务停在 qa_triggered 时，对该运行按上方「补挂 QA」做 v2 补开，PASS 后再对本运行 advance。补开不适用、确需重开末任务时，只能走 [control policy v2](../../../docs/cm-control-policy-v2.md)「卡死任务重开：v2 create supersede」受控入口（人工批准、tasks 未勾选、旧 writer 已关闭、无未结 effect、固定前驱目标等前提不变）；不照下面legacy步骤改tasks或切协议。都不适用时保留project_qa_not_passed并报告缺口。
+**v2：** 同一finalizer仍要求所有必需QA完整PASS。允许的单任务恢复用上述launch target，子修复恢复用fix_status的含child目标；没有QA/最新skipped不能当通过（唯一例外：功能收尾时按策略 `qa:"external"` 记下的 `external_qa:…feature_complete…` 跳过，且经核实是同一仓库、存档策略为 external、功能一致、未被后来重开替代的原运行在该轮次唯一有效的决定，与其完成轮次、审查包一致，原运行绑定的规格仍是当前批准版本、完成时写入的 tasks.md 已无该功能未完成任务（核实不过报 `qa_policy_skip_unverified` 并写明原因，不能靠恢复原运行补跑），不计入本门禁，回执仍标为未执行；中途的 external 跳过或只是日志行自称的不算，按 `qa_skipped` 处理：恢复该功能末任务的原运行让 N6 记下功能收尾的决定）。`qa:"disabled"` 建的末任务停在 qa_triggered 时，对该运行按上方「补挂 QA」做 v2 补开，PASS 后再对本运行 advance。补开不适用、确需重开末任务时，只能走 [control policy v2](../../../docs/cm-control-policy-v2.md)「卡死任务重开：v2 create supersede」受控入口（人工批准、tasks 未勾选、旧 writer 已关闭、无未结 effect、固定前驱目标等前提不变）；不照下面legacy步骤改tasks或切协议。都不适用时保留project_qa_not_passed并报告缺口。
 
 `finish` 与 `run_finalize` 在写 run_done 前核对每个已批准 feature 最新一次 QA 决策：触发的 QA 必须以完整 PASS 结束，
 阻塞决策不算通过。任一 feature 最新一轮 FAIL、BLOCKED、已触发未执行、结果未知或旧结果已作废待下一轮时，返回

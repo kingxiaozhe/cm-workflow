@@ -695,6 +695,7 @@ attachedAt 是 UTC 秒级 ISO 时间。仅允许一条，回放验证完成状�
 
 v2 运行（`--control-config`）用 `qa:"disabled"` 创建、已完成时，同一附加经由把策略 `qa` 改为 `run` 的恢复启动完成，
 不需要 `--allow-qa`；见 [cm-control-policy-v2.md](cm-control-policy-v2.md) 的「已完成运行补开 QA」。
+用 `qa:"external"` 创建的运行不停在这个停点，也不能补开：必需 QA 按策略记为跳过后直接收尾，见同一文档的策略字段说明。
 
 附加只连接原 N6 能力，`qa` 仍请求 `qa_assess`，QA 执行、qa_result、context_refresh、finish
 沿用原门禁，不自动决定，不重跑 develop/review/complete，不清除 correction 阻断。
@@ -720,7 +721,9 @@ run_done 是项目级声明：`finish` 与 `run_finalize` 还按权威日志核�
 或旧结果已作废待下一轮，返回 `blocked/project_qa_not_passed`，`outstandingQa` 与 `reason` 列出 feature、任务、runId，
 不做文档核验、不写 run_done，`.cm-status.json` 不会被改成 run_done。任务还没做完的 feature 允许中途的 skipped 决策；
 任务已全部完成（均勾选或 DROPPED）的 feature 必须以 feature 完成时的 QA PASS 结束：没有任何 QA 记录（`qa_missing`，
-runId 为 null）或最新决策仍是 skipped（`qa_skipped`）同样拒绝。JS 流程没有关闭 N6 的配置——`policies.tests` 不能为空，
+runId 为 null）或最新决策仍是 skipped（`qa_skipped`）同样拒绝；唯一例外是 v2 策略 `qa:"external"` 在功能收尾时记下的跳过（`reason` 为 `external_qa:` 且含 `feature_complete`），
+并且门禁核实过它是同一仓库、存档策略为 external、功能一致且未被后来重开替代的原运行在该轮次唯一有效的决定，与其完成轮次、审查包一致，原运行绑定的规格仍是当前批准版本，且原运行完成时写入的 tasks.md 已无该功能的未完成任务（正在收尾的运行自己的这类跳过也照此核实；核实不过报 `qa_policy_skip_unverified` 并写明原因）：那是建运行时明确把 QA 交给后续环节的记录，本门禁不拦，完成回执仍把该功能 QA 标为按策略未执行、不算通过。
+中途的 external 跳过、或日志行只是自称 `external_qa:` 的，照旧按 `qa_skipped` 拒绝。JS 流程没有关闭 N6 的配置——`policies.tests` 不能为空，
 收尾要求本运行的 QA 决策，feature 完成时的 QA 是强制的——所以这类 feature 只可能是在流程外（手工勾选或旧流程）完成的，
 不被信任。恢复方法：把该 feature 的末任务在 `tasks.md` 改回 `- [ ]`，用 cm-ai 重跑它（已有审查证据时加
 `--supersede-reviewed-evidence`），让 N6 在 feature 完成时补上 QA。准入选择仍按 tasks.md，只在 `warnings` 中提示这些
@@ -1011,7 +1014,7 @@ P2 为合并前必须修的边界、错误处理、契约或测试缺陷，P3 �
 unassessedTasks，以及 runner 提供的 `changedFiles: {paths, source}` 和项目登记；只回 `{confirmed:true}`，不能决定类别或跳过理由。
 JS 根据登记与实际路径匹配 migration、authentication、authorization、payment、api。
 feature 完成和连续五项未 QA 沿用原机械计算，命中规则用逗号连接，`score: null`。
-未命中为 `skipped/no_fixed_trigger`；API 仅在本 feature 恰剩下一项、`mergeEligible` 为 true 且无其他触发条件时合并，
+未命中为 `skipped/no_fixed_trigger`；v2 策略 `qa:"external"` 下命中时由宿主改记 `skipped/external_qa:<命中原因>`（不执行 QA，不是 PASS）；API 仅在本 feature 恰剩下一项、`mergeEligible` 为 true 且无其他触发条件时合并，
 原日志同时保留 qa 和 decision/qa_merge。缺失历史 QA 留痕的已完成任务保守计入，不假设测过。
 历史已绑定决定仍由原 entry 恢复，不重复评估。此适配器不执行测试、路由角色或授权修复。
 

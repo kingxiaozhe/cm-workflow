@@ -175,6 +175,12 @@ test('one-member groups stop before a task could be the fifth without QA',t=>{
   assert.deepEqual(plan.groups,[['T-001'],['T-002'],['T-003'],['T-004']]);
   assert.ok(host(f,plan.config.batch));
   assert.throws(()=>host(f,{...plan.config.batch,parallel:[['1.work/T-005']]}),{code:'parallel_solo_qa_checkpoint'});
+  // Policy qa:"external" executes no QA: the checkpoint is only recorded as skipped by policy,
+  // so the host does not refuse the member (disabled and run keep the rule).
+  const control=qa=>({version:2,development:'conversation',bootstrap:'disabled',qa,qaFix:'disabled'});
+  assert.ok(host(f,{...plan.config.batch,parallel:[['1.work/T-005']],controlPolicy:control('external')}));
+  for(const qa of ['disabled','run'])
+    assert.throws(()=>host(f,{...plan.config.batch,parallel:[['1.work/T-005']],controlPolicy:control(qa)}),{code:'parallel_solo_qa_checkpoint'},qa);
   // Two tasks already completed without a QA row count, as the decision counts them.
   assert.deepEqual(project(t,chainOf(7,2)).plan().groups,[['T-003'],['T-004']]);
   // Real groups defer their QA and are unaffected.
@@ -304,6 +310,11 @@ test('the count walk keeps every reset a group, qa:null or several features may 
     {code:'parallel_solo_split_group',reason:/^1\.work\/T-001,1\.work\/T-005: /});
   assert.throws(()=>host(h,{...batch,parallel:[['1.work/T-001','1.work/T-003'],...solo([8])]},every(batch,none)),
     {code:'parallel_solo_split_group',reason:/^1\.work\/T-001,1\.work\/T-003: /});
+  // Codex review r3: policy qa:"external" waives only the fixed QA checkpoint, never the
+  // grouping rules (a later member merged ahead of the serial task between).
+  const external={version:2,development:'conversation',bootstrap:'disabled',qa:'external',qaFix:'disabled'};
+  assert.throws(()=>host(h,{...batch,parallel:[['1.work/T-001','1.work/T-003'],...solo([4])],controlPolicy:external},every(batch,none)),
+    {code:'parallel_solo_split_group'});
   // Contiguous in task order is enough, whatever the order inside the group; and with no
   // one-member group there is no count to protect.
   assert.ok(host(h,{...batch,parallel:[['1.work/T-002','1.work/T-001'],...solo([8])]},every(batch,none)));
@@ -316,6 +327,8 @@ test('the count walk keeps every reset a group, qa:null or several features may 
   fs.writeFileSync(path.join(h.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work','2.more'],specFiles:buildManifest(h.specsDir)}));
   assert.throws(()=>host(h,{...batch,tasks:[...batch.tasks,{feature:'2.more',taskId:'T-001',scope:['g1.js'],requirements:[]}],
     parallel:solo([1])},{...every(batch,none),'2.more/T-001':none}),{code:'parallel_solo_multi_feature'});
+  assert.throws(()=>host(h,{...batch,tasks:[...batch.tasks,{feature:'2.more',taskId:'T-001',scope:['g1.js'],requirements:[]}],
+    parallel:solo([1]),controlPolicy:external},{...every(batch,none),'2.more/T-001':none}),{code:'parallel_solo_multi_feature'});
 });
 test('one-member groups skip a task whose scope hits a registered QA critical path',t=>{
   const workflow={qa:{criticalPaths:{authentication:['a.js']}},applicableAgentFiles:[]};

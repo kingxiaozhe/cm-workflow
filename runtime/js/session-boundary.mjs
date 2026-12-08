@@ -40,15 +40,21 @@ export function cmAiSessionBoundary(result,{specsDir,feature,identity,write=writ
   // A structured host snapshot must stay one snapshot through the driver and
   // handoff; do not reread tasks and splice a later task list into it.
   const open=completion?completion.feature?.tasks?.open??null:openTasks(specsDir,feature);
+  // 策略 qa:"external"：必需 QA 留给 CM 之外的环节，恢复原运行也不会执行它（completion-summary.mjs byPolicy）。
+  const byPolicy=item=>item.qa?.byPolicy==='external';
+  const externalOnly=completion?.project?.features?.length>0&&completion.project.features.some(byPolicy)
+    &&completion.project.features.every(item=>item.status==='passed'||byPolicy(item)&&item.tasks.pending===0);
   // 不指定「下一个可执行任务」：依赖与选择由准入决定，这里只如实列出未完成项。
   const next=open===null?'无法确定（任务清单读不到或无法解析），在新会话里运行 $cm-ai 由准入给出下一项'
     :open.length?`$cm-ai（${feature} 仍有未完成任务：${open.join('、')}）`
       :completion?.project?.pendingTasks>0?`$cm-ai（其他已批准功能仍有 ${completion.project.pendingTasks} 个未完成任务）`
+        :externalOnly?`无，${feature} 的任务已全部完成；必需 QA 按策略 qa:"external" 未在 CM 执行，由后续环节负责（不是 QA PASS）`
         :completion&&completion.project?.status!=='completed'?'恢复原运行核对 QA／收尾；项目完成尚未证实'
           :`无，${feature} 的任务已全部完成`;
   const todo=completion?.project?.features?completion.project.features.flatMap(item=>[
     ...item.tasks.open.map(id=>`${item.name} ${id}`),
-    ...(item.qa.status==='passed'?[]:[`${item.name} QA ${item.qa.status}：核对对应原运行证据`])]):
+    ...(item.qa.status==='passed'?[]:[byPolicy(item)?`${item.name} QA 按策略 qa:"external" 未在 CM 执行：由后续环节负责，不是 PASS`
+      :`${item.name} QA ${item.qa.status}：核对对应原运行证据`])]):
     open===null?['无法确定：tasks.md 读不到或无法解析']:open.map(id=>`${feature} ${id}`);
   const handoff=identity===undefined?null:handoffLine(specsDir,{workflow:'cm-ai',runId:identity?.runId,
     done:[`${feature} ${identity?.taskId??'任务编号未知'}：已到 run_done（仅表示本运行选定范围收尾）`],

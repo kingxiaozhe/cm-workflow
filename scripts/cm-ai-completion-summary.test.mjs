@@ -55,6 +55,24 @@ for(const [decision,expected] of [['skipped','skipped'],['blocked','blocked'],['
   });
 }
 
+// Policy qa:"external": a finished feature is shown as skipped by policy only when the row belongs to a
+// run whose frozen policy is external (the positive case runs through the real driver in
+// cm-ai-control-v2-drive.test.mjs). A row that merely says so stays an ordinary skip, never passed.
+test('a skip that claims policy qa:"external" without its owner run is an ordinary skip, never passed',t=>{
+  const p=project(t);fs.writeFileSync(path.join(p.root,'1.first','tasks.md'),'- [x] T-001: done\n');p.approve();
+  const standing=summary=>summary.project.features.find(item=>item.name==='1.first').status;
+  for(const reason of ['external_qa:feature_complete','external_qa:five_tasks_without_qa','no_fixed_trigger']){
+    p.writeRows([p.qa('skipped',{reason})]);const value=p.summary();
+    assert.equal(value.feature.qa.status,'skipped',reason);assert.equal(value.feature.qa.byPolicy,undefined,reason);
+    assert.equal(value.feature.qa.reason,'terminal_feature_qa_required',reason);assert.equal(standing(value),'blocked',reason);
+    assert.notEqual(value.project.status,'completed');assert.doesNotMatch(completionLines(value)[1],/external/);
+  }
+  // The line itself, given a verified summary.
+  const shown=p.summary(),feature={...shown.feature,status:'unknown',qa:{...shown.feature.qa,byPolicy:'external'}};
+  assert.match(completionLines({...shown,feature,run:{...shown.run,status:'finalized',reason:'qa_skipped_by_policy'}}).join('\n'),
+    /QA SKIPPED（策略 qa:"external"：必需 QA 未在本运行执行，不是 PASS）；当前资格 UNKNOWN[^]*本运行收尾：已收尾（必需 QA 按策略未执行）/);
+});
+
 test('a row claiming old QA PASS is not accepted without the strict owner evidence, and a different current candidate is blocked',t=>{
   const p=project(t);p.writeRows([p.qa('triggered'),{...p.qa('triggered'),event:'test_run',phase:'start',operation_id:'qa-1'},
     {...p.qa('triggered'),event:'test_run',phase:'complete',operation_id:'qa-1',result:'PASS'}]);

@@ -15,7 +15,11 @@ import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
 import {readDriverControl,controlDevelopAttempts,buildCmAiDriveHostArgs,buildCmAiDriveRequest} from './cm-ai-drive.mjs';
 import {batchDevelopAttempts,buildCmAiBatchDriveHostArgs,buildCmAiBatchDriveRequest} from './cm-ai-batch-drive.mjs';
 import {inspectDriverBootstrap} from '../runtime/js/cm-ai/drive-bootstrap.mjs';
-import {createHostWorkflowCapabilities} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {createHostWorkflowCapabilities,createExternalQaDecisionProvider} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {verifyExternalQaSkip,explainExternalQaSkip,policySkipVerifierFor,currentSpecification} from '../runtime/js/cm-ai/qa-external-evidence.mjs';
+import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
+import {openExecutionStore} from '../runtime/js/cm-ai/execution-store.mjs';
+import {outstandingFeatureQa} from '../runtime/js/cm-ai/project-qa-gate.mjs';
 import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
 
 // Control-protocol recovery uses its frozen legacy review fixture.
@@ -143,8 +147,19 @@ test('v2 always separates QA disposition from execution while qa:null keeps lega
     environment:{kind:'web',carrier:'browser',target:'fixture-target',scope:'local'}}}};
   assert.equal(createHostWorkflowCapabilities({...configured,controlPolicy:policy}).qaExecutor,undefined,
     'a stored execution recipe does not enable a disabled executor');
+  // qa:"external" attaches no executor either, and still decides.
+  const external=createHostWorkflowCapabilities({...configured,controlPolicy:{...policy,qa:'external'}});
+  assert.equal(typeof external.qaDecisionProvider.decide,'function');assert.equal(external.qaExecutor,undefined);
   assert.throws(()=>createHostWorkflowCapabilities(configured),{code:'qa_authorization_required'},
     'legacy configured QA still requires its original authorization');
+});
+test('the qa:"external" provider turns only a triggered decision into a skip by policy',async()=>{
+  const base={decisionId:'qa-1',identity,packageDigest:'a'.repeat(64),score:null,at:'2026-12-07T00:00:00Z'};
+  const decide=async decision=>createExternalQaDecisionProvider({timeoutMs:1000,decide:async()=>decision}).decide({},new AbortController().signal);
+  assert.deepEqual(await decide({...base,status:'triggered',reason:'feature_complete,five_tasks_without_qa'}),
+    {...base,status:'skipped',reason:'external_qa:feature_complete,five_tasks_without_qa'});
+  for(const decision of [{...base,status:'skipped',reason:'no_fixed_trigger'},{...base,status:'blocked',reason:'host_request_timeout'}])
+    assert.deepEqual(await decide(decision),decision);
 });
 test('v2 rejects every allow flag as a migration error before opening a run',t=>{
   const f=fixture(t);
@@ -696,3 +711,279 @@ test('third controlled review via the driver: no creation switch, grant once, an
   assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 44;\n');
   assert(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').includes('[x]'));
 })(t)));
+
+// 2026-12-07 使用方反馈（CM 0.26，需求 25070284）：交付流水线用 qa:"disabled" 建运行，QA 由后面的联调、提测负责；
+// 功能最后一个任务、连续第五个未 QA 的任务都会触发必需 QA，没有执行器就停在 qa_triggered 等人，无人值守时卡死。
+// disabled 的停机是明文约定（上面的用例），不改；qa:"external" 是建运行时的显式选择：必需 QA 记为按策略跳过，运行继续。
+// earlier: 本功能里已勾选、没有任何 QA 记录的任务数；tasks: 本次要跑的任务（最后一个之后还可留一个不跑的任务）。
+function externalFixture(t,{batch=false,earlier=0,tasks=['T-001'],later=false}={}){
+  const f=fixture(t,batch);f.review('approved');
+  const workflow={qa:null,documentationPaths:[],applicableAgentFiles:[]};
+  fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,qa:'external'}));
+  fs.writeFileSync(path.join(f.root,'workflow.json'),JSON.stringify(workflow));
+  // The host confirms qa_assess itself under this policy: the driver must not ask for the answer.
+  fs.rmSync(path.join(f.answers,'qa-assess.json'));
+  const done=Array.from({length:earlier},(_,index)=>`- [x] T-9${String(index+1).padStart(2,'0')}: earlier\n`).join('');
+  fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),done+tasks.map(id=>`- [ ] ${id}: fixture\n`).join('')+(later?'- [ ] T-999: later\n':''));
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));
+  const file=id=>id===tasks[0]?'target':`target-${id.toLowerCase()}`;
+  const run=path.join(f.root,'run.json'),config=JSON.parse(fs.readFileSync(run,'utf8'));
+  if(batch){
+    config.batch.tasks=tasks.map(id=>({feature:'1.work',taskId:id,scope:[`${file(id)}.mjs`],requirements:['requirements.md']}));
+    config.workflows=Object.fromEntries(tasks.map(id=>[`1.work/${id}`,workflow]));
+    for(const id of tasks){
+      const answers=path.join(f.root,'answers','1.work',id);fs.mkdirSync(answers,{recursive:true});
+      fs.writeFileSync(path.join(answers,'develop.json'),JSON.stringify({...answer,edits:{[`${file(id)}.mjs`]:`${file(id)}.txt`}}));
+      fs.writeFileSync(path.join(answers,`${file(id)}.txt`),'export const value = 42;\n');
+      fs.writeFileSync(path.join(answers,'documentation-inspect.json'),JSON.stringify({status:'completed',reason:'Fixture inspected'}));
+    }
+  }else config.identity={...identity,taskId:tasks[0]};
+  fs.writeFileSync(run,JSON.stringify(config));
+  const plan=extra=>f.plan({...(batch?{checks:Object.fromEntries(tasks.map(id=>[`1.work/${id}`,[{id:'syntax',command:[process.execPath,'--check',`${file(id)}.mjs`]}]]))}
+    :{permissions:['--review-config','review.json','--workflow-config','workflow.json']}),...extra});
+  // Drive until the run leaves the task: run_done, or the hand-over to the next task.
+  const finish=()=>{
+    let r=f.drive(plan());assert.equal(r.status,0,r.stderr);
+    let result=JSON.parse(r.stdout).result,stderr=r.stderr;
+    for(let n=0;n<4&&result.state!=='run_done'&&result.pendingAction!=='start_next_task';n++){
+      r=f.drive(plan({mode:'resume',originalHostContext:'v2-fixture-host'}));assert.equal(r.status,0,r.stderr);
+      result=JSON.parse(r.stdout).result;stderr+=r.stderr;
+    }
+    const rows=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+    return {result,stderr,rows,qa:rows.filter(row=>row.event==='qa'&&row.node==='N6'),fixture:f};
+  };
+  return {...f,finish,plan,workflow};
+}
+const policySkipped=(out,triggers)=>{
+  assert.deepEqual(out.result.qaSkippedByPolicy,{policy:'external',triggers},JSON.stringify(out.result));
+  // Never a QA PASS: no QA round ran, the host answered the read-only assessment itself.
+  assert.equal(out.rows.some(row=>row.event==='test_run'),false);
+  assert.equal(out.qa.some(row=>row.status==='triggered'),false);
+  assert.doesNotMatch(out.stderr,/应答 qa_assess/);
+  assert.match(out.stderr,/QA SKIPPED（策略 qa:"external"：必需 QA 未在本运行执行，不是 PASS）/);
+};
+const finalized=(out,taskId)=>{
+  assert.equal(out.result.state,'run_done',JSON.stringify(out.result));
+  const done=out.rows.filter(row=>row.event==='run_done');
+  assert.deepEqual(done.map(row=>[row.task,row.qa_skipped_by_policy]),[[taskId,'external']]);
+  assert.match(done[0].detail,/必需 QA 按策略 qa:"external" 未在本运行执行，不是 QA PASS/);
+  assert.equal(out.result.completion.feature.qa.byPolicy,'external');assert.notEqual(out.result.completion.feature.status,'passed');
+  assert.deepEqual([out.result.completion.run.status,out.result.completion.run.reason],['finalized','qa_skipped_by_policy']);
+  assert.match(out.stderr,/本运行收尾：已收尾（必需 QA 按策略未执行）/);
+};
+test('qa:"external" single task: the feature\'s last task skips its required QA by policy and reaches run_done',t=>{
+  const out=externalFixture(t).finish();
+  policySkipped(out,['feature_complete']);finalized(out,'T-001');
+  assert.deepEqual(out.qa.map(row=>[row.task,row.status,row.reason]),[['T-001','skipped','external_qa:feature_complete']]);
+  assert.match(out.stderr,/\[drive\] 下一步：完成｜/);
+  // The boundary no longer sends the session back to the run for a QA that CM will not execute.
+  assert.match(out.stderr,/新会话里运行：无，1\.work 的任务已全部完成；必需 QA 按策略 qa:"external" 未在 CM 执行，由后续环节负责（不是 QA PASS）/);
+  assert.doesNotMatch(out.stderr,/恢复原运行核对 QA/);
+  // Codex review: the exemption is bound to the owner run (frozen policy, round, package), not to the row's words.
+  const f=out.fixture,row=out.qa[0],gate=()=>outstandingFeatureQa({specsDir:f.specsDir,features:[{name:'1.work',pending:0}],
+    currentRunId:'a-later-run',verifyPolicySkip:verifyExternalQaSkip}).map(item=>item.status);
+  assert.equal(verifyExternalQaSkip({specsDir:f.specsDir,row}),true);assert.deepEqual(gate(),[]);
+  // Codex review r2: a real external run's row cannot be borrowed by another feature either.
+  for(const forged of [{...row,package_digest:'b'.repeat(64)},{...row,task:'T-002'},{...row,attempt:2},{...row,run_id:'no-such-run'},
+    {...row,repository_id:'other-repository'},{...row,status:'triggered'},{...row,reason:'no_fixed_trigger'},{...row,feature:'2.other'}])
+    assert.equal(verifyExternalQaSkip({specsDir:f.specsDir,row:forged}),false,JSON.stringify(forged));
+  // A later row for the feature that only claims the policy (its run does not exist) is held by the gate.
+  // Codex review r3: never a row of another repository.
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row,repositoryId:'another-repository'}),'记录属于另一个仓库的运行');
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row,repositoryId:identity.repositoryId}),true);
+  assert.equal(policySkipVerifierFor('another-repository')({specsDir:f.specsDir,row}),'记录属于另一个仓库的运行');
+  assert.equal(policySkipVerifierFor(identity.repositoryId)({specsDir:f.specsDir,row}),true);
+  // The row handed in must be the round's effective decision as logged, not a variant of it.
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row:{...row,reason:'external_qa:feature_complete,api'}}),'记录不是该任务轮次唯一有效的 QA 决定');
+  // A duplicate row of the same round (only its reason differs) is not one effective decision.
+  const log=path.join(f.specsDir,'运行日志.jsonl'),original=fs.readFileSync(log);
+  fs.appendFileSync(log,JSON.stringify({...row,reason:'external_qa:feature_complete,api'})+'\n');
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),'该任务轮次的 QA 决定读不出或不止一条');assert.deepEqual(gate(),['qa_policy_skip_unverified']);
+  fs.writeFileSync(log,original);
+  // A later row for the feature that only claims the policy (its run does not exist) is held by the gate.
+  fs.appendFileSync(log,JSON.stringify({...row,run_id:'no-such-run',decision_id:'qa-forged'})+'\n');
+  assert.deepEqual(gate(),['qa_policy_skip_unverified']);
+});
+// Codex review r4: a feature-completion skip decided under an older approval does not close the
+// feature once it was re-approved with more tasks (checked off outside N6 here).
+test('qa:"external": a feature-completion skip no longer closes the feature after a re-approval adds tasks',t=>{
+  const out=externalFixture(t).finish(),f=out.fixture,row=out.qa[0];
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),true);
+  fs.appendFileSync(path.join(f.specsDir,'1.work/tasks.md'),'- [x] T-002: added later\n');
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),'原运行绑定的规格已不是当前批准的版本');
+  assert.deepEqual(outstandingFeatureQa({specsDir:f.specsDir,features:[{name:'1.work',pending:0}],currentRunId:'a-later-run',
+    verifyPolicySkip:explainExternalQaSkip}).map(item=>item.status),['qa_policy_skip_unverified']);
+  // Codex review r5: the run accepts its baseline and its last explicit rebind alike, so a current
+  // approval equal to either one is current (a rebind to B, then back to the original A).
+  const records=readExecutionSnapshot({specsRoot:f.specsDir,identity:{repositoryId:identity.repositoryId,runId:identity.runId}}).records;
+  const manifest=JSON.parse(fs.readFileSync(path.join(f.specsDir,'.cm-specs-status'),'utf8')).specFiles.filter(item=>item.path.startsWith('1.work/'));
+  const original=records[0].payload.baseline.specification.sources;
+  const rebound=[...records,{payload:{type:'specification-rebound',record:{sources:manifest}}}];
+  assert.equal(currentSpecification(rebound,f.specsDir,'1.work'),true,'current approval equals the last rebind');
+  const back=[...records,{payload:{type:'specification-rebound',record:{sources:original.map(item=>({...item,sha256:'0'.repeat(64)}))}}}];
+  assert.equal(currentSpecification(back,f.specsDir,'1.work'),false);
+  fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').replace('- [x] T-002: added later\n',''));
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));
+  assert.equal(currentSpecification(back,f.specsDir,'1.work'),true,'current approval equals the baseline despite a later rebind');
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),true);
+});
+// Codex review r3: "feature_complete" in a row is a claim; the host's own evidence is the tasks.md
+// bytes the run's completion wrote. A real mid-feature skip rewritten to claim feature completion
+// (its later tasks checked off outside N6) is refused.
+test('qa:"external": a mid-feature skip rewritten as feature completion is refused by the completion evidence',t=>{
+  const out=externalFixture(t,{earlier:4,tasks:['T-005'],later:true}).finish(),f=out.fixture,row=out.qa[0];
+  assert.equal(row.reason,'external_qa:five_tasks_without_qa');
+  const log=path.join(f.specsDir,'运行日志.jsonl');
+  fs.writeFileSync(log,fs.readFileSync(log,'utf8').replace('"reason":"external_qa:five_tasks_without_qa"','"reason":"external_qa:feature_complete"'));
+  fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').replace('- [ ] T-999','- [x] T-999'));
+  const forged={...row,reason:'external_qa:feature_complete'};
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row:forged}),'原运行勾选该任务后功能仍有未完成任务，不是功能收尾');
+  assert.deepEqual(outstandingFeatureQa({specsDir:f.specsDir,features:[{name:'1.work',pending:0}],currentRunId:'a-later-run',
+    verifyPolicySkip:explainExternalQaSkip}).map(item=>item.status),['qa_policy_skip_unverified']);
+});
+// Codex review r2: once a later run superseded the external run (a controlled restart of the
+// task), its skip no longer stands for the feature, even though its own journal is unchanged.
+test('qa:"external": a skip whose run was superseded by a later run no longer closes the feature',t=>{
+  const out=externalFixture(t).finish(),f=out.fixture,row=out.qa[0];
+  assert.equal(verifyExternalQaSkip({specsDir:f.specsDir,row}),true);
+  const owner=readExecutionSnapshot({specsRoot:f.specsDir,identity:{repositoryId:identity.repositoryId,runId:identity.runId}});
+  const store=openExecutionStore({specsRoot:f.specsDir,identity:{repositoryId:identity.repositoryId,runId:'v2-drive-run-restart'},
+    fingerprints:owner.fingerprints,create:true});
+  try{
+    let current=store.snapshot();
+    current=store.append({id:'init',kind:'result',payload:{type:'init'},expectedRevision:current.revision});
+    store.append({id:'superseded',kind:'result',expectedRevision:current.revision,payload:{type:'evidence-superseded',record:{version:1,
+      feature:'1.work',taskId:'T-001',newRunId:'v2-drive-run-restart',previousRunIds:[identity.runId],reason:'fixture restart',files:[],
+      authorizedAt:'2026-12-07T00:00:00.000Z'}}});
+  }finally{store.close();}
+  assert.equal(verifyExternalQaSkip({specsDir:f.specsDir,row}),false);
+  assert.match(explainExternalQaSkip({specsDir:f.specsDir,row}),/^原运行已被运行 v2-drive-run-restart 替代$/);
+  assert.deepEqual(outstandingFeatureQa({specsDir:f.specsDir,features:[{name:'1.work',pending:0}],currentRunId:'a-later-run',
+    verifyPolicySkip:verifyExternalQaSkip}).map(item=>item.status),['qa_policy_skip_unverified']);
+  // Codex review r3: a store that cannot be read (here a permission error) cannot be ruled out either.
+  fs.rmSync(path.join(f.specsDir,'.reviews','.execution','v2-drive-run-restart'),{recursive:true,force:true});
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),true);
+  const locked=path.join(f.specsDir,'.reviews','.execution','locked-run');fs.mkdirSync(locked);
+  fs.writeFileSync(path.join(locked,'state.json'),'{}');fs.chmodSync(locked,0o000);
+  try{assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),'存档 locked-run 无法读取，不能排除它替代了原运行');}
+  finally{fs.chmodSync(locked,0o700);}
+  // Codex review r4: a store of this repository whose run id does not match its directory (a restored
+  // backup, say) is not skipped as if it belonged to another repository.
+  const misplaced=path.join(f.specsDir,'.reviews','.execution','misplaced-run');fs.rmSync(locked,{recursive:true,force:true});
+  openExecutionStore({specsRoot:f.specsDir,identity:{repositoryId:identity.repositoryId,runId:'another-id'},
+    fingerprints:owner.fingerprints,create:true}).close();
+  fs.renameSync(path.join(f.specsDir,'.reviews','.execution','another-id'),misplaced);
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),'存档 misplaced-run 无法读取，不能排除它替代了原运行');
+  // A real store of another repository sharing the specs root is skipped.
+  fs.rmSync(misplaced,{recursive:true,force:true});
+  openExecutionStore({specsRoot:f.specsDir,identity:{repositoryId:'another-repository',runId:'misplaced-run'},
+    fingerprints:owner.fingerprints,create:true}).close();
+  assert.equal(explainExternalQaSkip({specsDir:f.specsDir,row}),true);
+});
+test('qa:"external" single task: the fifth task without QA skips by policy and hands over to the next task',t=>{
+  const out=externalFixture(t,{earlier:4,tasks:['T-005'],later:true}).finish();
+  policySkipped(out,['five_tasks_without_qa']);
+  assert.deepEqual([out.result.state,out.result.code,out.result.pendingAction],['fixture_completed','context_refreshed','start_next_task']);
+  assert.equal(out.result.nextTask.id,'T-999');
+  // Mid-feature the summary shows the same policy skip; the feature is simply not finished.
+  assert.deepEqual([out.result.completion.feature.qa.byPolicy,out.result.completion.feature.status],['external','pending']);
+  assert.deepEqual(out.qa.map(row=>[row.task,row.status,row.reason]),[['T-005','skipped','external_qa:five_tasks_without_qa']]);
+  assert.equal(out.rows.some(row=>row.event==='run_done'),false);
+});
+test('qa:"external" batch: the feature\'s last task skips its required QA by policy and the batch reaches run_done',t=>{
+  const out=externalFixture(t,{batch:true}).finish();
+  policySkipped(out,['feature_complete']);finalized(out,'T-001');
+  assert.deepEqual(out.qa.map(row=>[row.task,row.status,row.reason]),[['T-001','skipped','external_qa:feature_complete']]);
+  assert.match(out.stderr,/\[drive\] 下一步：完成｜本批次已收尾/);
+});
+test('qa:"external" batch: the fifth task without QA hands over, and the last task then reaches run_done',t=>{
+  const out=externalFixture(t,{batch:true,earlier:4,tasks:['T-005','T-006']}).finish();
+  policySkipped(out,['feature_complete']);finalized(out,'T-006');
+  assert.deepEqual(out.qa.map(row=>[row.task,row.status,row.reason]),
+    [['T-005','skipped','external_qa:five_tasks_without_qa'],['T-006','skipped','external_qa:feature_complete']]);
+  // The fifth task did not stop the batch: it was handed over to the last one.
+  assert.ok(out.rows.some(row=>row.event==='decision'&&row.phase==='batch_handoff'&&row.from_key==='1.work/T-005'&&row.to_key==='1.work/T-006'));
+});
+// The same fixtures under qa:"disabled" keep the documented stop (control-policy doc: 必需 QA 不能靠 disabled 跳过).
+test('qa:"disabled" is unchanged: the fifth task without QA still stops at qa_triggered',t=>{
+  const f=externalFixture(t,{earlier:4,tasks:['T-005'],later:true});
+  fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify(policy));
+  const out=f.finish();
+  assert.deepEqual([out.result.state,out.result.code,out.result.pendingAction],['fixture_completed','qa_triggered','qa_execution']);
+  assert.equal(out.result.qaSkippedByPolicy,undefined);
+  assert.deepEqual(out.qa.map(row=>[row.status,row.reason]),[['triggered','five_tasks_without_qa']]);
+  assert.equal(out.result.qaExecutor,'missing');
+  // A row written into this disabled run's log that claims the policy is not one: the run's frozen policy decides.
+  assert.equal(verifyExternalQaSkip({specsDir:out.fixture.specsDir,row:{...out.qa[0],status:'skipped',reason:'external_qa:feature_complete'}}),false);
+  // The three hints agree: QA cannot run here, and the person decides between the same two exits.
+  assert.match(out.stderr,/\[drive\] 下一步：需要你｜运行停在 fixture_completed\/qa_triggered：必需 QA 已触发但本运行没挂 QA 执行器，重发 advance 不会执行 QA/);
+  assert.match(out.result.guidance.nextStep,/说「继续」或重发 advance 不会执行 QA.*qa:"external"/);
+});
+
+// The pipeline's real shape: every run of the project is created with qa:"external". The second
+// feature's closeout checks the first feature's QA (run_done is a project claim) and must not hold a
+// skip that the first feature's own run recorded by policy; a row that only claims it is held.
+function secondFeature(t,{forged}){
+  const f=externalFixture(t);
+  fs.mkdirSync(path.join(f.specsDir,'2.next'));
+  for(const name of ['requirements.md','design.md'])fs.writeFileSync(path.join(f.specsDir,'2.next',name),'# Fixture\n');
+  fs.writeFileSync(path.join(f.specsDir,'2.next/tasks.md'),'- [ ] T-002: fixture\n');
+  if(forged)fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),'- [x] T-001: fixture\n');
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work','2.next'],specFiles:buildManifest(f.specsDir)}));
+  const second={...identity,runId:'v2-drive-run-2',taskId:'T-002'};
+  fs.writeFileSync(path.join(f.root,'run2.json'),JSON.stringify({version:1,specsDir:f.specsDir,codeProject:f.codeProject,feature:'2.next',
+    identity:second,scope:['next.mjs'],requirements:['requirements.md']}));
+  const answers=path.join(f.root,'answers2');fs.mkdirSync(answers);
+  fs.writeFileSync(path.join(answers,'develop.json'),JSON.stringify({...answer,edits:{'next.mjs':'next.txt'}}));
+  fs.writeFileSync(path.join(answers,'next.txt'),'export const value = 42;\n');
+  fs.writeFileSync(path.join(answers,'documentation-inspect.json'),JSON.stringify({status:'completed',reason:'Fixture inspected'}));
+  const plan=extra=>f.plan({config:'run2.json',answers:'answers2',checks:[{id:'syntax',command:[process.execPath,'--check','next.mjs']}],...extra});
+  const drive=()=>{
+    let r=f.drive(plan());assert.equal(r.status,0,r.stderr);let result=JSON.parse(r.stdout).result;
+    for(let n=0;n<4&&result.state!=='run_done'&&result.code!=='project_qa_not_passed';n++){
+      r=f.drive(plan({mode:'resume',originalHostContext:'v2-fixture-host'}));assert.equal(r.status,0,r.stderr);result=JSON.parse(r.stdout).result;
+    }
+    return result;
+  };
+  return {...f,drive,second};
+}
+test('qa:"external" project: the next feature reaches run_done after a feature whose own run skipped its QA by policy',t=>{
+  const f=secondFeature(t,{forged:false});
+  const first=f.finish();
+  assert.deepEqual([first.result.code,first.result.pendingAction,first.result.nextTask.feature],['context_refreshed','start_next_task','2.next']);
+  assert.deepEqual(first.qa.map(row=>[row.feature,row.reason]),[['1.work','external_qa:feature_complete']]);
+  const result=f.drive();
+  assert.equal(result.state,'run_done',JSON.stringify(result));
+  assert.deepEqual(result.qaSkippedByPolicy,{policy:'external',triggers:['feature_complete']});
+  // Neither feature is shown as passed, and the project is not claimed complete.
+  assert.deepEqual(result.completion.project.features.map(item=>[item.name,item.status,item.qa.byPolicy]),
+    [['1.work','unknown','external'],['2.next','unknown','external']]);
+  assert.notEqual(result.completion.project.status,'completed');
+});
+test('qa:"external" project: a finished feature whose QA row only claims the policy still blocks run_done',t=>{
+  const f=secondFeature(t,{forged:true});
+  // 1.work was checked off by hand; its only QA row names a run that does not exist.
+  fs.writeFileSync(path.join(f.specsDir,'运行日志.jsonl'),JSON.stringify({schema_version:1,workflow:'cm-ai',event:'qa',node:'N6',feature:'1.work',
+    repository_id:identity.repositoryId,run_id:'no-such-run',task:'T-001',attempt:1,package_digest:'a'.repeat(64),decision_id:'qa-forged',
+    status:'skipped',reason:'external_qa:feature_complete',score:null,at:'2026-12-07T00:00:00+00:00'})+'\n');
+  const result=f.drive();
+  assert.deepEqual([result.state,result.code],['fixture_completed','project_qa_not_passed'],JSON.stringify(result));
+  assert.deepEqual(result.outstandingQa.map(item=>[item.feature,item.status]),[['1.work','qa_policy_skip_unverified']]);
+  assert.match(result.reason,/原运行 no-such-run 的存档读不出/);assert.match(result.reason,/不能靠恢复原运行补跑/);
+  // Codex review r5: the only gap is an unverified policy skip, so no "resume the run to pass QA" line.
+  assert.doesNotMatch(result.reason,/先恢复对应运行让 QA 通过/);
+});
+// Codex review: without a workflow configuration an external run would skip its required QA and
+// then stall before run_done with no way to add one (the fingerprint is frozen). Refused before launch.
+test('qa:"external" without a workflow configuration is refused before launch, single task and batch',t=>{
+  const single=externalFixture(t);
+  const r=single.drive(single.plan({permissions:['--review-config','review.json']}));
+  assert.equal(r.status,2,r.stderr);assert.match(r.stderr,/invalid_arguments: 策略 qa:"external" 需要 workflow 配置/);
+  assert.equal(fs.existsSync(path.join(single.specsDir,'.reviews')),false,'no run was created');
+  const batch=externalFixture(t,{batch:true});
+  const run=path.join(batch.root,'run.json'),config=JSON.parse(fs.readFileSync(run,'utf8'));
+  config.workflows[key]=null;fs.writeFileSync(run,JSON.stringify(config));
+  const b=batch.drive(batch.plan());
+  assert.equal(b.status,2,b.stderr);assert.match(b.stderr,/batch_workflow_missing: 策略 qa:"external" 的成员缺少 workflow.*1\.work\/T-001/);
+});

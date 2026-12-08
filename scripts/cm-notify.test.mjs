@@ -839,7 +839,8 @@ test('compact layout adds a 你要做 line: mapped actions, rate limit, fallback
     '你要做：需要你确认旧审查进程已停后，回到会话「分析 skills 库」授权放弃这次审查再重派');
   assert.equal(line({code:'review_redispatch_limit',reviewFailure:'reviewer_rate_limited',pendingAction:'none',rateLimitRetries:1}),
     '你要做：审查多次没给结论：回到会话「分析 skills 库」，让它查清登录或额度后新建运行重做');
-  assert.equal(line({code:'qa_triggered'}),'你要做：回到会话「分析 skills 库」说「继续」，让它执行 QA');
+  // A stop at qa_triggered has no QA executor: "继续" cannot run QA (2026-12-07 feedback).
+  assert.equal(line({code:'qa_triggered'}),'你要做：必需 QA 已触发但本运行没挂 QA 执行器，说「继续」不会执行 QA：回到会话「分析 skills 库」，决定补开 QA（仅单任务运行）还是重开任务');
   assert.equal(line({code:'awaiting_spec_approval'}),'你要做：打开规格确认内容，再回到会话「分析 skills 库」说「批准」');
   assert.equal(line({code:'provider_development_authorization_required'}),'你要做：回到会话「分析 skills 库」，看它要你授权什么；同意就说「授权」');
   assert.equal(line({code:'review_limit'}),'你要做：两轮审查都没通过：回到会话「分析 skills 库」，决定改规格还是重开这项任务');
@@ -851,7 +852,7 @@ test('compact layout adds a 你要做 line: mapped actions, rate limit, fallback
     '你要做：回到对应会话，让它说明停在哪、需要你做什么');
   // The label is the user's own nextAction label when text sets one.
   assert.equal(buildNotifyMessage(fields('k',{...s,code:'qa_triggered'}),{...at,text:{labels:{nextAction:'动作'}}}).body.split('\n')[1],
-    '动作：回到会话「分析 skills 库」说「继续」，让它执行 QA');
+    '动作：必需 QA 已触发但本运行没挂 QA 执行器，说「继续」不会执行 QA：回到会话「分析 skills 库」，决定补开 QA（仅单任务运行）还是重开任务');
   // An explicit plain action (the driver's rate-limit result) wins; it is cleaned like any field.
   assert.equal(line({code:'review_provider_failed',action:'审查被限流，已自动重试 1 次仍失败；过半小时后回到会话说「继续」即可 /srv/x'}),
     '你要做：审查被限流，已自动重试 1 次仍失败；过半小时后回到会话说「继续」即可 <路径>');
