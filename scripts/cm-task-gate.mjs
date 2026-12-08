@@ -1443,6 +1443,13 @@ function checkAssignedWorktree(item,{baseCommon,registered}){
   return {...item,branch:metadata.branch};
 }
 
+// One member worktree on its own: the batch scheduler prepares members one at a time,
+// before the group's write guard below can see all of them.
+export function checkMemberWorktree({repo,assignment}){
+  const repository=resolveRepository(repo);
+  return checkAssignedWorktree(parseAssignment(assignment),{baseCommon:commonGitDir(repository),registered:registeredWorktrees(repository)});
+}
+
 export function checkParallelWrite({repo,assignment}){
   const repository=resolveRepository(repo);
   if(!Array.isArray(assignment)||assignment.length<2)
