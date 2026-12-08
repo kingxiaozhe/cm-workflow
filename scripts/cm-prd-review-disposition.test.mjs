@@ -14,11 +14,11 @@ import {claimPrdReview} from './cm-prd-review-gate.mjs';
 import {recordPrdTaskScopes} from '../runtime/js/cm-prd/task-scope-record.mjs';
 const sha=content=>createHash('sha256').update(content).digest('hex');
 const SCOPED_TASKS='- [ ] T-001: Guide\n  - 范围: `README.md`';
-function fixture(t,{stage='design',finding=false,blocked=false,twoFindings=false,testCases=false,scoped=false,tasks=null,rules=null}={}){
+function fixture(t,{stage='design',finding=false,blocked=false,twoFindings=false,testCases=false,scoped=false,tasks=null,rules=null,design=null}={}){
   const specs=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-disposition-')));
   t.after(()=>fs.rmSync(specs,{recursive:true,force:true}));fs.mkdirSync(path.join(specs,'.reviews'));
   const feature='1.guide',documents=[{path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.'},
-    {path:'design.md',content:'## 方案摘要\nDocumentation'}, {path:'tasks.md',content:tasks??(scoped?SCOPED_TASKS:'- [ ] T-001: Guide')}];
+    {path:'design.md',content:design??'## 方案摘要\nDocumentation'}, {path:'tasks.md',content:tasks??(scoped?SCOPED_TASKS:'- [ ] T-001: Guide')}];
   if(testCases)documents.push({path:'test-cases.json',content:JSON.stringify({schemaVersion:'1.0',feature:'guide',cases:[{id:'TC-001',origin:'user',kind:'logic',blocking:true,acIds:['AC-001'],taskIds:['T-001'],title:'Check guide',preconditions:[],steps:['Read'],expected:['Explained'],cleanup:[]}]})});
   const prepared=preparePrdReview({specs,stage,feature,draft:{draftDigest:'a'.repeat(64),features:[{name:'guide',directory:feature,documents}]}});
   claimPrdReview({...prepared.paths,package_sha256:prepared.packageDigest});
@@ -533,4 +533,36 @@ for(const content of ['{invalid','{"cases":null}'])test(`F2 malformed saved test
   assert.equal(summary.features[0].cases.status,'invalid');assert.equal(summary.features[0].cases.total,null);
   assert.match(summary.details.risks,/test_cases_invalid/);
   assert.equal(publishPrdAwaitingReview({specs:f.args.specs,summary,writeEnabled:true}).status,'awaiting_review');
+});
+// 回归（2026-12-08 ideas-pond 实跑）：拆分修正存档同时装原稿与提案，各自不超 256 KiB，
+// 合计却超过 256 KiB；旧版写存档报 limit_exceeded，已记录的答复又不能作废，运行卡死。
+test('split correction archive may exceed 256 KiB when originals and proposal each fit',async t=>{
+  const design='## 方案摘要\n'+'Documentation line for the archive size regression.\n'.repeat(2800);
+  const {args,save}=fixture(t,{stage:'split',finding:true,design,testCases:true});save();
+  const owner=createPrdCorrectionOwner({correct:async({documents})=>({
+    documents:documents.map(item=>({path:item.path,content:item.content+(item.path.endsWith('design.md')?'\nClarified':'')})),
+    decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:['1.guide/design.md']}]})});
+  const result=await owner({specs:args.specs,stage:'split',feature:'1.guide',writeEnabled:true},new AbortController().signal);
+  assert.equal(result.status,'correction_saved');
+  const archive=fs.statSync(path.join(args.specs,result.archive)).size;
+  assert.ok(archive>256*1024&&archive<=1024*1024,`archive ${archive} bytes`);
+  // The archive must read back: recovery inspection parses it with the same limit.
+  const states=inspectPrdCorrectionRecovery({specs:args.specs,stage:'split',feature:'1.guide'}).states;
+  assert.equal(states.length,4);assert.equal(states.every(item=>item.status==='matches_correction'),true);
+  // The larger archive cap must not admit an archived proposal that the live answer path refuses (review C1).
+  const file=path.join(args.specs,result.archive),bytes=fs.readFileSync(file,'utf8');
+  const head=bytes.slice(0,bytes.indexOf('```json\n')+8),value=JSON.parse(bytes.slice(head.length,bytes.lastIndexOf('\n```\n')));
+  value.proposal.documents.find(item=>item.path.endsWith('design.md')).content+='x'.repeat(130*1024);
+  fs.rmSync(file);fs.writeFileSync(file,head+JSON.stringify(value)+'\n```\n',{mode:0o600});
+  assert.ok(fs.statSync(file).size<=1024*1024);
+  assert.throws(()=>inspectPrdCorrectionRecovery({specs:args.specs,stage:'split',feature:'1.guide'}),/limit_exceeded/);
+});
+test('writeImmutableWorkflowFile keeps 256 KiB default and refuses caps above the 1 MiB read limit',async t=>{
+  const {writeImmutableWorkflowFile}=await import('../runtime/js/cm-ai/review-evidence-file.mjs');
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-workflow-file-')));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const over=Buffer.alloc(256*1024+1,97);
+  assert.throws(()=>writeImmutableWorkflowFile({reviewsDir:dir,name:'a.md',bytes:over}),/limit_exceeded/);
+  assert.equal(writeImmutableWorkflowFile({reviewsDir:dir,name:'b.md',bytes:over,maxBytes:1024*1024}).outcome!==undefined,true);
+  assert.throws(()=>writeImmutableWorkflowFile({reviewsDir:dir,name:'c.md',bytes:over,maxBytes:1024*1024+1}),/unsupported_limit/);
+  assert.throws(()=>writeImmutableWorkflowFile({reviewsDir:dir,name:'d.md',bytes:Buffer.alloc(1024*1024+1,97),maxBytes:1024*1024}),/limit_exceeded/);
 });

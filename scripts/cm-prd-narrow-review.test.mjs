@@ -332,6 +332,13 @@ test('the chain validates archived narrow decisions and ignores nothing beyond i
   const again=path.join(ctx.specs,second.archive),parsed=JSON.parse(fs.readFileSync(again,'utf8').match(/\n```json\n([^\n]+)\n```/)[1]);
   parsed.proposal.decisions[0].id='N9';fs.writeFileSync(again,narrowCorrectionBytes(parsed),{mode:0o600});
   assert.throws(()=>state(ctx),error=>error.code==='prd_narrow_record_invalid');
+  // An archived proposal above the 256 KiB proposal cap is refused on read-back even though
+  // the archive itself may now reach 1 MiB (review C1 of the archive-limit fix).
+  ctx=fixture(t);await originalCorrection(ctx);changes(ctx,1);const third=await narrowCorrection(ctx);
+  const big=path.join(ctx.specs,third.archive),grown=JSON.parse(fs.readFileSync(big,'utf8').match(/\n```json\n([^\n]+)\n```/)[1]);
+  grown.proposal.documents[0].content+='x'.repeat(260*1024);fs.writeFileSync(big,narrowCorrectionBytes(grown),{mode:0o600});
+  assert.ok(fs.statSync(big).size<=1024*1024);
+  assert.throws(()=>state(ctx),error=>error.code==='prd_narrow_record_invalid');
   // r1 approved, r2 a dangling link: later rounds are never skipped.
   ctx=fixture(t);await originalCorrection(ctx);approved(ctx,1);
   fs.symlinkSync(path.join(ctx.specs,'missing'),path.join(ctx.specs,'.reviews/prd-guide-design-narrow-review-r2.json'));

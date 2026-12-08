@@ -13,7 +13,7 @@ import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {writeReviewEvidence} from '../cm-ai/review-evidence-file.mjs';
 import {need,json,shape,digest} from '../cm-ai/effect-contract.mjs';
 import {inspectPrdNarrowState,narrowPublicState,narrowNames,narrowCorrectionBytes,recordPrdNarrowReview,
-  recordPrdNarrowUserDecision,narrowAcceptedRisks,PRD_NARROW_MAX_ROUNDS} from './narrow-review.mjs';
+  recordPrdNarrowUserDecision,narrowAcceptedRisks,PRD_NARROW_MAX_ROUNDS,PRD_CORRECTION_ARCHIVE_LIMIT,PRD_CORRECTION_PROPOSAL_LIMIT} from './narrow-review.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const archiveBytes=value=>Buffer.from('# Original review correction proposal\n\nNot review approval or completion. Private host-attested material.\n```json\n'
   +JSON.stringify(value)+'\n```\n');
@@ -113,7 +113,7 @@ export function createPrdCorrectionOwner({correct}){
     // design archives written by this version opt the run into narrow review rounds; older archives stay legacy
     const archive=archiveBytes({version:1,packageDigest:review.packageDigest,stage,feature,before,proposal,...(stage==='design'?{narrowReview:1}:{})});
     // Archive original bytes and per-finding decisions before replacing any spec.
-    writeReviewEvidence({reviewsDir:path.join(specs,'.reviews'),name:archiveName,bytes:archive,
+    writeReviewEvidence({reviewsDir:path.join(specs,'.reviews'),name:archiveName,bytes:archive,maxBytes:PRD_CORRECTION_ARCHIVE_LIMIT,
       validate:file=>need((fs.lstatSync(file).mode&0o777)===0o600,'prd_correction_archive_permissions')});
     return writeCorrection({specs,review,proposal,after,plan,before,current,archiveName},signal);
   };
@@ -158,7 +158,7 @@ function loadCorrection({specs,stage,feature,pendingSplit=null}){
   const archiveName=`prd-${feature.replace(/^\d+\./,'')}-${stage}-correction.md`;
   const bytes=readCorrectionFile(specs,`.reviews/${archiveName}`);
   const match=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes).match(/\n```json\n([^\n]+)\n```\n$/);
-  need(match,'prd_correction_archive_invalid');const value=json(JSON.parse(match[1]),256*1024);
+  need(match,'prd_correction_archive_invalid');const value=json(JSON.parse(match[1]),PRD_CORRECTION_ARCHIVE_LIMIT);
   shape(value,['version','packageDigest','stage','feature','before','proposal',...(Object.hasOwn(value,'narrowReview')?['narrowReview']:[])]);
   need(!Object.hasOwn(value,'narrowReview')||(value.narrowReview===1&&stage==='design'),'prd_correction_archive_invalid');
   need(value.version===1&&value.packageDigest===review.packageDigest&&value.stage===stage&&value.feature===feature
@@ -171,7 +171,7 @@ function loadCorrection({specs,stage,feature,pendingSplit=null}){
       &&Buffer.from(item.content).toString('utf8')===item.content&&sha(Buffer.from(item.content))===item.sha256,
       'prd_correction_archive_original_mismatch');seen.add(item.path);
   }
-  const {after,plan}=inspectProposal(specs,review,value.proposal),states=[];
+  const {after,plan}=inspectProposal(specs,review,json(value.proposal,PRD_CORRECTION_PROPOSAL_LIMIT)),states=[];
   // V6 (O04): reconcile each reviewed file against the archive: the corrected
   // bytes continue, the original bytes are still to be written, anything else
   // is a conflict for a person (listed with all three digests, never overwritten).
@@ -352,7 +352,7 @@ async function narrowCorrection({specs,feature,correct,attempts,signal}){
   const record={version:1,kind:'prd_design_narrow_correction',feature,packageDigest,round,narrowReviewDigest:narrow.reviewDigest,
     beforeSha256:state.tipDesignSha256,afterSha256:afterDesign,before,proposal:{decisions:plan.decisions,documents:proposal.documents}};
   // Archive the answered review's per-finding decisions and original bytes before any spec write.
-  writeReviewEvidence({reviewsDir:path.join(specs,'.reviews'),name:names.correction(round),bytes:narrowCorrectionBytes(json(record,256*1024)),
+  writeReviewEvidence({reviewsDir:path.join(specs,'.reviews'),name:names.correction(round),bytes:narrowCorrectionBytes(json(record,PRD_CORRECTION_ARCHIVE_LIMIT)),maxBytes:PRD_CORRECTION_ARCHIVE_LIMIT,
     exclusive:true,validate:file=>need((fs.lstatSync(file).mode&0o777)===0o600,'prd_correction_archive_permissions')});
   return finish({correction:record});
 }
