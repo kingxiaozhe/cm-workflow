@@ -17,6 +17,13 @@
 
 ## 最近更新
 
+**0.27.0**
+
+- **新增策略 `qa:"external"`，QA 交给后续环节的运行不再停下等人**：用 `qa:"disabled"` 建的运行到功能末尾仍会停在 `qa_triggered` 等人（这个停点保持不变）；新建运行改用 `external` 后，必需 QA 记为「按策略跳过」继续收尾到 `run_done`，回执写明 QA 没做、不是通过，项目收尾只认能核实的跳过记录。批次规划器可用 `--control-config` 按同一策略排组。
+- **停在 `qa_triggered` 时三处提示说法一致**：驾驶员、提醒通知、恢复指引都写明说「继续」不会执行 QA，出口相同；上一轮 QA 中途断掉时也不再误报「已执行」。
+- **cm-prd 规格多、拆分修正大时不再卡死**：摘要证据超 1 MiB 时历史 feature 只记哈希；拆分修正存档上限放宽到 1 MiB。
+- **审查不再因规格明确不做的情况卡住**；cm-fix 重开同一缺陷时带上之前的根因审查意见；批次成员的准备日志按完整批次 ID 分目录；运行分析显示逐条检查耗时。
+
 **0.26.0**
 
 - **cm-ai 两轮审查逐条对账（新运行默认开启）**：首轮写明每条阻断违反的规则，补交时逐条说明修复或异议，第二轮逐条核销。启用对账、由 Claude 审查且缺少新格式预检回执的新运行，需要补做一次预检，单任务启动时会自动补做。
@@ -328,7 +335,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.26.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
