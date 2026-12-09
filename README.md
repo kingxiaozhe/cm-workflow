@@ -20,7 +20,7 @@
 **0.27.1**
 
 - **`replace_inputs` 之后能经驾驶员开新批次**：PLAN 填 `session`（新批次标识）和 `predecessor`（旧批次终止记录）用 `start` 即可启动，不必绕开驾驶员直接起宿主；`session`、`specs`、`project`、`runtime` 填错时驾驶员直接写明该填的值。
-- **cm-prd 修改存档超过 1 MiB 后不再卡死同一变更的重试**：修改存档和 `.cm-specs-status` 按写入上限 16 MiB 读回，用户规格与输入文档仍按 1 MiB 读；保存后的回包超过 1 MiB 时只回文件数和状态文件指纹，完整清单看 `.cm-specs-status`。
+- **cm-prd 修改存档超过 1 MiB 后不再卡死同一变更的重试**：修改存档和 `.cm-specs-status` 按写入上限 16 MiB 读回，用户规格与输入文档仍按 1 MiB 读；保存后的回包超过 1 MiB 时只回规格文件数、用例数和 `manifest`（`.cm-specs-status` 的路径与 SHA-256），完整清单看 `.cm-specs-status`。
 
 **0.27.0**
 
