@@ -5,6 +5,10 @@
 
 ## 未发布
 
+（暂无）
+
+## 0.27.1 — 2026-12-09
+
 - **`replace_inputs` 之后能经驾驶员开新批次**：以前 PLAN 填了 `session` 和 `predecessor` 用 `start`，驾驶员报「恢复存档不存在」或「start 必须创建新 session」；不填 `session` 又被宿主以 `prd_predecessor_binding` 拒绝，只能绕开驾驶员直接起 `cm-prd-host.mjs`。现在带 `predecessor` 的 `start` 允许填尚无存档的 `session`：驾驶员先读终止记录，核对 `session`、`specs`、`project`、`runtime` 与记录指定的新批次一致才启动宿主，对不上就直接停下并写明该填的值；新批次之后再开的会话不再填 `predecessor`。新批次已有存档时 `start` 照旧报「start 必须创建新 session」；不带 `predecessor` 的规则不变。
 - **cm-prd 修改存档超过 1 MiB 后不再卡死同一变更的重试**：修改存档会带上项目里所有规格全文，规格多的项目（本机 wue 已到 1.36 MB）很快超过 1 MiB。以前 cm-prd 用读普通源文件的 1 MiB 上限读回自己写的存档，重试已保存的变更就报 `init_draft_target_invalid` 停下。现在修改存档和 `.cm-specs-status` 这两类工作流自有记录按写入上限 16 MiB 读回，用户规格与输入文档仍按 1 MiB 读，其他检查（不跟随链接、必须是单一普通文件、读取期间大小不变）不变。规格文件多到数千个时，原有的整体上限这次不改：下一次变更的快照仍限 4 MiB，摘要证据包仍限 1 MiB，cm-ai 读取 `.cm-specs-status` 仍限 1 MiB，超过时照旧停下。
 

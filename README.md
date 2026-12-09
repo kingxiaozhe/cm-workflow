@@ -17,6 +17,11 @@
 
 ## 最近更新
 
+**0.27.1**
+
+- **`replace_inputs` 之后能经驾驶员开新批次**：PLAN 填 `session`（新批次标识）和 `predecessor`（旧批次终止记录）用 `start` 即可启动，不必绕开驾驶员直接起宿主；`session`、`specs`、`project`、`runtime` 填错时驾驶员直接写明该填的值。
+- **cm-prd 修改存档超过 1 MiB 后不再卡死同一变更的重试**：修改存档和 `.cm-specs-status` 按写入上限 16 MiB 读回，用户规格与输入文档仍按 1 MiB 读。
+
 **0.27.0**
 
 - **新增策略 `qa:"external"`，QA 交给后续环节的运行不再停下等人**：用 `qa:"disabled"` 建的运行到功能末尾仍会停在 `qa_triggered` 等人（这个停点保持不变）；新建运行改用 `external` 后，必需 QA 记为「按策略跳过」继续收尾到 `run_done`，回执写明 QA 没做、不是通过，项目收尾只认能核实的跳过记录。`external` 须在新建时选定并带工作流配置（其中 `qa` 可为空），之后不能补开 QA；批次规划器可用 `--control-config` 按同一策略排组。
@@ -335,7 +340,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.1 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
