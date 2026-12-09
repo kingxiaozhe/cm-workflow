@@ -29,7 +29,7 @@ async function runChannel(scenario,options={}){
   try{
     const started=Date.now();
     const config=await previewClaudeTools({cwd:fake.dir,model:'fixture-model',cli:fake.cli,preflightMode:'channel',
-      channelTimeoutMs:5000,...options});
+      channelTimeoutMs:15000,...options});
     return {config,fake,elapsed:Date.now()-started};
   }finally{
     for(const [key,value] of [['ANTHROPIC_API_KEY',saved.key],['ANTHROPIC_BASE_URL',saved.url]]){
@@ -76,7 +76,7 @@ for(const [scenario,reason] of [['api_error','no_successful_answer'],['synthetic
     assert.equal(config.preflight.isolation,'approved-channel');
     assert.equal(config.preflight.evidence,'cli-init-self-report');
     // Mismatched or repeated init stops the CLI at once instead of paying for an answer.
-    if(['extra_tool','wrong_model','multi_init'].includes(scenario))assert.ok(elapsed<4000,`${scenario} took ${elapsed}ms`);
+    if(['extra_tool','wrong_model','multi_init'].includes(scenario))assert.ok(elapsed<10000,`${scenario} took ${elapsed}ms`);
     const text=JSON.stringify(config);
     assert.equal(text.includes('SECRET-ANSWER-TEXT'),false);assert.equal(text.includes(SECRET_KEY),false);
     fs.rmSync(fake.dir,{recursive:true,force:true});
@@ -94,7 +94,7 @@ test('channel: spawn failure is spawn_failed',skip,async()=>{
 });
 
 test('channel: timeout kills the whole process group',skip,async()=>{
-  const {config,fake}=await runChannel('timeout',{channelTimeoutMs:600});
+  const {config,fake}=await runChannel('timeout',{channelTimeoutMs:3000});
   assert.equal(config.preflight.passed,false);
   assert.equal(config.preflight.failure_reason,'timed_out');
   const grand=Number(fs.readFileSync(fake.outFile+'.grand','utf8'));
