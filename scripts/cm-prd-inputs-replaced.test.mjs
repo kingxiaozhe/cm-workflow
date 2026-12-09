@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {spawn,execFileSync} from 'node:child_process';
+import {spawn,spawnSync,execFileSync} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
@@ -360,4 +360,63 @@ test('replacement refuses an already published batch even when its session check
   fs.writeFileSync(path.join(f.entry.specs,'.cm-specs-status'),JSON.stringify({status:'awaiting_review',features:['1.alpha','2.beta']}));
   assert.throws(()=>replacePrdInputs(replaceArgs(f)),/prd_replacement_not_ready/);
   assert.equal(fs.existsSync(path.join(f.entry.specs,'.reviews/prd-sessions/prd-old-fixture/inputs-replaced.json')),false);
+});
+
+// dogfood 2026-12-07: after replace_inputs the successor batch could not be started through
+// cm-prd-drive.mjs (missing-store / "start must create a new session" / random runId refused by
+// prd_predecessor_binding), so automation had to launch cm-prd-host.mjs directly.
+async function driverFixture(t){
+  const {aiDraftAnalyzed,withAiDraftSections}=await import('./cm-prd-ai-draft-fixture.mjs');
+  const f=await fixture(t),{replacePrdInputs}=await replacementModule();f.change();replacePrdInputs(replaceArgs(f));f.close();
+  const predecessor=path.join(f.entry.specs,'.reviews/prd-sessions/prd-old-fixture/inputs-replaced.json');
+  const answers=path.join(f.dir,'answers');fs.mkdirSync(answers);
+  fs.writeFileSync(path.join(answers,'analyze.json'),JSON.stringify(aiDraftAnalyzed({status:'analyzed',summary:'Corrected batch',sourcePaths:['docs/input.md'],openQuestions:[]})));
+  fs.writeFileSync(path.join(answers,'generate.json'),JSON.stringify({status:'draft',summary:'Corrected batch',features:[{name:'guide',
+    testCasesReason:'no_observable_behavior',documents:withAiDraftSections([{path:'requirements.md',content:'## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Explain setup.'},
+      {path:'design.md',content:'## 方案摘要\nDocumentation'},{path:'tasks.md',content:'- [ ] T-001: Explain setup\n  - 范围: `README.md`'}])}]}));
+  const base={project:f.dir,specs:f.successorSpecs,session:'prd-new-fixture',predecessor,answers,request:{text:'Analyze'}};
+  const drive=(operation,plan)=>{
+    const file=path.join(f.dir,'drive-plan.json');fs.writeFileSync(file,JSON.stringify(plan));
+    const run=spawnSync(process.execPath,[path.join(root,'scripts/cm-prd-drive.mjs'),'--plan',file,operation],
+      {encoding:'utf8',env:{...process.env,CM_WORKFLOW_LOG_HOME:path.join(f.dir,'mirror')},timeout:30000});
+    return {...run,json:run.status===0&&run.stdout.trim()?JSON.parse(run.stdout):null};
+  };
+  const link=path.join(f.successorSpecs,'.reviews/prd-predecessor.json');
+  const sessions=path.join(f.successorSpecs,'.reviews/prd-sessions');
+  return {f,base,drive,link,sessions,predecessor};
+}
+test('driver: replace_inputs successor starts with its named session and predecessor, then advances',{timeout:60000},async t=>{
+  const {f,base,drive,link}=await driverFixture(t);
+  const start=drive('start',base);assert.equal(start.status,0,start.stderr);
+  assert.equal(start.json.result.runId,'prd-new-fixture');assert.equal(start.json.result.stage,'analysis_ready');
+  assert.equal(JSON.parse(fs.readFileSync(link,'utf8')).sessionId,'prd-old-fixture');
+  const again=drive('start',base);assert.equal(again.status,2);assert.match(again.stderr,/start 必须创建新 session；继续请用 advance/);
+  const {predecessor,...plain}=base;
+  const noPredecessor=drive('start',plain);assert.equal(noPredecessor.status,2);assert.match(noPredecessor.stderr,/start 必须创建新 session；继续请用 advance/);
+  const advanced=drive('advance',{...base,request:{text:'Draft'}});assert.equal(advanced.status,0,advanced.stderr);
+  assert.equal(advanced.json.result.stage,'draft_ready');assert.equal(advanced.json.result.runId,'prd-new-fixture');
+});
+test('driver: a successor start naming the wrong session or specs stops before the host and says which value to use',{timeout:60000},async t=>{
+  const {f,base,drive,link,sessions}=await driverFixture(t);
+  const wrongSession=drive('start',{...base,session:'prd-other-fixture'});
+  assert.equal(wrongSession.status,2);assert.match(wrongSession.stderr,/PLAN\.session.*prd-new-fixture/);
+  assert.doesNotMatch(wrongSession.stderr,/prd_predecessor_binding/);
+  const noSession=drive('start',{...base,session:undefined});
+  assert.equal(noSession.status,2);assert.match(noSession.stderr,/PLAN\.session.*prd-new-fixture/);
+  const other=path.join(f.dir,'other');fs.mkdirSync(path.join(other,'docs'),{recursive:true});
+  fs.writeFileSync(path.join(other,'docs/input.md'),'Corrected synthetic requirement');
+  const wrongSpecs=drive('start',{...base,specs:other});
+  assert.equal(wrongSpecs.status,2);assert.ok(wrongSpecs.stderr.includes(f.successorSpecs),wrongSpecs.stderr);
+  assert.match(wrongSpecs.stderr,/PLAN\.specs/);
+  const wrongRuntime=drive('start',{...base,runtime:'claude'});
+  assert.equal(wrongRuntime.status,2);assert.match(wrongRuntime.stderr,/PLAN\.runtime=codex/);
+  const otherProject=path.join(f.dir,'other-project');fs.mkdirSync(otherProject);
+  const wrongProject=drive('start',{...base,project:otherProject});
+  assert.equal(wrongProject.status,2);assert.ok(wrongProject.stderr.includes(`PLAN.project=${f.dir}`),wrongProject.stderr);
+  assert.match(wrongSession.stderr,/之后再开的会话.*不要填 predecessor/);
+  for(const dir of [f.successorSpecs,other]){
+    assert.equal(fs.existsSync(path.join(dir,'.reviews/prd-predecessor.json')),false);
+    assert.equal(fs.existsSync(path.join(dir,'.reviews/prd-sessions')),false);
+  }
+  assert.equal(fs.existsSync(link),false);assert.equal(fs.existsSync(sessions),false);
 });

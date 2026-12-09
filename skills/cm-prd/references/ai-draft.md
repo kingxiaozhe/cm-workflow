@@ -11,7 +11,7 @@
 | 之前开的会话（格式 3 无该字段，及格式 1/2）和被终止的旧批次 | 原行为：按 requirement-grilling 逐项问，原指令字节不变 |
 | `--change`、已审修订（`prepare_revision`）转入的变更路径 | 原行为，本版不改 |
 
-输入替换的后继会话用宿主 `--session {后继ID} --predecessor {回执}` 启动；驾驶员目前要求 `PLAN.session` 已有存档，不能直接起后继会话（原有限制）。
+输入替换的后继会话经驾驶员 `start` 启动（PLAN 填 `session`={后继ID}、`predecessor`={回执}），步骤见 `js-change-recovery.md` 第 4 步。
 
 会话在创建时绑定一次，之后恢复沿用，不迁移、不追溯。降级到旧版本时，旧版本按 `createdBy` 拒绝继续并给出升级提示。
 
