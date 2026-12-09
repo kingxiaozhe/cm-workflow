@@ -78,7 +78,9 @@ proposal存成文件，先运行`cm-autonomy.mjs check-proposal --specs-dir <SPE
    `.reviews/prd-sessions/{旧批次}/inputs-replaced.json`，保存原会话检查点与待定调用、审查文件原字节、
    未完成审查的功能及阶段、旧输入摘要、修正后摘要、新批次输入摘要与原因；旧文件不重写。
    同样请求可重复读取；换原因、目录或新批次标识会拒绝。记录写成即终止，进程中断不撤销它。
-4. 新宿主使用新 specs、指定的新 `--session`，首次追加 `--predecessor {旧终止记录的绝对路径}`。
+4. 经驾驶员启动新批次：PLAN 写 `specs`=`successorSpecs`、`session`=`successorSessionId`、
+   `predecessor`={旧终止记录的绝对路径}，操作用 `start`；之后照常 `advance`。驾驶员先读终止记录，
+   `session`、`specs` 或 `runtime` 对不上时直接停下并写明该填的值，不启动宿主。直接起宿主时用同样的 `--session` 与 `--predecessor`。
    JS 核验项目、运行环境、会话标识与新输入摘要，把关联写入新目录 `.reviews/prd-predecessor.json`。
    恢复新会话时保留这份关联；随后从分析开始，风险选择、自检和规定的审查重新执行；高风险功能重审设计，全部功能重审拆分。
    旧批次的批准、处置、已用轮次不进入新批次；新摘要会明确列出前序批次、原因和全部重审的边界。

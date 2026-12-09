@@ -165,15 +165,20 @@ function removedByRevision(specs,dir){
   }
   return false;
 }
+// Read-only: the terminal receipt a --predecessor path names (null when that batch has none).
+// The driver uses it to name the successor session/specs before launching the host.
+export function readPrdPredecessorReceipt(file){
+  need(typeof file==='string'&&path.isAbsolute(file)&&path.basename(file)==='inputs-replaced.json'&&fs.realpathSync(file)===file,'prd_predecessor_binding');
+  const oldSpecs=path.resolve(path.dirname(file),'../../..'),oldId=path.basename(path.dirname(file));
+  return {oldSpecs,oldId,receipt:readPrdInputsReplacement(oldSpecs,oldId)};
+}
 export function bindPrdPredecessor({entry,runtime,sessionId,predecessor}){
   // Omitted means "use the stored link"; an explicit value must name a receipt (an empty string is not "none").
   need(predecessor===undefined||typeof predecessor==='string'&&predecessor.length>0,'prd_predecessor_binding');
   const existing=readPrdPredecessor(entry.specs);
   if(existing){need(!predecessor||predecessor===existing.path,'prd_predecessor_binding');}
   const file=predecessor??existing?.path;if(!file)return null;
-  need(path.isAbsolute(file)&&path.basename(file)==='inputs-replaced.json'&&fs.realpathSync(file)===file,'prd_predecessor_binding');
-  const oldSpecs=path.resolve(path.dirname(file),'../../..'),oldId=path.basename(path.dirname(file));
-  const receipt=readPrdInputsReplacement(oldSpecs,oldId);
+  const {oldId,receipt}=readPrdPredecessorReceipt(file);
   if(existing&&receipt&&receipt.successor.sessionId!==sessionId){
     // Only the first successor is bound to the receipt; later sessions (such as a change) reuse the verified
     // link once that successor has durably started on it and its batch was published with settled reviews. Neither the link nor the receipt is rewritten.

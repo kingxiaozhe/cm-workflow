@@ -35,6 +35,7 @@ import {inspectCmPrdAdmission,inspectCmPrdSources} from './cm-prd-entry.mjs';
 import {loadConfig} from './cm-workflow-config.mjs';
 import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatureInventory} from '../runtime/js/cm-prd/draft.mjs';
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
+import {readPrdPredecessorReceipt} from '../runtime/js/cm-prd/inputs-replaced.mjs';
 import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,inspectPrdChangeVersionHistory} from '../runtime/js/cm-prd/change.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
 import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
@@ -69,9 +70,16 @@ const check=(ok,label)=>{if(!ok)fail('答案格式错误',label);};
 const exact=(v,keys,label)=>check(object(v)&&Object.keys(v).every(k=>keys.includes(k)),label);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const sessionFile=(specs,id)=>path.join(specs,'.reviews','prd-sessions',id,'state.json');
+function checkSuccessorStart(file,{session,specs,runtime}){
+  let receipt;try{({receipt}=readPrdPredecessorReceipt(file));}catch(e){fail('predecessor 无效（需 inputs-replaced.json 的真实绝对路径）',errorLine(e));}
+  const next=receipt?.successor;if(!next)stop(2,`predecessor 不是已终止批次的 inputs-replaced.json: ${file}`);
+  if(session!==next.sessionId)stop(2,`带 predecessor 的 start 需要 PLAN.session=${next.sessionId}（前序记录的 successorSessionId）`);
+  if(specs!==next.entry.specs)stop(2,`带 predecessor 的 start 需要 PLAN.specs=${next.entry.specs}（前序记录的 successorSpecs）`);
+  if(runtime!==next.runtime)stop(2,`带 predecessor 的 start 需要 PLAN.runtime=${next.runtime}（与前序批次一致）`);
+}
 function load(){
   if(process.argv.length===3&&['--help','-h'].includes(process.argv[2])){
-    process.stdout.write('用法: cm-prd-drive.mjs --plan PLAN.json <operation>\nPLAN: project, specs, runtime, session, change, cases, permissions, answers, request, contextChecks。路径相对 PLAN；session 用于继续同一批次。\n');process.exit(0);
+    process.stdout.write('用法: cm-prd-drive.mjs --plan PLAN.json <operation>\nPLAN: project, specs, runtime, session, predecessor, change, cases, permissions, answers, request, contextChecks。路径相对 PLAN；session 用于继续同一批次；replace_inputs 的新批次用 start 并填 session=successorSessionId、predecessor=inputs-replaced.json。\n');process.exit(0);
   }
   const {operation,plan,base}=loadPlanFile({name:'cm-prd-drive.mjs',known:KNOWN});
   requireFields(plan,['project','specs']);
@@ -97,11 +105,14 @@ function load(){
   if(operation==='review_disposition'&&!plan.permissions?.includes('--allow-disposition-write'))stop(2,'review_disposition 需要 --allow-disposition-write');
   if(['correct_findings','resume_correction'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))
     stop(2,`${operation} 需要 --allow-review-write`);
+  // A replace_inputs successor starts under the session and specs its predecessor receipt names.
+  const successorStart=operation==='start'&&plan.predecessor!==undefined;
+  if(successorStart)checkSuccessorStart(resolve(plan.predecessor),{session:plan.session,specs,runtime});
   const store=plan.session?sessionFile(specs,plan.session):null;
   if(operation!=='start'&&!plan.session)stop(2,`${operation} 需要 PLAN.session（现有 runId）`);
-  if(store&&!fs.existsSync(store))stop(2,`恢复存档不存在: ${store}`);
-  if(operation==='start'&&store)stop(2,'start 必须创建新 session；继续请用 advance');
-  const state=store?readJson(store,'恢复存档'):null;
+  if(store&&!fs.existsSync(store)&&!successorStart)stop(2,`恢复存档不存在: ${store}`);
+  if(operation==='start'&&store&&fs.existsSync(store))stop(2,'start 必须创建新 session；继续请用 advance');
+  const state=store&&fs.existsSync(store)?readJson(store,'恢复存档'):null;
   // Same read-only release check as the host, so the upgrade exit reaches the user before any write.
   try{if(plan.session)assertPrdSessionExecutor({specs,sessionId:plan.session});else executorRelease();}
   catch(error){if(EXECUTOR_REASON_CODES.has(error?.code))stop(2,`${error.code}: ${error.reason}`);}
