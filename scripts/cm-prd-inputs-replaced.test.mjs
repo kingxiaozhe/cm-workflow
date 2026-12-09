@@ -408,6 +408,12 @@ test('driver: a successor start naming the wrong session or specs stops before t
   const wrongSpecs=drive('start',{...base,specs:other});
   assert.equal(wrongSpecs.status,2);assert.ok(wrongSpecs.stderr.includes(f.successorSpecs),wrongSpecs.stderr);
   assert.match(wrongSpecs.stderr,/PLAN\.specs/);
+  const wrongRuntime=drive('start',{...base,runtime:'claude'});
+  assert.equal(wrongRuntime.status,2);assert.match(wrongRuntime.stderr,/PLAN\.runtime=codex/);
+  const otherProject=path.join(f.dir,'other-project');fs.mkdirSync(otherProject);
+  const wrongProject=drive('start',{...base,project:otherProject});
+  assert.equal(wrongProject.status,2);assert.ok(wrongProject.stderr.includes(`PLAN.project=${f.dir}`),wrongProject.stderr);
+  assert.match(wrongSession.stderr,/之后再开的会话.*不要填 predecessor/);
   for(const dir of [f.successorSpecs,other]){
     assert.equal(fs.existsSync(path.join(dir,'.reviews/prd-predecessor.json')),false);
     assert.equal(fs.existsSync(path.join(dir,'.reviews/prd-sessions')),false);

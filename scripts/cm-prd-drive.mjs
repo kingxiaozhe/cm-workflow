@@ -70,11 +70,12 @@ const check=(ok,label)=>{if(!ok)fail('答案格式错误',label);};
 const exact=(v,keys,label)=>check(object(v)&&Object.keys(v).every(k=>keys.includes(k)),label);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const sessionFile=(specs,id)=>path.join(specs,'.reviews','prd-sessions',id,'state.json');
-function checkSuccessorStart(file,{session,specs,runtime}){
+function checkSuccessorStart(file,{session,project,specs,runtime}){
   let receipt;try{({receipt}=readPrdPredecessorReceipt(file));}catch(e){fail('predecessor 无效（需 inputs-replaced.json 的真实绝对路径）',errorLine(e));}
   const next=receipt?.successor;if(!next)stop(2,`predecessor 不是已终止批次的 inputs-replaced.json: ${file}`);
-  if(session!==next.sessionId)stop(2,`带 predecessor 的 start 需要 PLAN.session=${next.sessionId}（前序记录的 successorSessionId）`);
+  if(session!==next.sessionId)stop(2,`带 predecessor 的 start 需要 PLAN.session=${next.sessionId}（前序记录的 successorSessionId）；新批次之后再开的会话（含 change）不要填 predecessor，宿主沿用已存关联`);
   if(specs!==next.entry.specs)stop(2,`带 predecessor 的 start 需要 PLAN.specs=${next.entry.specs}（前序记录的 successorSpecs）`);
+  if(project!==next.entry.project)stop(2,`带 predecessor 的 start 需要 PLAN.project=${next.entry.project}（与前序批次一致）`);
   if(runtime!==next.runtime)stop(2,`带 predecessor 的 start 需要 PLAN.runtime=${next.runtime}（与前序批次一致）`);
 }
 function load(){
@@ -107,7 +108,7 @@ function load(){
     stop(2,`${operation} 需要 --allow-review-write`);
   // A replace_inputs successor starts under the session and specs its predecessor receipt names.
   const successorStart=operation==='start'&&plan.predecessor!==undefined;
-  if(successorStart)checkSuccessorStart(resolve(plan.predecessor),{session:plan.session,specs,runtime});
+  if(successorStart)checkSuccessorStart(resolve(plan.predecessor),{session:plan.session,project,specs,runtime});
   const store=plan.session?sessionFile(specs,plan.session):null;
   if(operation!=='start'&&!plan.session)stop(2,`${operation} 需要 PLAN.session（现有 runId）`);
   if(store&&!fs.existsSync(store)&&!successorStart)stop(2,`恢复存档不存在: ${store}`);
