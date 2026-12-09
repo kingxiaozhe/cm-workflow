@@ -103,3 +103,9 @@ test('optimization-only fix UNKNOWN is guarded and reconciles only its original 
   assert.equal(f.calls(),1);assert.deepEqual(f.state().records.slice(0,original.records.length),original.records);
   assert.equal((await owner.reviewCause()).stage,'red_test_required');assert.equal(f.calls(),1);
 },{policyOnly:true}));
+
+test('cross-run fix guard reads an unresolved fix run recorded under an older repositoryId',()=>fixture(async f=>{
+  f.owner().close();const file=path.join(f.specsRoot,'.reviews','.execution',f.identity.runId,'state.json'),before=fs.readFileSync(file);
+  assert.throws(()=>acquireExternalRunGuard({specsDir:f.specsRoot,codeProject:f.cwd,identity:{...f.identity,repositoryId:'renamed',runId:'other-run'},feature:'fix'}),{code:'external_prior_attempt_unresolved'});
+  assert.deepEqual(fs.readFileSync(file),before);
+}));

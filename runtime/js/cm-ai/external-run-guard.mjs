@@ -47,6 +47,28 @@ export function sameTaskPriorAttemptResolved(history){
     &&history.state.reviewInvocation?.result?.reconciliationRequired!==true;
 }
 export const externalRunGuardExists=(specsDir,codeProject)=>fs.existsSync(path.join(specsDir,'.cm-external-models-v1'))||fs.existsSync(codeBinding(codeProject));
+// A specs root may hold runs recorded under an older repositoryId (for example a
+// renamed package). Reading them only under the current one threw identity_mismatch
+// and blocked every strict run on any code root. Read such a run under the identity
+// it recorded, then inspect it like any other: skipping it could hide an attempt.
+function readPriorSnapshot(specsDir,repositoryId,execution,runId){
+  try{return readExecutionSnapshot({specsRoot:specsDir,identity:{repositoryId,runId}});}
+  catch(error){
+    if(error.code!=='identity_mismatch')throw error;
+    return readExecutionSnapshot({specsRoot:specsDir,identity:{
+      repositoryId:recordedRepositoryId(path.join(execution,runId,'state.json'),repositoryId,runId),runId}});
+  }
+}
+// The repositoryId a store recorded. The caller's full read still verifies the
+// store's digest chain under it, so a forged file cannot vouch for another run.
+function recordedRepositoryId(file,repositoryId,runId){
+  let recorded;
+  try{recorded=JSON.parse(fs.readFileSync(file,'utf8')).identity;}
+  catch{need(false,'external_prior_run_unverifiable');}
+  need(recorded&&typeof recorded.repositoryId==='string'&&recorded.repositoryId!==repositoryId
+    &&recorded.runId===runId,'external_prior_run_unverifiable');
+  return recorded.repositoryId;
+}
 export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
   const {specsDir,codeProject,identity,feature}=definition;
   for(const folder of [specsDir,codeProject])need(path.isAbsolute(folder)&&fs.realpathSync(folder)===folder,'external_run_guard_path');
@@ -70,8 +92,16 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
   const leaseId='external-provider-'+digest(codeProject).slice(0,32);
   const leaseDir=path.join(root,'.reviews/.execution',leaseId);
   const fingerprint=digest('cm-external-models-serial-lease-v1');
-  const lease=openExecutionStore({specsRoot:root,identity:{repositoryId:identity.repositoryId,runId:leaseId},
+  const leaseOptions=repositoryId=>({specsRoot:root,identity:{repositoryId,runId:leaseId},
     fingerprints:{workflow:fingerprint,config:fingerprint,inputs:fingerprint},create:!fs.existsSync(leaseDir)});
+  // The lease is one serial lock per code root; the repositoryId it was first opened
+  // under is incidental. After a repository rename, reopen it under the recorded one.
+  let lease;
+  try{lease=openExecutionStore(leaseOptions(identity.repositoryId));}
+  catch(error){
+    if(error.code!=='identity_mismatch')throw error;
+    lease=openExecutionStore(leaseOptions(recordedRepositoryId(path.join(leaseDir,'state.json'),identity.repositoryId,leaseId)));
+  }
   try{
     const execution=path.join(specsDir,'.reviews/.execution');
     if(fs.existsSync(execution))for(const entry of fs.readdirSync(execution,{withFileTypes:true})){
@@ -84,14 +114,14 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
         continue;
       }
       need(entry.isDirectory()&&!entry.isSymbolicLink(),'external_prior_run_unverifiable');
-      const snapshot=readExecutionSnapshot({specsRoot:specsDir,identity:{repositoryId:identity.repositoryId,runId:entry.name}});
+      const snapshot=readPriorSnapshot(specsDir,identity.repositoryId,execution,entry.name);
       const init=snapshot.records[0]?.payload,config=init?.config;
       if(init?.workflow==='cm-fix-stages-v1'){
         const fix=init.configuration;need(fix?.reproduction?.cwd,'external_prior_run_unverifiable');
         if(fs.realpathSync(fix.reproduction.cwd)!==codeProject)continue;
         if(strictOnly&&!(fix.externalModels||fix.executionPolicy))continue;
         need(!oldWriterOpen(execution,entry.name),'external_prior_writer_active');
-        inspectFixExecutionHistory({specsRoot:specsDir,identity:{repositoryId:identity.repositoryId,runId:entry.name}});
+        inspectFixExecutionHistory({specsRoot:specsDir,identity:snapshot.identity});
         // A completed parent may reopen read-only between its original serial child steps.
         if(fix.qaSource&&digest(fix.qaSource.identity)===digest(identity))continue;
         need(fixCallsResolved(snapshot.records,fix),'external_prior_attempt_unresolved');
