@@ -770,12 +770,16 @@ feature。对应运行让 QA 通过，或（`qa:"external"` 运行）记下并�
 不能在恢复时更换模型或把旧 control-only 记录转换成执行记录。
 
 ```bash
-# 只启动本机合成 sink 和只读 CLI 探测，不请求真实模型；输出保存为 review.json。
+# 默认只启动本机合成 sink 和只读 CLI 探测，不请求真实模型（CM_CLAUDE_PREFLIGHT=channel 例外，见下）；输出保存为 review.json。
 # --review-model 必须是 CLI 实际写进请求体的完整模型 id，不能用 sonnet 这类别名：
 # 探测按字面比对，别名会以 request_checks 里的 model_matches:false 判失败，
 # 而回执只给布尔值、不给期望值，仅看输出无法推断该填什么。
 # Claude CLI 报 unrecognized_model 时 preflight 也会失败；stderr 指明被拒 id 和家族别名示例（如 CLI 2.1.x 的 claude-opus-5），可快速读取时还会显示 CLI 版本。示例不是完整模型清单。
-# Claude 命令行已启动、但预检没收到用于核对工具的消息请求时（例如组织托管设置固定了接口地址、不许改 ANTHROPIC_BASE_URL），stderr、tool_preflight_missing 和批次 review_preflight_failed 的 reason 都会说明可能原因与出路；预检照旧拦住，没有跳过开关。
+# Claude 命令行已启动、但预检没收到用于核对工具的消息请求时（例如组织托管设置固定了接口地址、不许改 ANTHROPIC_BASE_URL），stderr、tool_preflight_missing 和批次 review_preflight_failed 的 reason 都会说明可能原因与出路；默认预检照旧拦住，没有跳过开关。
+# 这类机器上可显式设 CM_CLAUDE_PREFLIGHT=channel 再预检（默认 sink，不设、为空同 sink，其他值报 invalid_claude_preflight_mode）：不改接口地址，用和真实审查相同的参数和环境真实调用一次模型，
+# 核对命令行启动时自报的模型、工具（只能是 StructuredOutput；带验证时另含 cm_review 三个工具）和 MCP（不带验证为空，带验证只有已连接的 cm_review），并要求一次成功的真实回答，120 秒超时杀掉整个进程组。
+# 证据比 sink 弱：看不到真正发给模型的工具定义。回执标 isolation:approved-channel、evidence:cli-init-self-report，失败写 failure_reason（spawn_failed、timed_out、stopped_before_init、init_mismatch、model_unrecognized、no_successful_answer、nonzero_exit、multiple_init，清理进程组失败为 process_cleanup_unknown）；不保存提示词、回答和认证信息。
+# 开启审查对账时一次预检会真实调用两次；单任务和批次自动补做的预检也走这一模式。
 node scripts/cm-ai-host.mjs preflight --config /absolute/run.json --review-model model-name
 # create 必须带 --review-config，开发和检查完成后直接派发 fresh 审查：
 # 审查配置写进运行指纹，resume 时无法补加；不带时宿主以 review_configuration_required 拒绝并说明。
