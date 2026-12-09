@@ -17,6 +17,11 @@
 
 ## 最近更新
 
+**0.27.2**
+
+- **按规则判断文字的任务，第二轮审查不再因为又一种新写法卡住**：验收标准和用例都没点名的新写法记为以 `Scope question:` 开头的小问题，不阻断，任务收尾时列给用户问一次要不要纳入范围；崩溃、丢数据、安全问题或把原来正确的结果改错的照旧阻断。只影响 cm-ai 任务审查。
+- **公司电脑拦自定义接口地址时，Claude 审查预检可显式走正常通道**：设环境变量 `CM_CLAUDE_PREFLIGHT=channel` 后，预检不改 `ANTHROPIC_BASE_URL`，改用与真实审查相同的命令跑一次并核对 CLI 自报的模型、工具和 MCP；证据比默认方式弱，回执写明证据类型。不设时行为不变。
+
 **0.27.1**
 
 - **`replace_inputs` 之后能经驾驶员开新批次**：PLAN 填 `session`（新批次标识）和 `predecessor`（旧批次终止记录）用 `start` 即可启动，不必绕开驾驶员直接起宿主；`session`、`specs`、`project`、`runtime` 填错时驾驶员直接写明该填的值。
@@ -340,7 +345,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.1 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.2 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
