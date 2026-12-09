@@ -13,7 +13,7 @@ import {claudePreflightMatches,claudeReviewArgs,claudeReviewFingerprint} from '.
 import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/worker-claude-developer.mjs';
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
-import {buildReviewPrompt,buildReducedReviewPrompt} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildReviewPrompt,buildReducedReviewPrompt,VARIANT_NOTE} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
@@ -83,7 +83,8 @@ test('the one suite inventory includes this fixture exactly once in ordinary',()
 test('legacy review and developer presentation, schema and receipt have frozen bytes',()=>{
   // Prompt hashes re-pinned deliberately when the shared verdict rules capped findings that
   // need a specification-excluded condition at P3 and the reviewer was told about the
-  // approved requirements text (requirementsExcerpt); receipt and schema bytes are unchanged.
+  // approved requirements text (requirementsExcerpt), and again when the second round was told to
+  // report unnamed input variants as P3 scope questions (VARIANT_NOTE); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -101,9 +102,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '6f709f92d72ef4ca3c936953d7bcd197d2ccdc46c34daa14463cbb3797b16131',
-    'cf68945ca37bd1e3c98f98531db2836e8e27fd1a4c5701acb6299d6261807c19',
-    'b2733024de57db11da57d6496bd0305453427736b9366709dc2c84b096ab8073'
+    '197401ec4835695081c21458662cc3e6225de46077290d590026e4d661376b89',
+    '6607d9db6fb6906ccac2ab4fc41e97b964bb1210443a3ba037f05c7dbdec2e4b',
+    '86c052c8e9f4a63e477e0fbd2a4f3154e6ba4409274946c275fc14a49759929d'
   ];
   // The fallback wording (used when the current instructions would not fit) is
   // byte for byte the prompt that preceded the specification-boundary rule.
@@ -589,9 +590,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'4e6423c099171762599c03754f6acc92dd094b81bf88e4c5bb08501325efeee4'],
-    ['v1',EXECUTION_POLICY_V1,1,'c574bd844ce860145233a36879f5a0658a1d28dd4124871cc2c5fcd5728301bd'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'f63d12f556814a865c8f490b1b73d9096688cf42b7346ff7482c692b938cc88b'],
+    ['full',null,undefined,'e1aa6a2f1fedaca61f5c915febb2eedefa9f2e9e878c7abc4cb0f931bd60dae4'],
+    ['v1',EXECUTION_POLICY_V1,1,'9031d4ae2b2f3a40685ca6b3680e302a0a6741d727c6ca63d7125fb9fae3650f'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'b7037409e9178c85fff5e493bae6dc66dbaa2d272deb58f0a4aae9befecca214'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -604,6 +605,7 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     assert.equal(sha(prompt),hash,`${provider} ${label}`);
     assert.match(prompt,/Then review the entire package/);
     assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
+    assert.ok(prompt.includes(VARIANT_NOTE));assert.ok(!buildReducedReviewPrompt(request,provider,policy).includes('Scope question:'));
     assert.equal(sha(buildReducedReviewPrompt(request,provider,policy)),{full:'784be2af6248dcaba3afe98d95e58ab582047e191535bd6c0731d2857632650c',
       v1:'7d07e9907f1e35a97b4029aa592b39fb45829cfd44f3c60c383ffad224d18544',
       'delta-v2':'2a62bb44057a79243fef668aef33a4f737f6f77b32a85875c991f328faff74b0'}[label],`${provider} ${label} fallback`);
@@ -672,5 +674,20 @@ test('only a conversation can retry a review-response rejection in the same run'
     assert.equal(stageAllowed('develop','blocked','review_response_invalid','changes_requested',calls),allowed);
     assert.equal(developmentRetryable({state:'blocked',code:'review_response_invalid',calls}),allowed);
     assert.equal(developmentRetryable({state:'blocked',code:'review_response_invalid',pendingAction:allowed?'resume':'none'}),allowed);
+  }
+});
+
+// dogfood 2026-12-08 (Wue 14.ideas-pond T-004): about 16 review rounds, every second
+// round found one more wording of a free-text heuristic and blocked the task again.
+test('the second review round reports unnamed input variants as non-blocking scope questions',()=>{
+  for(const text of [/second round/,/free text or another open-ended input by heuristics/,
+    /no acceptance criterion or related testCase names/,/crash, lose or corrupt data, break security, or change a result that was correct before this change/,
+    /P3 with a message that starts with "Scope question:"/,/do not block on it/,
+    /Close a prior finding once the inputs it cited and the variants the criteria name are handled/,
+    /this replaces any instruction to check a prior rule across its entire input class/])
+    assert.match(VARIANT_NOTE,text);
+  for(const provider of ['codex','claude']){
+    const prompt=buildReviewPrompt(reviewRequest(provider),provider);
+    assert.ok(prompt.includes("When priorReview exists, it is the previous round's result for this task; check whether each of its findings is resolved."+VARIANT_NOTE));
   }
 });

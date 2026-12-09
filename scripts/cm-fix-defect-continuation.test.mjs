@@ -12,7 +12,7 @@ import {fixProgress} from '../runtime/js/cm-fix/progress.mjs';
 import {readFixCausePackage} from '../runtime/js/cm-fix/cause-package.mjs';
 import {startFixRun} from '../runtime/js/cm-fix/start.mjs';
 import {createHostReviewAuthority} from '../runtime/js/cm-ai/host-review-authority.mjs';
-import {buildCauseReviewPrompt,buildReducedReviewPrompt,createCauseReviewRun} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildCauseReviewPrompt,buildReducedReviewPrompt,createCauseReviewRun,VARIANT_NOTE} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 
 const LIMIT='rediagnosis_review_limit_reached';
@@ -146,6 +146,7 @@ test('a live chain carries the latest complete result from each ancestor and cou
     const prompt=buildCauseReviewPrompt(request(pkg,provider),provider);
     const instructions=prompt.split('<cm-review-data-json>')[0];
     assert.match(instructions,/priorDefectReviews/);
+    assert.ok(!instructions.includes(VARIANT_NOTE),'the cm-ai second-round variant rule stays out of cm-fix cause review');
     assert.match(instructions,/same defect/i);
     assert.match(instructions,/blocking/i);
     assert.match(instructions,/resolved/i);
