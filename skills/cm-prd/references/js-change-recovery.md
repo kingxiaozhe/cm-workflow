@@ -20,7 +20,8 @@
    分别绑定展示的提案、是否执行、是否明确允许列出的用户用例删除/弱化。模型的建议不算用户决定。
    普通变更不额外要求同意用例变更；仅changedUserCases非空时必须特别确认。拒绝不保存。
 5. `save_draft`保存已确认版本：先归档完整原稿/提案，使审批失效，再按原字节检查写入，最后重算
-   **全部**feature的specFiles/testCases，写原`.cm-specs-status=awaiting_review`。不自动approved，
+   **全部**feature的specFiles/testCases，写原`.cm-specs-status=awaiting_review`。回包超过 1 MiB 时改回
+   `specFileCount`、`testCaseCount` 与 `manifest`（状态文件路径和 SHA-256），完整清单读 `.cm-specs-status`。不自动approved，
    不勾任务、不运行cm-ai。输出C8摘要与路径，请人审后另行运行cm-ai。
 
 **一次确认（开发中途的变更）**：变更来自正在进行的cm-ai开发（如任务越界、需扩范围）时，不先问“要不要走规格变更”，
