@@ -7,6 +7,7 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {gunzipSync,zstdDecompressSync} from 'node:zlib';
 import {claudeWorker,claudeReviewFingerprint} from './worker-claude.mjs';
+import {previewClaudeChannel,CHANNEL_TIMEOUT_MS} from './claude-channel-preflight.mjs';
 
 const UNRECOGNIZED_MODEL_MARKER='[claude-code:unrecognized_model]';
 export function createClaudeModelMarkerDetector(onMarker) {
@@ -47,7 +48,23 @@ export function claudeProbeSandbox(temp,port,writeRoot=null) {
     (deny file-write*)(allow file-write* (subpath ${JSON.stringify(temp)}) (literal "/dev/null") ${writeRoot?`(subpath ${JSON.stringify(writeRoot)})`:""})`;
 }
 
-export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnProcess=spawn,verification=null,verificationTransport=null,reviewAccounting}) {
+// CM_CLAUDE_PREFLIGHT: unset, empty or `sink` keeps the loopback sink; `channel` is the explicit,
+// weaker opt-in for machines whose managed settings block a custom ANTHROPIC_BASE_URL.
+export function claudePreflightMode(value=process.env.CM_CLAUDE_PREFLIGHT){
+  if(value===undefined||value===''||value==='sink')return 'sink';
+  if(value==='channel')return 'channel';
+  throw Object.assign(Error('invalid_claude_preflight_mode'),{code:'invalid_claude_preflight_mode'});
+}
+
+export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnProcess=spawn,verification=null,verificationTransport=null,reviewAccounting,
+  preflightMode=process.env.CM_CLAUDE_PREFLIGHT,channelTimeoutMs=CHANNEL_TIMEOUT_MS}) {
+  if(claudePreflightMode(preflightMode)==='channel'){
+    cwd=fs.realpathSync(cwd);
+    if(!fs.statSync(cwd).isDirectory())throw Error('invalid_code_project');
+    const fingerprint=claudeReviewFingerprint({cwd,model,effort,cli,verification,reviewAccounting});
+    return previewClaudeChannel({cwd,model,effort,cli,fingerprint,spawnProcess,verification,verificationTransport,
+      reviewAccounting,timeoutMs:channelTimeoutMs});
+  }
   if(process.platform!=='darwin'||!fs.existsSync('/usr/bin/sandbox-exec')) {
     throw Object.assign(Error('unsupported_probe_isolation'),{code:'unsupported_probe_isolation'});
   }
