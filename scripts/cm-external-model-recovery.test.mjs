@@ -126,3 +126,36 @@ test('optimization-only new run binds unknown original attempt live/replay witho
   const init=f.records()[0].payload;assert.deepEqual(init.config.executionPolicy,EXECUTION_POLICY_V1);
   assert(!Object.hasOwn(init.config,'externalModels'));assert.equal(readRunnerHistory(f.records(),init.config,3).state.state,'unknown');
 },noTerminal,{policyOnly:true}));
+// A specs root may keep runs (and the serial lease) recorded under an older
+// repositoryId, for example before a package rename. Reading them only under the
+// current one threw identity_mismatch and blocked every strict run on the code root.
+const renamed=(runId='renamed-run')=>({identity:{repositoryId:'renamed',runId,taskId:'T-002',attempt:1}});
+test('a settled prior run recorded under an older repositoryId no longer blocks a strict run',()=>fixture(async f=>{
+  const runner=f.make();assert.equal((await runner.executeEffect(f.effect('develop'))).state,'awaiting_review');f.closeStore();
+  const file=path.join(f.specsRoot,'.reviews/.execution/strict-run/state.json'),before=fs.readFileSync(file);
+  f.guard(renamed()).close();
+  assert.deepEqual(fs.readFileSync(file),before);
+}));
+test('the serial lease first opened under an older repositoryId is reopened after a rename',()=>fixture(async f=>{
+  const runner=f.make();await runner.executeEffect(f.effect('develop'));f.closeStore();
+  f.guard({identity:{repositoryId:'fixture',runId:'old-name-run',taskId:'T-002',attempt:1}}).close();
+  f.guard(renamed()).close();
+}));
+test('an unresolved prior run under an older repositoryId is still inspected and refused',()=>fixture(async f=>{
+  const runner=f.make();await runner.executeEffect(f.effect('develop'));
+  assert.equal((await runner.executeEffect(f.effect('review'))).state,'unknown');f.closeStore();
+  assert.throws(()=>f.guard(renamed()),{code:'external_prior_attempt_unresolved'});
+},noTerminal,{timeoutMs:40}));
+test('a copied or altered journal cannot vouch for a run under its recorded repositoryId',()=>fixture(async f=>{
+  const runner=f.make();await runner.executeEffect(f.effect('develop'));f.closeStore();
+  const execution=path.join(f.specsRoot,'.reviews/.execution'),original=fs.readFileSync(path.join(execution,'strict-run/state.json'));
+  // A copy of another run's journal names that run, not the directory it sits in.
+  fs.mkdirSync(path.join(execution,'copied-run'),{mode:0o700});
+  fs.writeFileSync(path.join(execution,'copied-run/state.json'),original,{mode:0o600});
+  assert.throws(()=>f.guard(renamed()),{code:'external_prior_run_unverifiable'});
+  fs.rmSync(path.join(execution,'copied-run'),{recursive:true});
+  // An edited repositoryId without a matching digest chain is corrupt, not trusted.
+  const state=JSON.parse(original);state.identity.repositoryId='edited';
+  fs.writeFileSync(path.join(execution,'strict-run/state.json'),JSON.stringify(state)+'\n',{mode:0o600});
+  assert.throws(()=>f.guard(renamed()),{code:'store_corrupt'});
+}));
