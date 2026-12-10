@@ -199,8 +199,10 @@ export function parkTask({project,specsDir,task,reason},{env=process.env,now=Dat
     `代码目录里有本任务范围之外的未提交改动：${outside.slice(0,10).join('、')}${outside.length>10?` 等 ${outside.length} 个`:''}`);
   const value={version:1,project:code,specsDir:specs,task,reason:reason.trim(),at:new Date(now).toISOString(),head,stash:null,paths};
   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
-  // Exclusive create first: two sessions can never both shelve the same task.
-  try{fs.writeFileSync(file,JSON.stringify(value,null,1)+'\n',{flag:'wx',mode:0o600});}
+  // Exclusive create first: two sessions can never both shelve the same task. Until the stash is
+  // recorded the file says "pending", which no reader accepts: a crash in between reads as an
+  // unreadable record (everything stops) instead of a parked task with nothing shelved.
+  try{fs.writeFileSync(file,JSON.stringify({...value,stash:paths.length?'pending':null},null,1)+'\n',{flag:'wx',mode:0o600});}
   catch(error){if(error.code==='EEXIST')throw refuse('park_already_parked',`${task} 已经搁置`);throw error;}
   if(paths.length){
     const top=()=>git(code,['rev-parse','--verify','--quiet','refs/stash'],{allow:[0,1]}).stdout.trim();
@@ -210,24 +212,35 @@ export function parkTask({project,specsDir,task,reason},{env=process.env,now=Dat
       git(code,['stash','push','--include-untracked','--message',`cm-parked ${task}`,'--','.']);
       const after=top();
       if(!after||after===before)throw refuse('park_git_failed','git stash 没有收走任何改动');
+      // Another process stashing in the same repository could own the top entry: only ours carries the task.
+      if(!git(code,['log','-1','--format=%s',after]).stdout.includes(`cm-parked ${task}`))
+        throw refuse('park_git_failed',`git stash 的顶部条目不是本次收存的（有别的进程同时在用 stash）；本任务的改动在 git stash list 里标着 cm-parked ${task} 的那条`);
       shelved=true;value.stash=after;
+      // A ref of its own keeps the shelved commit alive even if the stash list is cleared.
+      git(code,['update-ref',`refs/cm-workflow/parked/${path.basename(file,'.json')}`,after]);
+      const left=dirtyPaths(code).paths;
+      if(left.length)throw refuse('park_stash_incomplete',`收存后代码目录仍有未提交改动：${left.slice(0,10).join('、')}`);
       writeJson(path.dirname(file),path.basename(file),value);
     }catch(error){
       // Only a stash this call just pushed is popped (it is still the top entry); then the record goes.
-      if(shelved)spawnSync('git',['stash','pop'],{cwd:code});
+      if(shelved){
+        const back=spawnSync('git',['stash','pop'],{cwd:code,env:process.env});
+        if(back.status!==0)throw refuse('park_stash_incomplete',
+          `${error.reason??error.message}；改动放不回去，仍在 git stash ${value.stash}（refs/cm-workflow/parked/${path.basename(file,'.json')}），搁置记录保留为不可读，先由用户处理`);
+        spawnSync('git',['update-ref','-d',`refs/cm-workflow/parked/${path.basename(file,'.json')}`],{cwd:code,env:process.env});
+      }
       try{fs.unlinkSync(file);}catch{}
       throw error;
     }
-    const left=dirtyPaths(code).paths;
-    if(left.length)throw refuse('park_stash_incomplete',`改动已存进 git stash ${value.stash}，但代码目录仍有未提交改动：${left.slice(0,10).join('、')}`);
   }
   return value;
 }
 
 // May the parked task be reopened on top of what was finished meanwhile? Only when
 // every file it had touched is back at the content it had when it was parked, so none
-// of its unreviewed edits can enter the new run as existing code. The record is then
-// kept under a done- name. {ok:false,paths} leaves it parked.
+// of its unreviewed edits can enter the new run as existing code, and nothing under
+// the code project is uncommitted, so no other unfinished task's edits can either.
+// The record is then kept under a done- name. {ok:false,paths|uncommitted} leaves it parked.
 export function unparkTask(project,task,{env=process.env,now=Date.now()}={}){
   if(typeof task!=='string'||!TASK_REF.test(task))throw new Error('autonomy_task_invalid');
   const code=realDirectory(project);
@@ -236,6 +249,12 @@ export function unparkTask(project,task,{env=process.env,now=Date.now()}={}){
   if(read.missing)throw refuse('park_not_parked',`${task} 没有搁置记录`);
   if(read.invalid||!parkedRecord(read.value)||read.value.project!==code||read.value.task!==task)throw refuse('park_record_invalid','搁置记录无法读取');
   const value=read.value,prefix=git(code,['rev-parse','--show-prefix']).stdout.trim(),changed=[];
+  if(git(code,['cat-file','-e',`${value.head}^{commit}`],{allow:[0,1,128]}).status!==0)
+    throw refuse('park_record_invalid','搁置时的提交在仓库里找不到，无法核对');
+  // Whatever is uncommitted now was reviewed by no finished run (parking needs finished tasks
+  // committed): accepting drift over it would turn it into existing code of the reopened task.
+  const pending=dirtyPaths(code).paths;
+  if(pending.length)return {ok:false,uncommitted:pending,paths:[],record:value};
   for(const item of value.paths){
     const existed=git(code,['cat-file','-e',`${value.head}:${prefix}${item}`],{allow:[0,1,128]}).status===0;
     if(existed){if(git(code,['diff','--quiet',value.head,'--',item],{allow:[0,1]}).status!==0)changed.push(item);}

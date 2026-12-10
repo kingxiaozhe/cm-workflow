@@ -201,7 +201,7 @@ test('park shelves the task\'s edits, records the question and lists the tasks t
   f.run('on','--response','一直做到完');
   const parked=f.park();
   assert.equal(parked.code,0,parked.out+parked.err);
-  assert.match(parked.out,/已搁置 1\.work\/T-002：未完成的改动存进 git stash [0-9a-f]{40}（2 个文件）/);
+  assert.match(parked.out,/已搁置 1\.work\/T-002：未提交的改动存进 git stash [0-9a-f]{40}（2 个文件：src\/a\.mjs、src\/new\.mjs）/);
   assert.match(parked.out,/可先做：T-003（/);
   assert.match(parked.out,/暂不能做：T-004（和搁置的 T-002 要改同一个文件）/);
   assert.match(parked.out,/暂不能做：T-005（依赖还没完成的 T-002）/);
@@ -214,6 +214,10 @@ test('park shelves the task\'s edits, records the question and lists the tasks t
   const [record]=readParked(f.env).items;
   assert.deepEqual(record.paths,['src/a.mjs','src/new.mjs']);
   assert.equal(record.stash,f.git('rev-parse','refs/stash').trim());
+  // A ref of its own keeps the shelved commit even if the stash list is cleared.
+  f.git('stash','clear');
+  assert.equal(f.git('for-each-ref','--format=%(objectname)','refs/cm-workflow/parked/').trim(),record.stash);
+  f.git('stash','store','-m','cm-parked 1.work/T-002',record.stash);
   assert.match(f.run('show').out,/已搁置，等用户回答：1\.work\/T-002/);
   // Read-only next repeats the answer; a second park of the same task is refused and shelves nothing more.
   assert.match(f.run('next','--project',f.project,'--specs-dir',f.specs,'--feature',f.feature).out,/^可先做：T-003（/);
@@ -271,17 +275,25 @@ test('unpark allows the reopen only while the parked files are untouched, and ha
   const stash=readParked(f.env).items[0].stash;
   // Another task finishes meanwhile and is committed.
   f.write('src/b.mjs','export const b=2;\n');f.git('commit','-q','-am','T-003');
-  // The parked task's own file changed since: no reopen over it, and the record stays.
-  f.write('src/a.mjs','export const a=3;\n');
-  const touched=f.run('unpark','--project',f.project,'--task','1.work/T-002');
-  assert.equal(touched.code,1);assert.match(touched.out,/src\/a\.mjs[\s\S]*不要加 --accept-superseded-code-drift/);
+  const unpark=()=>f.run('unpark','--project',f.project,'--task','1.work/T-002');
+  // Another task's edit is still uncommitted (unfinished, unreviewed): no reopen over it, and the record stays.
+  f.write('src/c.mjs','export const c=2;\n');
+  const unfinished=unpark();
+  assert.equal(unfinished.code,1);
+  assert.match(unfinished.out,/代码目录里有未提交的改动：src\/c\.mjs。[\s\S]*不要加 --accept-superseded-code-drift/);
   assert.equal(readParked(f.env).items.length,1);
-  f.git('checkout','--','src/a.mjs');
-  // A file the task had created is back on disk: same refusal.
-  f.write('src/new.mjs','export const fresh=2;\n');
-  assert.equal(f.run('unpark','--project',f.project,'--task','1.work/T-002').code,1);
-  fs.unlinkSync(path.join(f.project,'src/new.mjs'));
-  const back=f.run('unpark','--project',f.project,'--task','1.work/T-002');
+  f.git('checkout','--','src/c.mjs');
+  // A commit changed the parked task's own file since: refused by name.
+  f.write('src/a.mjs','export const a=3;\n');f.git('commit','-q','-am','touches a parked file');
+  const touched=unpark();
+  assert.equal(touched.code,1);assert.match(touched.out,/和搁置时的提交不一致：src\/a\.mjs。[\s\S]*不要加 --accept-superseded-code-drift/);
+  f.git('reset','-q','--hard','HEAD~1');
+  // A file the task had created exists again in a commit: same refusal.
+  f.write('src/new.mjs','export const fresh=2;\n');f.git('add','-A');f.git('commit','-q','-m','recreates a parked file');
+  assert.match(unpark().out,/不一致：src\/new\.mjs/);
+  f.git('reset','-q','--hard','HEAD~1');
+  assert.equal(readParked(f.env).items.length,1);
+  const back=unpark();
   assert.equal(back.code,0,back.out);
   assert.match(back.out,/--accept-superseded-code-drift/);assert.ok(back.out.includes(`git stash apply ${stash}`));
   assert.deepEqual(readParked(f.env).items,[]);
@@ -292,6 +304,33 @@ test('unpark allows the reopen only while the parked files are untouched, and ha
   assert.equal(fs.readFileSync(path.join(f.project,'src/a.mjs'),'utf8'),'export const a=2;\n');
   assert.equal(fs.readFileSync(path.join(f.project,'src/new.mjs'),'utf8'),'export const fresh=1;\n');
   assert.equal(fs.readFileSync(path.join(f.project,'src/b.mjs'),'utf8'),'export const b=2;\n');
+});
+
+test('a failed stash pops nothing of the person\'s and leaves no record',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/c.mjs','export const c=9;\n');f.git('stash','push','-q','-m','mine');
+  const mine=f.git('rev-parse','refs/stash').trim();
+  f.write('src/a.mjs','export const a=2;\n');
+  // A git that refuses only `stash push`; every other command (a pop included) reaches the real git.
+  const real=spawnSync('sh',['-c','command -v git'],{encoding:'utf8'}).stdout.trim(),bin=path.join(f.dir,'bin');
+  fs.mkdirSync(bin);fs.writeFileSync(path.join(bin,'git'),`#!/bin/sh\nif [ "$1" = stash ] && [ "$2" = push ]; then echo refused >&2; exit 1; fi\nexec "${real}" "$@"\n`,{mode:0o755});
+  const saved=process.env.PATH;process.env.PATH=`${bin}${path.delimiter}${saved}`;
+  let refused;try{refused=f.park();}finally{process.env.PATH=saved;}
+  assert.equal(refused.code,1);assert.match(refused.out,/不能搁置 1\.work\/T-002（git stash 失败/);
+  assert.deepEqual(f.stashes().length,1);assert.equal(f.git('rev-parse','refs/stash').trim(),mine);
+  assert.match(f.status(),/src\/a\.mjs/);
+  assert.deepEqual(readParked(f.env),{items:[],unreadable:0});
+  assert.deepEqual(fs.readdirSync(path.join(f.dir,'autonomy-parked')),[]);
+});
+
+test('a record left before the stash was written down reads as unreadable, never as parked with nothing shelved',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/a.mjs','export const a=2;\n');
+  assert.equal(f.park().code,0);
+  const dir=path.join(f.dir,'autonomy-parked'),[name]=fs.readdirSync(dir),value=JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));
+  fs.writeFileSync(path.join(dir,name),JSON.stringify({...value,stash:'pending'}));
+  assert.deepEqual(readParked(f.env),{items:[],unreadable:1});
+  assert.equal(f.run('unpark','--project',f.project,'--task','1.work/T-002').code,1);
 });
 
 test('a parked record that cannot be read stops the list instead of counting as none',t=>{

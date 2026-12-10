@@ -127,7 +127,7 @@ export function main(argv=process.argv.slice(2),{env=process.env,stdout=process.
     const sent=notify({key:`autonomy|parked|${value.project}|${value.task}|${createHash('sha256').update(value.reason).digest('hex').slice(0,16)}`,
       event:'stuck',workflow:'cm-ai',project:value.project,session:input.session,code:'autonomy_task_parked',nextAction:value.reason,
       action:`${value.task} 等你回答：${value.reason}（已先做不受影响的任务）`},{env,urgent:true});
-    stdout.write(`已搁置 ${value.task}：${value.stash?`未完成的改动存进 git stash ${value.stash}（${value.paths.length} 个文件），代码目录已回到开工前`:'代码目录没有未提交改动，无需收存'}。\n`
+    stdout.write(`已搁置 ${value.task}：${value.stash?`未提交的改动存进 git stash ${value.stash}（${value.paths.length} 个文件：${value.paths.slice(0,10).join('、')}${value.paths.length>10?' 等':''}），代码目录已回到最近一次提交`:'代码目录没有未提交改动，无需收存'}。\n`
       +(sent.sent?'问题已交给提醒渠道发送。\n':sent.reason==='duplicate'?'6 小时内已发过同一条提醒，这次不重复发。\n':`没有发出提醒（${sent.reason}）：收尾汇报时务必当面说明这个问题。\n`));
     try{stdout.write(nextLines(env,value.project,value.specsDir,value.task.split('/')[0]).lines);}
     catch(error){stdout.write(`无法列出可先做的任务（${error.reason??error.message}）：停下向用户说明。\n`);}
@@ -145,11 +145,13 @@ export function main(argv=process.argv.slice(2),{env=process.env,stdout=process.
       stdout.write(`不能取回 ${input.task}（${error.reason}）。\n`);return 1;
     }
     if(!result.ok){
-      stdout.write(`${input.task} 搁置时改过的文件现在和搁置时的提交不一致：${result.paths.slice(0,10).join('、')}。`
+      stdout.write((result.uncommitted
+        ?`代码目录里有未提交的改动：${result.uncommitted.slice(0,10).join('、')}${result.uncommitted.length>10?` 等 ${result.uncommitted.length} 个`:''}。它们没有经过任何已完成任务的审查，先把所属任务做完并提交（或同样搁置）。`
+        :`${input.task} 搁置时改过的文件现在和搁置时的提交不一致：${result.paths.slice(0,10).join('、')}。`)
         +'搁置记录保留；不要加 --accept-superseded-code-drift，按原重开规则还原这些文件或问用户。\n');return 1;
     }
     const {stash}=result.record;
-    stdout.write(`${input.task} 已取消搁置：它搁置时改过的文件都还是当时提交里的内容，搁置期间的差异只来自其他任务。\n`
+    stdout.write(`${input.task} 已取消搁置：代码目录没有未提交改动，它搁置时改过的文件都还是当时提交里的内容，搁置期间的差异只来自已提交的其他任务。\n`
       +'重开这个任务时，PLAN 的 permissions 在 --supersede-reviewed-evidence、--supersede-reason 之外加 --accept-superseded-code-drift；这次重开由用户的回答触发，不占自动重开名额。\n'
       +(stash?`新运行建好、基线冻结后，在代码目录运行 git stash apply ${stash} 取回当时的改动，按用户的回答继续改，再照常自测、提交审查；这条 stash 留在仓库里，何时清理由用户决定。\n`
         :'搁置时没有收存改动：新运行里照常开发。\n'));
