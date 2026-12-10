@@ -320,6 +320,19 @@ test('regression: serial batch member with workflows[key]:null still gets the im
   assert.equal(result.code,'qa_triggered',JSON.stringify(result));assert.equal(result.pendingAction,'qa_execution');
 });
 
+test('batch refuses reviewContinuation:"auto" before starting the host; manual is accepted like an absent field',t=>{
+  const f=fixture(t,true);fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,reviewContinuation:'auto'}));
+  const r=f.drive(f.plan());assert.equal(r.status,2,r.stderr);assert.match(r.stderr,/invalid_arguments: 批次成员不支持第三次受控审查/);
+  assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews/.execution')),false);
+  // The host itself refuses the same policy when it is launched without the driver.
+  const direct=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-ai-batch-host.mjs',import.meta.url)),'serve','--config',path.join(f.root,'run.json'),
+    '--host-context','v2-fixture-host','--control-config',path.join(f.root,'control.json'),'--review-config',path.join(f.root,'review.json')],
+    {encoding:'utf8',timeout:60000,env:f.env,input:''});
+  assert.notEqual(direct.status,0,direct.stdout);assert.match(direct.stdout+direct.stderr,/invalid_arguments/);
+  assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews/.execution')),false);
+  fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,reviewContinuation:'manual'}));
+  const manual=f.drive(f.plan());assert.doesNotMatch(manual.stderr,/invalid_arguments/,manual.stderr);
+});
 test('batch refuses unavailable QA Fix mode before starting the host',t=>{
   const f=fixture(t,true);fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,qa:'run',qaFix:'auto'}));
   const r=f.drive(f.plan());assert.equal(r.status,2,r.stderr);assert.match(r.stderr,/invalid_arguments/);
@@ -707,6 +720,35 @@ test('third controlled review via the driver: no creation switch, grant once, an
   fs.writeFileSync(path.join(f.answers,'develop-a2-continuation.json'),JSON.stringify(write('continuation',44)));
   f.review('approved');
   const done=f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}));
+  assert.equal(done.status,0,done.stderr);
+  assert(['fixture_completed','run_done'].includes(JSON.parse(done.stdout).result.state),done.stdout);
+  assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 44;\n');
+  assert(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').includes('[x]'));
+})(t)));
+
+// dogfood 2026-12-10（Wue 14.ideas-pond）：7 个任务因 review_limit 人工重开 24 次，手动续审一次没被用上。
+// 策略 reviewContinuation:"auto" 时由运行自己拿这一次续审：驾驶员不带任何授权参数，下一步直接要补正答案。
+test('policy reviewContinuation:"auto" via the driver: no grant flags, the next step asks for the continuation answer (real CLI)',t=>withFreshCompletionChecks(()=>(t=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,reviewContinuation:'auto'}));
+  const write=(name,value)=>{fs.writeFileSync(path.join(f.answers,`${name}.txt`),`export const value = ${value};\n`);
+    return {...answer,edits:{'target.mjs':`${name}.txt`}};};
+  fs.writeFileSync(path.join(f.answers,'develop-a2.json'),JSON.stringify(write('round2',43)));
+  const base=['--review-config','review.json'];
+  const created=f.drive(f.plan({permissions:base}));
+  assert.equal(created.status,0,created.stderr);
+  const stopped=JSON.parse(created.stdout).result;
+  assert.equal(stopped.state,'changes_requested',created.stdout);assert.equal(stopped.code,'revision_answer_required');
+  assert.deepEqual(stopped.reviewContinuationAuto,{granted:true,code:null,round1Blocking:1,round2Blocking:1});
+  assert.match(created.stderr,/下一步：继续｜两轮审查都要求修改；策略 reviewContinuation:"auto" 已自动授权第三次受控审查.*answers\/develop-a2-continuation\.json/);
+  assert.doesNotMatch(created.stderr,/决策卡（只读/);
+  // The continuation never reuses the round-2 answer the driver already applied.
+  const resume=()=>f.drive(f.plan({mode:'resume',originalHostContext:'v2-fixture-host',permissions:base}));
+  const refused=resume();
+  assert.equal(refused.status,2,refused.stdout);assert.match(refused.stderr,/develop-a2-continuation\.json/);
+  fs.writeFileSync(path.join(f.answers,'develop-a2-continuation.json'),JSON.stringify(write('continuation',44)));
+  f.review('approved');
+  const done=resume();
   assert.equal(done.status,0,done.stderr);
   assert(['fixture_completed','run_done'].includes(JSON.parse(done.stdout).result.state),done.stdout);
   assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 44;\n');

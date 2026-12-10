@@ -2416,9 +2416,11 @@ export function createTaskRunner(options) {
     if(busy||poisoned)return;
     try{publishRegisteredReview(true);}catch{publishRegisteredReview();}
   };
-  const authorizeReviewContinuation=raw=>{
+  // launchOnly: the explicit grant is a recovery launch (resume only). The policy
+  // grant happens where round 2 ended, which may be the host that created the run.
+  const grantReviewContinuation=(raw,launchOnly)=>{
     try{
-      need(!busy&&!poisoned&&options.persistence?.mode==='resume'&&options.providerDevelopment!==true
+      need(!busy&&!poisoned&&(!launchOnly||options.persistence?.mode==='resume')&&options.providerDevelopment!==true
         &&options.protectedDevelopment!==true,'review_continuation_unavailable');
       const value=json(raw);shape(value,['allowed','reason']);need(value.allowed===true,'review_continuation_authorization_required');
       need(typeof value.reason==='string'&&value.reason.trim().length>0&&Buffer.byteLength(value.reason,'utf8')<=500
@@ -2443,6 +2445,22 @@ export function createTaskRunner(options) {
       ({state,code,attempt,receipt,reviewInvocation,reason}=next.state);
       base=attemptBaseline(original,attempt);publication=privateStatus();return status();
     }catch(error){return freeze({outcome:'rejected',code:poisoned?'store_failure':error.code??'review_continuation_unavailable'});}
+  };
+  const authorizeReviewContinuation=raw=>grantReviewContinuation(raw,true);
+  // Policy reviewContinuation:"auto" (control-policy.mjs): the run takes its one
+  // continuation itself, through the same grant and with the same refusals, when
+  // round 2 has no more blocking (P0-P2) findings than round 1. More findings than
+  // before means the correction is not converging: that stop stays with a person.
+  // Returns null when the policy does not ask for it or the run is not on review_limit.
+  const autoContinueReview=()=>{
+    if(metadata.controlPolicy?.reviewContinuation!=='auto'||busy||poisoned||continuation!==null
+      ||state!=='blocked'||code!=='review_limit'||receipts.length!==2)return null;
+    const [round1Blocking,round2Blocking]=receipts.map(item=>item.result.findings.filter(f=>['P0','P1','P2'].includes(f.severity)).length);
+    const counts={round1Blocking,round2Blocking};
+    if(round2Blocking>round1Blocking)return freeze({granted:false,code:'review_findings_increased',...counts});
+    const granted=grantReviewContinuation({allowed:true,
+      reason:`policy reviewContinuation:auto; blocking findings round 1: ${round1Blocking}, round 2: ${round2Blocking}`},false);
+    return granted?.outcome==='rejected'?freeze({granted:false,code:granted.code,...counts}):freeze({granted:true,code:null,...counts});
   };
   const reworkCompletion=raw=>{
     try{
@@ -2556,7 +2574,7 @@ export function createTaskRunner(options) {
         ...(continuation!==null&&receipts.length===3?Object.entries({handoff:'handoff',correction_record:'record',
           review:'review',receipt:'receipt'}).map(([kind,key])=>({round:3,kind,present:present(continuationFiles()[key])})):[])]}));
   };
-  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaPolicyMode,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
+  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,autoContinueReview,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaPolicyMode,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
   if(bootstrap!==null)api.inspectBootstrapAdmission=()=>bootstrap.inspectAdmission(original);
   if(taskLearning!==null)api.attachLearningEvidence=attachLearningEvidence;
   // A terminal reviewer observation is durable even if the host died before

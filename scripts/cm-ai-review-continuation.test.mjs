@@ -13,6 +13,9 @@ import {readRunnerHistory,reviewContinuationBinding,developBudgetExhausted} from
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {createHash} from 'node:crypto';
+import {readControlPolicy,CONTROL_POLICY_OPTIONAL} from '../runtime/js/cm-ai/control-policy.mjs';
+import {packageMaterialEligible} from '../runtime/js/cm-ai/checkpoint-package-material.mjs';
+import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 
 const skip=!isSupportedExecutionPlatform();
 const policy={version:2,development:'conversation',bootstrap:'disabled',qa:'run',qaFix:'disabled'};
@@ -332,4 +335,135 @@ test('healing skips a temp that vanished after listing and heals every evidence 
   t.mock.restoreAll();
   assert.equal(fs.existsSync(peer),true,'a link to another file survives');assert.equal(fs.existsSync(own),false);
   assert.deepEqual([fs.lstatSync(notes).nlink,fs.lstatSync(receipt2).nlink],[2,1]);
+});
+
+// Policy reviewContinuation:"auto": the run takes the same one continuation itself
+// when round 2 has no more blocking findings than round 1.
+const autoPolicy={...policy,reviewContinuation:'auto'};
+const autoExecution=(f,options,chosen=autoPolicy)=>{const value=gapExecution(f,options);value.configuration.controlPolicy=chosen;return value;};
+const finding=(id,severity='P2')=>({id,severity,path:'a.mjs',message:`Revise ${id}`,evidence:'Fixture finding'});
+const requested=(...findings)=>({verdict:'changes_requested',findings});
+// Round 1 stops on changes_requested; the caller runs round 2 in its own session.
+async function firstRound(t,name,first,chosen=autoPolicy){
+  const f=gapFixture(t,name);
+  await session(f,'create',autoExecution(f,{developer:['one\n'],verdicts:[first]},chosen),async host=>{
+    const delivered=await send(host,'start');assert.equal(delivered.state,'awaiting_review',JSON.stringify(delivered));
+    assert.equal((await send(host,'decision',1,{packageDigest:delivered.packageDigest})).state,'changes_requested');
+  });
+  return f;
+}
+
+test('policy auto: round 2 with no more blocking findings takes the continuation without a launch grant',{skip},async t=>{
+  const f=await firstRound(t,'review-continuation-auto',requested(finding('F1','P1'),finding('F2')));
+  let stopped;
+  await session(f,'resume',autoExecution(f,{developer:['two\n'],verdicts:[requested(finding('F3'),finding('N1','P3'))]}),async host=>{
+    stopped=await send(host,'advance',2);
+    // This host dispatches nothing more: the correction is written from the r2 findings first.
+    const held=await send(host,'start',2);
+    assert.equal(held.code,'revision_answer_required',JSON.stringify(held));assert.equal(held.outcome,'awaiting');
+  });
+  assert.equal(stopped.state,'changes_requested',JSON.stringify(stopped));assert.equal(stopped.code,'revision_answer_required');
+  assert.deepEqual(stopped.reviewContinuationAuto,{granted:true,code:null,round1Blocking:2,round2Blocking:1});
+  assert.equal(stopped.reviewContinuationActive,true);assert.equal(stopped.reviewLimitCard,undefined);
+  assert.equal(f.calls.developer,2,'the grant dispatched no third development');
+  const rows=records(f),granted=rows.at(-1).payload;
+  assert.equal(granted.type,'review-continuation-authorized');
+  assert.equal(granted.reason,'policy reviewContinuation:auto; blocking findings round 1: 2, round 2: 1');
+  assert.equal(granted.markerSha256,createHash('sha256').update(fs.readFileSync(evidence(f,'review-continuation.json'))).digest('hex'));
+  assert.match(cmAiNextStep({result:stopped},{v2Conversation:true,operation:'advance',mode:'resume'}),
+    /继续｜.*已自动授权第三次受控审查.*读取 r2 findings.*answers\/develop-a2-continuation\.json/);
+  // A later launch still names the granted continuation, without the one-off auto field.
+  const later=await session(f,'resume',autoExecution(f,{}),host=>send(host,'status',2));
+  assert.equal(later.state,'changes_requested');assert.equal(later.reviewContinuationActive,true);assert.equal(later.reviewContinuationAuto,undefined);
+  assert.match(cmAiNextStep({result:later},{v2Conversation:true,operation:'status',mode:'resume'}),/继续｜第三次受控审查已授权；.*develop-a2-continuation\.json/);
+  await session(f,'resume',autoExecution(f,{developer:['three\n'],verdicts:['approved']}),async host=>{
+    assert.equal((await send(host,'advance',2)).state,'fixture_completed');
+  });
+  const h=history(f);
+  assert.deepEqual(h.state.receipts.map(r=>[r.identity.attempt,r.result.verdict]),[[1,'changes_requested'],[2,'changes_requested'],[2,'approved']]);
+  assert(tasksDone(f));assert.equal(f.calls.developer,3);
+});
+
+test('policy auto: more blocking findings in round 2 keeps review_limit for a person; the launch grant still works',{skip},async t=>{
+  const f=await firstRound(t,'review-continuation-auto-grow',requested(finding('F1')));
+  let stopped;
+  await session(f,'resume',autoExecution(f,{developer:['two\n'],verdicts:[requested(finding('F2'),finding('F3','P1'))]}),async host=>{
+    stopped=await send(host,'advance',2);
+  });
+  assert.equal(stopped.state,'blocked');assert.equal(stopped.code,'review_limit',JSON.stringify(stopped));
+  assert.deepEqual(stopped.reviewContinuationAuto,{granted:false,code:'review_findings_increased',round1Blocking:1,round2Blocking:2});
+  assert.equal(stopped.reviewContinuationActive,undefined);
+  assert.equal(records(f).some(row=>row.payload.type==='review-continuation-authorized'),false);
+  assert.equal(fs.existsSync(evidence(f,'review-continuation.json')),false);
+  assert.equal(stopped.reviewLimitCard.exits.find(e=>e.id==='review_continuation').available,true);
+  assert.match(cmAiNextStep({result:stopped},{v2Conversation:true,operation:'advance',mode:'resume'}),
+    /需要你｜.*第 2 轮的阻断问题（2 个）比第 1 轮（1 个）多，策略没有自动续审/);
+  // Asking again changes nothing: the same refusal, no journal write.
+  const before=records(f);
+  await session(f,'resume',autoExecution(f,{}),async host=>{
+    assert.equal((await send(host,'advance',2)).reviewContinuationAuto.code,'review_findings_increased');
+  });
+  assert.deepEqual(records(f),before);
+  (await openControlRun(selected(f),'resume',autoExecution(f,{}),{expectedControl:launchTarget(f),
+    reviewContinuationReason:'Owner accepts one more bounded correction'})).close();
+  assert.equal(records(f).at(-1).payload.type,'review-continuation-authorized');
+  assert.equal(records(f).at(-1).payload.reason,'Owner accepts one more bounded correction');
+});
+
+test('policy auto: a rejected third review stops on the decision card and is never granted again',{skip},async t=>{
+  const f=await firstRound(t,'review-continuation-auto-rejected',requested(finding('F1')));
+  await session(f,'resume',autoExecution(f,{developer:['two\n'],verdicts:[requested(finding('F2'))]}),async host=>{
+    assert.equal((await send(host,'advance',2)).reviewContinuationAuto.granted,true);
+  });
+  let rejected;
+  await session(f,'resume',autoExecution(f,{developer:['three\n'],verdicts:[requested(finding('F3'))]}),async host=>{
+    rejected=await send(host,'advance',2);
+    assert.equal((await send(host,'advance',2)).code,'review_continuation_rejected');
+  });
+  assert.equal(rejected.code,'review_continuation_rejected',JSON.stringify(rejected));
+  assert.equal(rejected.reviewContinuationAuto,undefined);assert.equal(tasksDone(f),false);
+  assert.equal(records(f).filter(row=>row.payload.type==='review-continuation-authorized').length,1);
+  assert.equal(f.calls.developer,3);
+});
+
+test('policy manual or absent keeps review_limit and the explicit launch grant',{skip},async t=>{
+  for(const [name,chosen] of [['manual',{...policy,reviewContinuation:'manual'}],['absent',policy]]){
+    const f=await firstRound(t,`review-continuation-${name}`,requested(finding('F1')),chosen);
+    let stopped;
+    await session(f,'resume',autoExecution(f,{developer:['two\n'],verdicts:[requested(finding('F2'))]},chosen),async host=>{
+      stopped=await send(host,'advance',2);
+    });
+    assert.equal(stopped.code,'review_limit',`${name}: ${JSON.stringify(stopped)}`);
+    assert.equal(stopped.reviewContinuationAuto,undefined,name);
+    assert.equal(records(f).some(row=>row.payload.type==='review-continuation-authorized'),false,name);
+  }
+});
+
+test('reviewContinuation is an optional policy field with one shape authority',()=>{
+  assert.equal(digest(readControlPolicy(policy)),digest(policy),'a policy without the field keeps its digest');
+  assert.deepEqual(readControlPolicy(autoPolicy),autoPolicy);
+  for(const bad of [{...policy,reviewContinuation:'always'},{...policy,reviewContinuation:true},
+    {...autoPolicy,development:'provider'},{...autoPolicy,bootstrap:'write'}])
+    assert.throws(()=>readControlPolicy(bad),{code:'invalid_input'},JSON.stringify(bad));
+  // Every optional field readControlPolicy accepts must also keep review-package
+  // archiving available (实跑教训：漏掉 verification 后审查包稍大就卡在开工前).
+  const config={root:'/tmp/code',identity:{repositoryId:'repo',runId:'run-1',taskId:'T-001',attempt:1}};
+  for(const [key,values] of Object.entries(CONTROL_POLICY_OPTIONAL))for(const value of values)
+    assert.equal(packageMaterialEligible({...config,controlPolicy:{...policy,[key]:value}}),true,`${key}:${value}`);
+  assert.equal(packageMaterialEligible({...config,controlPolicy:{...policy,unknownField:1}}),false);
+});
+
+test('policy auto: both rounds in the host that created the run still take the continuation',{skip},async t=>{
+  const f=gapFixture(t,'review-continuation-auto-create');
+  let stopped;
+  await session(f,'create',autoExecution(f,{developer:['one\n','two\n'],verdicts:[requested(finding('F1')),requested(finding('F2'))]}),async host=>{
+    stopped=await send(host,'advance');
+  });
+  assert.equal(stopped.state,'changes_requested',JSON.stringify(stopped));assert.equal(stopped.code,'revision_answer_required');
+  assert.deepEqual(stopped.reviewContinuationAuto,{granted:true,code:null,round1Blocking:1,round2Blocking:1});
+  assert.equal(f.calls.developer,2);
+  await session(f,'resume',autoExecution(f,{developer:['three\n'],verdicts:['approved']}),async host=>{
+    assert.equal((await send(host,'advance',2)).state,'fixture_completed');
+  });
+  assert(tasksDone(f));
 });

@@ -37,7 +37,7 @@ export const definition=f=>({version:1,specsDir:f.specsDir,codeProject:f.codePro
 // returns the raw worker response; {write,throw:code} writes then fails the call.
 // checks: one item per check request: 'hang' never answers, 'invalid' answers a
 // malformed result, anything else (or an empty queue) runs the real host check.
-// verdicts: one per review (default changes_requested).
+// verdicts: one per review (default changes_requested); {verdict,findings} sets that review's findings.
 export function gapExecution(f,{developer=[],checks=[],verdicts=[]}={}){
   const queue=[...developer],checkQueue=[...checks],verdictQueue=[...verdicts];
   const realCheck=createHostCheck({cwd:f.codeProject,commands:[{id:'syntax',command:[process.execPath,'-e','0']}]});
@@ -46,11 +46,13 @@ export function gapExecution(f,{developer=[],checks=[],verdicts=[]}={}){
       onEvent({event:'thread.started',provider_thread:`review-thread-${value.identity.attempt}-${Math.random().toString(36).slice(2,8)}`});
       onEvent({event:'turn.started',item_type:null});onEvent({event:'item.completed',item_type:'agent_message'});
       onEvent({event:'turn.completed',item_type:null});onEvent({event:'process_closed',exit_code:0,signal:null,timed_out:false});
-      const pkg=value.payload.reviewPackage,verdict=verdictQueue.shift()??'changes_requested';
+      const pkg=value.payload.reviewPackage,item=verdictQueue.shift()??'changes_requested';
+      const verdict=typeof item==='string'?item:item.verdict;
       return {status:'succeeded',value:verdict==='approved'
         ?{verdict,packageDigest:pkg.packageDigest,examinedPaths:reviewPaths(pkg),findings:[],summary:'Fixture approval'}
         :{verdict,packageDigest:pkg.packageDigest,examinedPaths:reviewPaths(pkg),
-          findings:[{id:'F1',severity:'P2',path:'a.mjs',message:'Revise',evidence:'Fixture finding'}],summary:'Fixture review'}};
+          findings:typeof item==='string'?[{id:'F1',severity:'P2',path:'a.mjs',message:'Revise',evidence:'Fixture finding'}]:item.findings,
+          summary:'Fixture review'}};
     }};
   const developerRun=createCodexDeveloperRun({requestedModel:'current-session',worker:async()=>{
     f.calls.developer++;

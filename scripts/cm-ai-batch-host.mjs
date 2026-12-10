@@ -209,6 +209,9 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       if(argv.some(value=>value.startsWith('--allow-')))throw Object.assign(new Error('invalid_arguments'),
         {code:'invalid_arguments',reason:'新版批次不接受 --allow-*；旧批次请用原入口和参数。'});
       controlPolicy=readControlPolicyFile(argv[controlOffset+1]);need(controlPolicy.qaFix==='disabled','invalid_arguments');
+      // Batch members have no continuation (reviewContinuationBinding): refuse the switch instead of ignoring it.
+      if(controlPolicy.reviewContinuation==='auto')throw Object.assign(new Error('invalid_arguments'),
+        {code:'invalid_arguments',reason:'批次成员不支持第三次受控审查，reviewContinuation 不能为 auto；去掉该字段或改为 manual。'});
     }
     need(argv.length>=6&&argv[0]==='serve'&&argv[1]==='--config'&&argv[contextOffset]==='--host-context'
       &&(controlPolicy!==null||argv[5]==='--allow-development'),'host_launch_authorization_required');
