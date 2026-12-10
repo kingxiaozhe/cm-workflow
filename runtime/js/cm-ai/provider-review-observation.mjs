@@ -108,7 +108,8 @@ function inspect(observationText,expectationText,cause,{strictBlocked=false}={})
 export const REVIEWER_PROVIDER_FAILURES=Object.freeze({
   reviewer_auth_failed:'reviewer_auth_failed',reviewer_billing_error:'reviewer_billing_error',
   reviewer_rate_limited:'reviewer_rate_limited',reviewer_server_error:'reviewer_server_error',
-  reviewer_model_not_found:'reviewer_model_not_found',reviewer_api_error:'reviewer_api_error',
+  reviewer_model_not_found:'reviewer_model_not_found',reviewer_prompt_too_long:'reviewer_prompt_too_long',
+  reviewer_api_error:'reviewer_api_error',
   provider_failed:'reviewer_provider_failed',incomplete_result:'reviewer_exited',
   missing_init:'reviewer_stream_unrecognized',unexpected_event:'reviewer_stream_unrecognized',
   invalid_event:'reviewer_stream_unrecognized'});

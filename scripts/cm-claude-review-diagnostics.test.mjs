@@ -29,7 +29,8 @@ const privateText='PRIVATE-BODY-SENTINEL sk-private-credential https://private.i
 test('API diagnostics preserve failure classes and expose only fixed categories, status and bounded token limits',()=>{
   for(const [kind,code] of [['authentication_failed','reviewer_auth_failed'],['billing_error','reviewer_billing_error'],
     ['rate_limit','reviewer_rate_limited'],['server_error','reviewer_server_error'],['model_not_found','reviewer_model_not_found'],
-    ...['invalid_request','invalid_request_error','api_error','overloaded_error','context_window_exceeded','unknown'].map(kind=>[kind,'reviewer_api_error'])]){
+    // The body says the prompt is too long: an unclassed API error becomes its own class.
+    ...['invalid_request','invalid_request_error','api_error','overloaded_error','context_window_exceeded','unknown'].map(kind=>[kind,'reviewer_prompt_too_long'])]){
     const text='API Error: 400 '+JSON.stringify({type:'error',error:{type:'invalid_request_error',
       message:'prompt is too long: 210123 tokens > 200000 maximum '+privateText},request_id:privateText});
     const {error,events}=failure(api(kind,text));
@@ -42,12 +43,24 @@ test('API diagnostics preserve failure classes and expose only fixed categories,
     assert(Buffer.byteLength(JSON.stringify(error.failureDetail))<1024);
   }
 });
+test('an input the model refuses as too long is its own class; other unclassed API errors stay reviewer_api_error',()=>{
+  const body=message=>'API Error: 400 '+JSON.stringify({type:'error',error:{type:'invalid_request_error',message}});
+  for(const [kind,text,code] of [
+    ['invalid_request',body('prompt is too long: 1200000 tokens > 1000000 maximum'),'reviewer_prompt_too_long'],
+    ['invalid_request',body('context_length_exceeded'),'reviewer_prompt_too_long'],
+    ['prompt_too_long','API Error','reviewer_prompt_too_long'],['request_too_large','API Error','reviewer_prompt_too_long'],
+    ['context_window_exceeded','API Error','reviewer_prompt_too_long'],
+    ['invalid_request',body('max_tokens: must be at least 1'),'reviewer_api_error'],['api_error','API Error','reviewer_api_error'],
+    // A named class keeps its own meaning even when the body mentions length.
+    ['rate_limit',body('prompt is too long: 1200000 tokens > 1000000 maximum'),'reviewer_rate_limited']])
+    assert.equal(failure(api(kind,text)).error.code,code,`${kind}: ${text.slice(0,60)}`);
+});
 test('unknown or malformed provider fields and oversized API bodies never enter diagnostics',()=>{
   for(const text of [privateText,'API Error: 400 '+JSON.stringify({error:{type:privateText,message:privateText}}),
     'API Error: 400 '+privateText.repeat(200),
     'API Error: 400 '+JSON.stringify({error:{type:'api_error',message:'prompt is too long: 1234567890 tokens > 200000 maximum'}})]){
     const {error}=failure(api(privateText,text,{subtype:privateText,status_code:'401',error_status:999,api_error_status:99}));
-    assert.equal(error.code,'reviewer_api_error');assert.equal(error.failureDetail.apiErrorClass,'other');
+    assert.equal(error.code,text.includes('prompt is too long')?'reviewer_prompt_too_long':'reviewer_api_error');assert.equal(error.failureDetail.apiErrorClass,'other');
     assert.equal(error.failureDetail.eventSubtype,'other');assert.equal(error.failureDetail.tokenBudget,null);
     assert.equal(error.failureDetail.httpStatus,text.startsWith('API Error: 400 ')?400:null);
     assert(!JSON.stringify(error.failureDetail).includes('PRIVATE'));
@@ -117,11 +130,11 @@ test('worker diagnostic sidecar preserves strict receipts, cleanup signals and f
   const [baseline,withDiagnostic,throwing]=await Promise.all([run(wire),run(wire,row=>rows.push(row)),
     run(wire,()=>{throw Error(privateText);})]);
   assert.deepEqual(withDiagnostic,baseline);assert.deepEqual(throwing,baseline);
-  assert.deepEqual(baseline.result,{status:'failed',code:'reviewer_api_error'});
+  assert.deepEqual(baseline.result,{status:'failed',code:'reviewer_prompt_too_long'});
   assert.deepEqual(baseline.events.map(value=>value.event),['thread.started','turn.started','process_closed']);
   assert.equal(baseline.events.at(-1).signal,'SIGKILL');assert.equal(baseline.events.at(-1).timed_out,false);
   assert.deepEqual(baseline.kills,['SIGTERM','SIGKILL']);assert.deepEqual(baseline.terminals,[]);
-  assert.equal(rows.length,1);assert.equal(rows[0].code,'reviewer_api_error');
+  assert.equal(rows.length,1);assert.equal(rows[0].code,'reviewer_prompt_too_long');
   assert.equal(rows[0].failureDetail.providerErrorClass,'invalid_request_error');
   assert(!JSON.stringify(rows).includes('PRIVATE'));assert.deepEqual(Object.keys(baseline.result),['status','code']);
 });
@@ -232,4 +245,16 @@ test('a real isolated MCP check remains pending across progress and finishes thr
     if(server){server.stdin.end();await closed;}
     await session?.close();fs.rmSync(root,{recursive:true,force:true});
   }
+});
+
+// The worker's own provider-failure lists must know the class too: only then does
+// the session's failed terminal after the API error reach the host as provider_failed.
+test('worker treats reviewer_prompt_too_long as a provider failure, like the other API error classes',async()=>{
+  const terminal={type:'result',subtype:'success',session_id,is_error:true,num_turns:1,result:'API Error',terminal_reason:'api_error',api_error_status:400};
+  const tooLong='API Error: 400 '+JSON.stringify({type:'error',error:{type:'invalid_request_error',message:'prompt is too long: 1200000 tokens > 1000000 maximum'}});
+  const [long,limited]=await Promise.all([run([init,api('invalid_request',tooLong),terminal]),run([init,api('rate_limit','API Error: 429'),terminal])]);
+  assert.deepEqual(long.result,{status:'failed',code:'reviewer_prompt_too_long'});
+  assert.deepEqual(limited.result,{status:'failed',code:'reviewer_rate_limited'});
+  assert.deepEqual(long.terminals,limited.terminals);assert.deepEqual(long.terminals,[{status:'failed',code:'provider_failed'}]);
+  assert.deepEqual(long.events.map(value=>value.event),limited.events.map(value=>value.event));
 });

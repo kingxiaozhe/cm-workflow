@@ -160,6 +160,9 @@ const apiErrors=[
   ['rate_limit',429,'API Error: 429 rate limited','reviewer_rate_limited'],
   ['server_error',529,'API Error: 529 Overloaded','reviewer_server_error'],
   ['model_not_found',404,'model: claude-opus-5 not found','reviewer_model_not_found'],
+  // dogfood 2026-12-08 (Wue T-007): the model refused a 1.9 MB review input; it used to read as reviewer_api_error.
+  ['invalid_request',400,'API Error: 400 '+JSON.stringify({type:'error',error:{type:'invalid_request_error',
+    message:'prompt is too long: 1200000 tokens > 1000000 maximum'}}),'reviewer_prompt_too_long'],
 ];
 for(const [error,status,text,failure] of apiErrors)
 test(`#8 ${error==='authentication_failed'?'real Claude CLI':'in-process Claude worker'} ${error} ends in a retryable review that names ${failure}`,t=>{

@@ -16,6 +16,14 @@ const REQUEST_LIMIT=10*1024*1024,PROMPT_LIMIT=11*1024*1024;
 // Codex rejects native input above 1,048,576 characters. Bound UTF-8 bytes
 // conservatively: this also fits that character limit, including multibyte text.
 const CODEX_INPUT_LIMIT=1024*1024;
+// Claude accepts far more bytes, but its real limit is tokens: the full form sends
+// every file as base64, which costs several times the tokens of the same bytes as
+// UTF-8 text. Above this size Claude gets the same lossless compact presentation
+// when it is smaller. Nothing new is refused: PROMPT_LIMIT stays the hard bound.
+// dogfood 2026-12-08 (Wue T-007): a 1.9 MB full-form package was refused by the
+// model as prompt_too_long three times and the task had to be reopened; the same
+// package went through in compact form.
+const CLAUDE_COMPACT_THRESHOLD=1024*1024;
 // The rules review-runner.mjs enforces. A reply that breaks them never becomes a
 // receipt; the owner keeps the original call and applies its recovery contract.
 export {VERDICT_RULES};
@@ -139,9 +147,9 @@ function presentationPrompt(data,instructions,policy,provider){
   const full=`${instructions}\n<cm-review-data-json>\n${JSON.stringify(data)}`;
   let prompt=full;
   if(policy)readExecutionPolicy(policy);
-  // An immutable legacy policy stays null. Only an otherwise untransportable
-  // Codex input needs this lossless fallback; small legacy prompts stay exact.
-  if(policy||provider==='codex'&&Buffer.byteLength(full,'utf8')>CODEX_INPUT_LIMIT){
+  // An immutable legacy policy stays null. Only an input too large for the
+  // provider in full form needs this lossless fallback; small legacy prompts stay exact.
+  if(policy||Buffer.byteLength(full,'utf8')>(provider==='codex'?CODEX_INPUT_LIMIT:CLAUDE_COMPACT_THRESHOLD)){
     const compact=`${presentationInstructions(instructions)}\n<cm-review-data-json>\n${JSON.stringify(compactReviewData(data))}`;
     // Select by actual bytes, never estimated provider tokens. Fallback is complete.
     if(Buffer.byteLength(compact,'utf8')<Buffer.byteLength(full,'utf8'))prompt=compact;

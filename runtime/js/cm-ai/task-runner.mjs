@@ -131,6 +131,7 @@ const REVIEW_FAILURE_HINTS=Object.freeze({
   reviewer_rate_limited:'审查请求被限流或额度用尽；等额度恢复后再恢复原 run 重派本轮审查',
   reviewer_server_error:'审查服务端错误或过载；稍后恢复原 run 重派本轮审查',
   reviewer_model_not_found:'审查模型不存在或当前账号不可用；模型已绑定原 run 配置，确认账号可用该模型后恢复，换模型需新建运行',
+  reviewer_prompt_too_long:'审查模型拒收本轮审查输入：内容超出它的输入上限，没有结论；原样重派不会成功。把大文件移出本任务范围或拆小任务，再用 --supersede-reviewed-evidence 新建运行重做',
   reviewer_api_error:'审查 API 返回错误且没有结论；核对审查 CLI 账号与网络后恢复原 run 重派本轮审查',
   reviewer_provider_failed:'审查进程报告失败且没有结论；核对审查 CLI 后恢复原 run 重派本轮审查',
   reviewer_exited:'审查进程没有给出结论就退出；核对审查 CLI 能否正常运行后恢复原 run 重派本轮审查',
