@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {openControlRun,controlLaunchTarget,inspectRunHistory} from './cm-ai-run.mjs';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
+import {createCodexDeveloperRun} from '../runtime/js/cm-ai/codex-developer-adapter.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {openExecutionStore} from '../runtime/js/cm-ai/execution-store.mjs';
 import {oldWriterOpen,prepareReviewedEvidenceSupersession} from '../runtime/js/cm-ai/reviewed-evidence-supersede.mjs';
@@ -66,6 +67,23 @@ async function stoppedPredecessor(f,runId='old-run-0001'){
   return {definition,target:controlLaunchTarget(f.snapshotOf(runId))};
 }
 
+async function cancelledAfterDevelop(f,runId){
+  const definition=f.definitionFor(runId),execution=f.execution();
+  execution.developer.run=createCodexDeveloperRun({requestedModel:'fixture',worker:async()=>{
+    fs.writeFileSync(path.join(f.codeProject,'a.mjs'),'export const a=2;\n');
+    return {status:'succeeded',value:{outcome:'implemented',
+      application:{status:'no_relevant_lesson',note:null},retrospective:{status:'no_new_lesson',candidates:[],reason:null}}};
+  }});
+  const run=await openControlRun(definition,'create',execution);
+  try{
+    const handle=(operation,requestId)=>run.host.handle({version:1,operation,requestId,identity:definition.identity});
+    const result=await handle('start','develop');
+    assert.equal(result.state,'awaiting_review',JSON.stringify(result));
+    assert.equal((await handle('cancel','stop')).state,'cancelled');
+  }finally{run.close();}
+  return controlLaunchTarget(f.snapshotOf(runId));
+}
+
 const reason='旧运行开发额度用完，按批准重开新一轮';
 
 test('v2 create keeps refusing supersede without the previewed predecessor target',async t=>{
@@ -100,6 +118,65 @@ test('v2 create with the exact predecessor target records the supersession and s
   assert.equal(supersession.reason,reason);
   // The predecessor's journal is evidence, never rewritten by the restart.
   assert.deepEqual(fs.readFileSync(path.join(f.store('old-run-0001'),'state.json')),before);
+});
+
+test('v2 restart names the only run that reached work and keeps a cancelled preflight in history',async t=>{
+  const f=fixture(t);
+  const preflight=await stoppedPredecessor(f,'cancelled-preflight');
+  const target=await cancelledAfterDevelop(f,'worked-predecessor');
+  const ids=['cancelled-preflight','worked-predecessor'];
+  const prior=ids.map(id=>fs.readFileSync(path.join(f.store(id),'state.json')));
+  const handoff=path.join(f.specsDir,'.reviews','work-T-001-a1-handoff.json');
+  const handoffBefore=fs.readFileSync(handoff);
+  const next=f.definitionFor('new-run-0001');
+  await assert.rejects(openControlRun(next,'create',f.execution(),
+    {supersedeReason:reason,supersedeTarget:preflight.target,acceptSupersededCodeDrift:true}),{code:'snapshot_changed'});
+  assert.equal(fs.existsSync(f.store('new-run-0001')),false);
+  await assert.rejects(openControlRun(next,'create',f.execution(),{supersedeReason:reason,supersedeTarget:target}),
+    {code:'supersede_code_drift'});
+  const run=await openControlRun(next,'create',f.execution(),
+    {supersedeReason:reason,supersedeTarget:target,acceptSupersededCodeDrift:true});
+  run.close();
+  const record=f.snapshotOf('new-run-0001').records[1].payload.record;
+  assert.deepEqual(record.previousRunIds,ids);
+  assert.deepEqual(ids.map(id=>fs.readFileSync(path.join(f.store(id),'state.json'))),prior);
+  assert.equal(fs.readFileSync(path.join(f.codeProject,'a.mjs'),'utf8'),'export const a=2;\n');
+  const archived=path.join(f.specsDir,'.reviews','.superseded');
+  const file=fs.readdirSync(archived).find(name=>name.startsWith('work-T-001-a1-handoff.json.'));
+  assert.deepEqual(fs.readFileSync(path.join(archived,file)),handoffBefore);
+});
+
+test('v2 restart refuses to choose between several cancelled preflights',async t=>{
+  const f=fixture(t);
+  const {target}=await stoppedPredecessor(f,'first-preflight');
+  await stoppedPredecessor(f,'second-preflight');
+  await assert.rejects(openControlRun(f.definitionFor('new-run-0001'),'create',f.execution(),
+    {supersedeReason:reason,supersedeTarget:target}),{code:'supersede_unavailable'});
+  assert.equal(fs.existsSync(f.store('new-run-0001')),false);
+});
+
+test('v2 restart refuses to choose between two stopped runs that both reached development',async t=>{
+  const f=fixture(t);
+  const target=await cancelledAfterDevelop(f,'first-worked-run');
+  fs.writeFileSync(path.join(f.codeProject,'a.mjs'),'export const a=1;\n');
+  await cancelledAfterDevelop(f,'second-worked-run');
+  await assert.rejects(openControlRun(f.definitionFor('new-run-0001'),'create',f.execution(),
+    {supersedeReason:reason,supersedeTarget:target,acceptSupersededCodeDrift:true}),{code:'supersede_unavailable'});
+  assert.equal(fs.existsSync(f.store('new-run-0001')),false);
+});
+
+test('restart holds both the cancelled preflight and substantive writer through supersession',async t=>{
+  const f=fixture(t);
+  const preflight=await stoppedPredecessor(f,'cancelled-preflight');
+  const target=await cancelledAfterDevelop(f,'worked-predecessor');
+  const holds=[];
+  t.after(()=>holds.forEach(held=>held.close()));
+  prepareReviewedEvidenceSupersession({specsDir:f.specsDir,codeProject:f.codeProject,feature:f.feature,
+    identity:f.definitionFor('new-run-0001').identity,reason,tasksPath:path.join(f.specsDir,f.feature,'tasks.md'),
+    expectedPredecessor:target,predecessorTarget:controlLaunchTarget,holds,acceptSupersededCodeDrift:true});
+  assert.equal(holds.length,2);
+  await assert.rejects(openControlRun(preflight.definition,'resume',f.execution()),{code:'store_busy'});
+  await assert.rejects(openControlRun(f.definitionFor('worked-predecessor'),'resume',f.execution()),{code:'store_busy'});
 });
 
 test('a second v2 restart must name the newest live predecessor, not an already superseded one',async t=>{

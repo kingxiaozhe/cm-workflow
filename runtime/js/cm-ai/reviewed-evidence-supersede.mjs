@@ -54,6 +54,28 @@ function carriedReviewFrom(runId,state,supersession){
   return bounded?{previousRunId:runId,verdict:bounded.verdict,summary:bounded.summary,findings:bounded.findings}:null;
 }
 
+function directPredecessors({priorRuns,alreadySuperseded}){
+  return priorRuns.filter(run=>!alreadySuperseded.has(run.runId)).sort((a,b)=>a.runId.localeCompare(b.runId));
+}
+
+function canOnlyBePreflight(run){
+  // Replay has already validated these records. Only a journal with no event
+  // besides init and explicit cancel can be dismissed as having never run.
+  const {records}=run.snapshot;
+  return records.length===2&&records[1].payload.type==='control'&&records[1].payload.event==='cancel';
+}
+
+function lockPredecessor(specsDir,execution,repositoryId,run,holds){
+  let held;
+  try{held=openExecutionStore({specsRoot:specsDir,identity:{repositoryId,runId:run.runId},
+    fingerprints:run.snapshot.fingerprints,create:false});}
+  catch(error){unavailable(`旧运行 ${run.runId} 的 writer 无法锁定（${error.code??'open_failed'}）；可能正被恢复或另一次重开占用`);}
+  const writerFile=path.join(execution,run.runId,'writer.sqlite');
+  ownedWriters.add(writerFile);
+  holds.push({snapshot:held.snapshot,close(){try{held.close();}finally{ownedWriters.delete(writerFile);}}});
+  try{return held.snapshot();}catch(error){targetChanged(`旧运行 ${run.runId} 的状态无法再次验证（${error.code??'read_failed'}）；先只读 inspect-history 核对。`);}
+}
+
 function taskChecked(tasksPath,taskId){
   const rows=taskDeclarations(fs.readFileSync(tasksPath,'utf8'),
     {grammar:approvedTaskGrammar(path.dirname(path.dirname(tasksPath)))}).filter(task=>task.id===taskId);
@@ -171,38 +193,29 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
   let {previousRunIds,priorRuns,alreadySuperseded,runDirectories}=scan();
   if(!previousRunIds.length)unavailable('没有同 feature、task 的旧运行');
   if(typeof afterDiscovery==='function')afterDiscovery();
+  let selectedRunId=null;
   if(expectedPredecessor){
-    // V2 approval names one predecessor state. More than one live predecessor is
-    // ambiguous, and any movement after the preview stops before archiving.
-    const direct=priorRuns.filter(run=>!alreadySuperseded.has(run.runId));
-    if(direct.length!==1)unavailable(`新版重开只接受一条未被取代的直接前驱运行，当前有 ${direct.length} 条`);
-    const [run]=direct;
+    const direct=directPredecessors({priorRuns,alreadySuperseded});
+    const eligible=direct.length===1?direct:direct.filter(run=>!canOnlyBePreflight(run));
+    if(eligible.length!==1)unavailable(`新版重开需要唯一直接前驱。当前有 ${direct.length} 条未被取代的运行，${eligible.length} 条进入实际工作或包含其他记录`);
+    const [run]=eligible;
     if(expectedPredecessor.identity.repositoryId!==identity.repositoryId||expectedPredecessor.identity.runId!==run.runId
       ||expectedPredecessor.identity.taskId!==identity.taskId)
       targetChanged(`重开目标指向的旧运行与实际直接前驱 ${run.runId} 不一致；先只读 inspect-history 核对，不自动替换目标。`);
-    // Take the predecessor's writer lock BEFORE the final comparison and keep it
-    // (the caller releases it) through journaling and archiving. A concurrent
-    // resume of the old run, or a second restart naming a different new run, then
-    // fails as unavailable instead of racing this approval.
+    selectedRunId=run.runId;
+    // Hold every direct writer through the journal and archive. A preflight
+    // history also participates in the rediscovery and drift checks.
     need(Array.isArray(holds),'supersede_unavailable');
-    let held;
-    try{held=openExecutionStore({specsRoot:specsDir,identity:{repositoryId:identity.repositoryId,runId:run.runId},
-      fingerprints:run.snapshot.fingerprints,create:false});}
-    catch(error){unavailable(`旧运行 ${run.runId} 的 writer 无法锁定（${error.code??'open_failed'}）；可能正被恢复或另一次重开占用`);}
-    const writerFile=path.join(execution,run.runId,'writer.sqlite'),release=held.close;
-    ownedWriters.add(writerFile);
-    held={snapshot:held.snapshot,close(){try{release();}finally{ownedWriters.delete(writerFile);}}};
-    holds.push(held);
-    let current;
-    try{current=held.snapshot();}catch(error){targetChanged(`旧运行 ${run.runId} 的状态无法再次验证（${error.code??'read_failed'}）；先只读 inspect-history 核对。`);}
-    if(digest(predecessorTarget(current))!==digest(expectedPredecessor))
-      targetChanged(`旧运行 ${run.runId} 的状态在预览后已经变化；先只读 inspect-history 核对当前 supersedeTarget，不自动替换目标。`);
-    // Discovery above ran before this lock. Another restart naming a different new
-    // run may have completed in between and become the live predecessor, so look
-    // again under the lock and require the very same single direct predecessor.
+    for(const prior of direct){
+      const current=lockPredecessor(specsDir,execution,identity.repositoryId,prior,holds);
+      if(current.revision!==prior.snapshot.revision
+        ||(prior.runId===selectedRunId&&digest(predecessorTarget(current))!==digest(expectedPredecessor)))
+        targetChanged(`旧运行 ${prior.runId} 的状态已经变化；先只读 inspect-history 核对当前 supersedeTarget，不自动替换目标。`);
+    }
+    // Another restart may have completed between discovery and writer locks.
     const again=scan();
-    const directNow=again.priorRuns.filter(prior=>!again.alreadySuperseded.has(prior.runId));
-    if(directNow.length!==1||directNow[0].runId!==run.runId
+    const revisions=rows=>rows.map(({runId,snapshot})=>[runId,snapshot.revision]);
+    if(digest(revisions(directPredecessors(again)))!==digest(revisions(direct))
       ||[...again.previousRunIds].sort().join('\n')!==[...previousRunIds].sort().join('\n'))
       targetChanged('持锁后重新发现的同任务运行与批准时不同（另一次重开或新运行已出现）；先只读 inspect-history 核对，不自动替换目标。');
     // A run directory with no readable task identity yet (for example the leftover of a
@@ -225,7 +238,7 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
   // A run that stopped before any handoff or review has nothing to archive; the
   // record still ends the prior runs and carries any accepted code drift.
   const previous=new Set(previousRunIds);
-  const carriedReview=priorRuns.filter(run=>!alreadySuperseded.has(run.runId)&&run.carriedReview
+  const carriedReview=priorRuns.filter(run=>(selectedRunId===null?!alreadySuperseded.has(run.runId):run.runId===selectedRunId)&&run.carriedReview
     &&previous.has(run.carriedReview.previousRunId))
     .sort((a,b)=>a.runId<b.runId?-1:a.runId>b.runId?1:0).at(-1)?.carriedReview??null;
   const names=evidenceNames(reviewsDir,feature,identity.taskId);
