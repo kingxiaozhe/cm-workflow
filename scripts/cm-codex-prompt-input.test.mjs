@@ -76,6 +76,7 @@ function request(pkg,provider){return requestFor({invocationId:'synthetic-review
 function parse(prompt){const at=prompt.indexOf(marker);assert(at>0);return {prefix:prompt.slice(0,at),data:JSON.parse(prompt.slice(at+marker.length))};}
 function expected(pkg,isCause=false){return {reviewPackage:pkg,priorReview:null,examinedPaths:isCause?causeReviewPaths(pkg):reviewPaths(pkg),
   ...(!isCause&&pkg.handoff?{handoffPath:pkg.handoff.path}:{})};}
+const expandOrSame=data=>data.presentation?expandReviewData(data):data;
 function complete(prompt,pkg,isCause=false){
   const parsed=parse(prompt);assert(parsed.data.presentation,'Large fallback must retain a complete inline table');
   const restored=expandReviewData(parsed.data),original=expected(pkg,isCause);
@@ -85,8 +86,8 @@ function complete(prompt,pkg,isCause=false){
 }
 
 test('policy-null large Codex implementation prompt fits the input boundary with every canonical evidence byte preserved',t=>{
-  const f=fixture(t),pkg=material(f),raw=buildReviewPrompt(request(pkg,'claude'),'claude');
-  assert(Buffer.byteLength(raw,'utf8')>INPUT_LIMIT);assert.deepEqual(parse(raw).data,expected(pkg));
+  const f=fixture(t),pkg=material(f);
+  assert(Buffer.byteLength(JSON.stringify(expected(pkg)),'utf8')>INPUT_LIMIT,'the full form alone is over the bound');
   const prompt=buildReviewPrompt(request(pkg,'codex'),'codex');
   assert(Buffer.byteLength(prompt,'utf8')<=INPUT_LIMIT,'CM_CODEX_PROMPT_INPUT: final complete Codex prompt must fit the conservative UTF-8 input bound');
   const data=complete(prompt,pkg),restored=expandReviewData(data).reviewPackage;
@@ -95,14 +96,26 @@ test('policy-null large Codex implementation prompt fits the input boundary with
   assert.match(restored.specification.designExcerpt,/System context/);assert.equal(restored.specification.testCases.length,1);
 });
 
-test('small policy-null Codex and unchanged Claude keep the exact legacy prefix and serialized evidence',t=>{
+// dogfood 2026-12-08 (Wue T-007): a 1.9 MB full-form package (every file as base64) was refused by the Claude
+// reviewer as prompt_too_long three times and the task had to be reopened; the compact form of the same package passed.
+test('small policy-null prompts keep the exact legacy form; a large Claude prompt gets the same lossless compact form as Codex',t=>{
   const f=fixture(t),pkg=material(f,128),codex=buildReviewPrompt(request(pkg,'codex'),'codex'),claude=buildReviewPrompt(request(pkg,'claude'),'claude');
   assert.equal(codex,claude);const parsed=parse(codex);assert.equal(sha(parsed.prefix),LEGACY_PREFIX_SHA);
   assert.equal(codex,parsed.prefix+marker+JSON.stringify(expected(pkg)));assert.equal(parsed.data.presentation,undefined);
   assert(Buffer.byteLength(codex,'utf8')<INPUT_LIMIT);
   const large=material(f),largeClaude=buildReviewPrompt(request(large,'claude'),'claude');
-  assert.equal(sha(parse(largeClaude).prefix),LEGACY_PREFIX_SHA);assert.equal(parse(largeClaude).data.presentation,undefined);
-  assert.equal(largeClaude,parsed.prefix+marker+JSON.stringify(expected(large)));
+  const full=parsed.prefix+marker+JSON.stringify(expected(large));
+  assert(Buffer.byteLength(full,'utf8')>INPUT_LIMIT);
+  assert.equal(largeClaude,buildReviewPrompt(request(large,'codex'),'codex'));
+  assert(Buffer.byteLength(largeClaude,'utf8')<Buffer.byteLength(full,'utf8'));complete(largeClaude,large);
+  // Just under the threshold nothing changes for Claude: the exact legacy form.
+  const under=material(f,150*1024),underClaude=buildReviewPrompt(request(under,'claude'),'claude');
+  assert(Buffer.byteLength(underClaude,'utf8')<=INPUT_LIMIT&&Buffer.byteLength(underClaude,'utf8')>400*1024);
+  assert.equal(underClaude,parsed.prefix+marker+JSON.stringify(expected(under)));assert.equal(parse(underClaude).data.presentation,undefined);
+  // Content the compact form cannot shrink stays in full form for Claude and is still sent (Codex refuses it).
+  const binary=material(f,700*1024,'binary'),binaryClaude=buildReviewPrompt(request(binary,'claude'),'claude');
+  assert(Buffer.byteLength(binaryClaude,'utf8')>INPUT_LIMIT);
+  assert.deepEqual(expandOrSame(parse(binaryClaude).data),expected(binary));
 });
 
 test('the existing explicit policy still chooses the same full or compact representation for both providers',t=>{
@@ -116,9 +129,10 @@ test('the existing explicit policy still chooses the same full or compact repres
 });
 
 test('a large legal cause review retains all diagnosed files, round-two caller context and feedback',t=>{
-  const f=fixture(t),pkg=cause(f),raw=buildCauseReviewPrompt(request(pkg,'claude'),'claude');assert(Buffer.byteLength(raw,'utf8')>INPUT_LIMIT);
-  assert.deepEqual(parse(raw).data,expected(pkg,true));
+  const f=fixture(t),pkg=cause(f);
+  assert(Buffer.byteLength(JSON.stringify(expected(pkg,true)),'utf8')>INPUT_LIMIT,'the full form alone is over the bound');
   const prompt=buildCauseReviewPrompt(request(pkg,'codex'),'codex');
+  assert.equal(buildCauseReviewPrompt(request(pkg,'claude'),'claude'),prompt,'Claude gets the same compact cause prompt above the threshold');
   assert(Buffer.byteLength(prompt,'utf8')<=INPUT_LIMIT,'CM_CODEX_PROMPT_INPUT: complete cause evidence and context must fit before dispatch');
   complete(prompt,pkg,true);
 });

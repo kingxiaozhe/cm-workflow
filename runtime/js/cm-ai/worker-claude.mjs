@@ -93,7 +93,7 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
         ?`${code}:${JSON.stringify(failureDetail)}`:code;
       const cleanupGroup=ownedProcessCleanup(child,{killProcess});
       const providerFailure=()=>['provider_failed','reviewer_auth_failed','reviewer_billing_error',
-        'reviewer_rate_limited','reviewer_server_error','reviewer_model_not_found','reviewer_api_error'].includes(failure);
+        'reviewer_rate_limited','reviewer_server_error','reviewer_model_not_found','reviewer_prompt_too_long','reviewer_api_error'].includes(failure);
       const mayRead=()=>failure===null||['cancelled','timeout'].includes(failure)
         ||typeof onTerminal==='function'&&providerFailure();
       const stream=createClaudeReviewStream(event=>{
@@ -103,7 +103,7 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
       },onNotice,verification?VERIFICATION_TOOLS:[]);
       const stop=code=>{
         if(!['cancelled','timeout','provider_failed','reviewer_auth_failed','reviewer_billing_error',
-          'reviewer_rate_limited','reviewer_server_error','reviewer_model_not_found','reviewer_api_error'].includes(code))receiptInvalid=true;
+          'reviewer_rate_limited','reviewer_server_error','reviewer_model_not_found','reviewer_prompt_too_long','reviewer_api_error'].includes(code))receiptInvalid=true;
         if(failure===null||['cancelled','timeout'].includes(failure))failure=code;
         if (code==='unexpected_tool_or_content') {
           // A successful non-StructuredOutput tool breaks the review boundary: kill now.

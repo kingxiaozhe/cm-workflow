@@ -65,6 +65,12 @@ function apiFailureDetail(message) {
   return detail;
 }
 
+// The model refused the input itself as too long. Sending the same prompt again
+// cannot succeed, so it gets its own class instead of the generic API error.
+const INPUT_TOO_LONG = new Set(['prompt_too_long','context_length_exceeded','context_window_exceeded','request_too_large']);
+const inputTooLong = detail => INPUT_TOO_LONG.has(detail.apiErrorClass) || INPUT_TOO_LONG.has(detail.providerErrorClass)
+  || detail.errorFlags.some(flag => INPUT_TOO_LONG.has(flag));
+
 export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools = []) {
   const permitted=new Set(allowedTools);
   let session = null, stage = 'init', value, noticeCount = 0, thinkingCount = 0, progressCount = 0, rejectedAttempts = 0, current = null;
@@ -177,7 +183,8 @@ export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools 
         // carries no verdict: stop with the class so the user knows what to fix.
         if (typeof message.error === 'string' && message.parent_tool_use_id === null
           && message.message?.role === 'assistant' && toolIds.size === 0) {
-          reject(Object.hasOwn(API_ERROR_CLASSES, message.error) ? API_ERROR_CLASSES[message.error] : 'reviewer_api_error',null,'api_error');
+          reject(Object.hasOwn(API_ERROR_CLASSES, message.error) ? API_ERROR_CLASSES[message.error]
+            : inputTooLong(apiFailureDetail(message)) ? 'reviewer_prompt_too_long' : 'reviewer_api_error',null,'api_error');
         }
         if (message.parent_tool_use_id !== null || message.error != null
           || message.message?.role !== 'assistant') reject('unexpected_assistant');
