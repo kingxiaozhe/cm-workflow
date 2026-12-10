@@ -112,7 +112,7 @@ test('small policy-null prompts keep the exact legacy form; a large Claude promp
   const under=material(f,150*1024),underClaude=buildReviewPrompt(request(under,'claude'),'claude');
   assert(Buffer.byteLength(underClaude,'utf8')<=INPUT_LIMIT&&Buffer.byteLength(underClaude,'utf8')>400*1024);
   assert.equal(underClaude,parsed.prefix+marker+JSON.stringify(expected(under)));assert.equal(parse(underClaude).data.presentation,undefined);
-  // Content the compact form cannot shrink stays in full form for Claude and is still sent (Codex refuses it).
+  // Binary content stays base64 in whichever form is smaller; Claude still gets every byte (Codex refuses this size).
   const binary=material(f,700*1024,'binary'),binaryClaude=buildReviewPrompt(request(binary,'claude'),'claude');
   assert(Buffer.byteLength(binaryClaude,'utf8')>INPUT_LIMIT);
   assert.deepEqual(expandOrSame(parse(binaryClaude).data),expected(binary));

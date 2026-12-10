@@ -246,3 +246,15 @@ test('a real isolated MCP check remains pending across progress and finishes thr
     await session?.close();fs.rmSync(root,{recursive:true,force:true});
   }
 });
+
+// The worker's own provider-failure lists must know the class too: only then does
+// the session's failed terminal after the API error reach the host as provider_failed.
+test('worker treats reviewer_prompt_too_long as a provider failure, like the other API error classes',async()=>{
+  const terminal={type:'result',subtype:'success',session_id,is_error:true,num_turns:1,result:'API Error',terminal_reason:'api_error',api_error_status:400};
+  const tooLong='API Error: 400 '+JSON.stringify({type:'error',error:{type:'invalid_request_error',message:'prompt is too long: 1200000 tokens > 1000000 maximum'}});
+  const [long,limited]=await Promise.all([run([init,api('invalid_request',tooLong),terminal]),run([init,api('rate_limit','API Error: 429'),terminal])]);
+  assert.deepEqual(long.result,{status:'failed',code:'reviewer_prompt_too_long'});
+  assert.deepEqual(limited.result,{status:'failed',code:'reviewer_rate_limited'});
+  assert.deepEqual(long.terminals,limited.terminals);assert.deepEqual(long.terminals,[{status:'failed',code:'provider_failed'}]);
+  assert.deepEqual(long.events.map(value=>value.event),limited.events.map(value=>value.event));
+});
