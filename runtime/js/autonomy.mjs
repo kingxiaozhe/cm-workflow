@@ -8,9 +8,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
-import {taskLines,TASK_GRAMMAR,recordedTaskGrammar,specLines} from './spec-task-line.mjs';
+import {spawnSync} from 'node:child_process';
+import {taskLines,TASK_GRAMMAR,recordedTaskGrammar,specLines,approvedTaskGrammar} from './spec-task-line.mjs';
+import {parseTaskScopes,scopesOverlap} from './task-scope.mjs';
 import {validateTestCases} from '../../scripts/validate-test-cases.mjs';
-import {declaredAcceptanceIds,DEPENDENCY} from './cm-ai/cm-ai-admission.mjs';
+import {declaredAcceptanceIds,DEPENDENCY,parseFeatureTaskText} from './cm-ai/cm-ai-admission.mjs';
 import {taskNames,acceptanceLanguage,weakensLanguage,versionNote,plainVersionNote,testingLanguage} from './acceptance-language.mjs';
 
 export const AUTONOMY_FILE='autonomy.json',AUTONOMY_OFF_FILE='autonomy.off.json',REOPEN_DIR='autonomy-reopens',AUTO_REOPEN_LIMIT=2;
@@ -86,6 +88,162 @@ export function takeReopen(project,task,{env=process.env,now=Date.now()}={}){
     return {count:slot};
   }
   return {refused:true,count:AUTO_REOPEN_LIMIT};
+}
+
+// Parked tasks (skills/cm-ai/references/autonomy-parking.md). A stop that only one
+// task needs the person for no longer halts the feature: the task's unfinished edits
+// are shelved in a git stash, the question is recorded and paged, and the session
+// carries on with tasks that neither wait for the parked one nor write its files
+// (Wue 14.ideas-pond: T-005 waited 12.9 h for one answer while seven tasks that did
+// not depend on it sat idle). Parking never approves, completes or reopens anything.
+export const PARKED_DIR='autonomy-parked';
+const TASK_REF=/^\d+\.[^/\\\s]+\/T-\d+$/;
+const refuse=(code,reason)=>Object.assign(new Error(code),{code,reason});
+const parkedFile=(env,project,task)=>path.join(autonomyHome(env),PARKED_DIR,`${slotPrefix(reopenKey(project,task))}.json`);
+const realDirectory=value=>{
+  try{const real=fs.realpathSync(path.resolve(value));return fs.lstatSync(real).isDirectory()?real:null;}catch{return null;}
+};
+function git(project,args,{allow=[0]}={}){
+  const result=spawnSync('git',args,{cwd:project,encoding:'utf8',maxBuffer:16*1024*1024,env:{...process.env,GIT_OPTIONAL_LOCKS:'0'}});
+  if(result.error||!allow.includes(result.status))
+    throw refuse('park_git_failed',`git ${args[0]} 失败：${String(result.stderr||result.error?.message||'').trim().slice(0,200)}`);
+  return {status:result.status,stdout:result.stdout};
+}
+// Paths under the code project that differ from HEAD, relative to the project;
+// a rename lists both names. Ignored files are left alone (git stash leaves them too).
+function dirtyPaths(project){
+  const prefix=git(project,['rev-parse','--show-prefix']).stdout.trim();
+  const fields=git(project,['status','--porcelain=v1','-z','--untracked-files=all','--','.']).stdout.split('\0');
+  const paths=new Set();
+  for(let index=0;index<fields.length;index++){
+    const field=fields[index];if(!field)continue;
+    const add=name=>paths.add(name.startsWith(prefix)?name.slice(prefix.length):name);
+    add(field.slice(3));
+    if(/[RC]/.test(field.slice(0,2)))add(fields[++index]??'');
+  }
+  paths.delete('');
+  return {prefix,paths:[...paths].sort()};
+}
+function readTasks(specsDir,feature){
+  const file=path.join(specsDir,feature,'tasks.md');
+  let text;
+  try{if(!fs.lstatSync(file).isFile()||fs.statSync(file).size>1048576)throw new Error();text=fs.readFileSync(file,'utf8');}
+  catch{throw refuse('park_tasks_unreadable',`读不到 ${feature}/tasks.md`);}
+  const grammar=approvedTaskGrammar(specsDir),parsed=parseFeatureTaskText(text,{allowDependencyPunctuation:true,grammar});
+  if(parsed.error)throw refuse('park_tasks_unreadable',`${feature}/tasks.md 解析失败（${parsed.error}）`);
+  return {parsed,scopes:parseTaskScopes(text,{grammar})};
+}
+function parkedRecord(value){
+  const text=item=>typeof item==='string'&&item!=='';
+  return record(value)&&value.version===1&&text(value.project)&&text(value.specsDir)&&TASK_REF.test(value.task??'')
+    &&words(value.reason)&&iso(value.at)&&/^[0-9a-f]{40,64}$/.test(value.head??'')
+    &&(value.stash===null||/^[0-9a-f]{40,64}$/.test(value.stash??''))&&Array.isArray(value.paths)&&value.paths.every(text);
+}
+// {items,unreadable}: every task still parked, oldest first. A record that is not
+// the shape parkTask writes counts as unreadable; callers must not treat it as "none".
+export function readParked(env=process.env){
+  const dir=path.join(autonomyHome(env),PARKED_DIR),items=[];let unreadable=0,names;
+  try{names=fs.readdirSync(dir);}catch(error){if(error.code==='ENOENT')return {items,unreadable};throw error;}
+  for(const name of names){
+    if(!/^[0-9a-f]{32}\.json$/.test(name))continue;
+    const read=readJson(path.join(dir,name));
+    if(read.invalid||read.missing||!parkedRecord(read.value)
+      ||`${slotPrefix(reopenKey(read.value.project,read.value.task))}.json`!==name){unreadable++;continue;}
+    items.push(read.value);
+  }
+  return {items:items.sort((a,b)=>a.at.localeCompare(b.at)||a.task.localeCompare(b.task)),unreadable};
+}
+
+// Which of the feature's open tasks may run while `parked` (task ids of that feature)
+// wait for the person: prerequisites done (a parked task is not done, so everything
+// behind it waits too), files declared, and no file shared with a parked task.
+export function continuableTasks({specsDir,feature,parked}){
+  const {parsed,scopes}=readTasks(specsDir,feature),held=[...new Set(parked)];
+  const byId=new Map(parsed.tasks.map(task=>[task.id,task])),continuable=[],skipped=[];
+  const unknown=held.filter(id=>!scopes.tasks.has(id));
+  for(const task of parsed.tasks){
+    if(task.completed||task.dropped)continue;
+    if(held.includes(task.id)){skipped.push({id:task.id,why:'已搁置，等用户回答'});continue;}
+    const waiting=(parsed.dependencies.get(task.id)??[]).filter(id=>{const dep=byId.get(id);return !dep||!(dep.completed||dep.dropped);});
+    if(waiting.length){skipped.push({id:task.id,why:`依赖还没完成的 ${waiting.join('、')}`});continue;}
+    if(unknown.length){skipped.push({id:task.id,why:`搁置的 ${unknown.join('、')} 没有写明文件范围，无法证明不冲突`});continue;}
+    const scope=scopes.tasks.get(task.id)?.scope;
+    if(!scope){skipped.push({id:task.id,why:'没有写明文件范围，无法证明不冲突'});continue;}
+    const clash=held.find(id=>scopesOverlap(scope,scopes.tasks.get(id).scope));
+    if(clash){skipped.push({id:task.id,why:`和搁置的 ${clash} 要改同一个文件`});continue;}
+    continuable.push({id:task.id,description:task.description});
+  }
+  return {continuable,skipped};
+}
+
+// Shelve the task's unfinished edits and record the question. Refuses, changing
+// nothing, unless every uncommitted change under the code project is one of the
+// task's declared files: anything else on disk is not this task's to move.
+export function parkTask({project,specsDir,task,reason},{env=process.env,now=Date.now()}={}){
+  if(typeof task!=='string'||!TASK_REF.test(task))throw new Error('autonomy_task_invalid');
+  if(!words(reason))throw new Error('autonomy_reason_invalid');
+  const code=realDirectory(project),specs=realDirectory(specsDir);
+  if(!code||!specs)throw refuse('park_path_invalid','代码目录或规格目录不存在');
+  if(specs===code||specs.startsWith(code+path.sep))throw refuse('park_specs_inside_project','规格目录在代码目录里面，搁置会把规格和审查记录一起收走');
+  const [feature,taskId]=task.split('/'),{parsed,scopes}=readTasks(specs,feature);
+  const entry=parsed.tasks.find(item=>item.id===taskId);
+  if(!entry||entry.completed||entry.dropped)throw refuse('park_task_not_open',`${task} 不是未完成的任务`);
+  const scope=scopes.tasks.get(taskId)?.scope;
+  if(!scope)throw refuse('park_scope_missing',`${task} 没有写明文件范围（- 范围:）`);
+  const file=parkedFile(env,code,task);
+  if(fs.existsSync(file))throw refuse('park_already_parked',`${task} 已经搁置`);
+  if(git(code,['rev-parse','--is-inside-work-tree'],{allow:[0,128]}).status!==0)throw refuse('park_not_git','代码目录不在 git 仓库里');
+  const head=git(code,['rev-parse','--verify','HEAD']).stdout.trim(),{paths}=dirtyPaths(code);
+  const outside=paths.filter(item=>!scope.includes(item));
+  if(outside.length)throw refuse('park_changes_outside_scope',
+    `代码目录里有本任务范围之外的未提交改动：${outside.slice(0,10).join('、')}${outside.length>10?` 等 ${outside.length} 个`:''}`);
+  const value={version:1,project:code,specsDir:specs,task,reason:reason.trim(),at:new Date(now).toISOString(),head,stash:null,paths};
+  fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+  // Exclusive create first: two sessions can never both shelve the same task.
+  try{fs.writeFileSync(file,JSON.stringify(value,null,1)+'\n',{flag:'wx',mode:0o600});}
+  catch(error){if(error.code==='EEXIST')throw refuse('park_already_parked',`${task} 已经搁置`);throw error;}
+  if(paths.length){
+    const top=()=>git(code,['rev-parse','--verify','--quiet','refs/stash'],{allow:[0,1]}).stdout.trim();
+    let shelved=false;
+    try{
+      const before=top();
+      git(code,['stash','push','--include-untracked','--message',`cm-parked ${task}`,'--','.']);
+      const after=top();
+      if(!after||after===before)throw refuse('park_git_failed','git stash 没有收走任何改动');
+      shelved=true;value.stash=after;
+      writeJson(path.dirname(file),path.basename(file),value);
+    }catch(error){
+      // Only a stash this call just pushed is popped (it is still the top entry); then the record goes.
+      if(shelved)spawnSync('git',['stash','pop'],{cwd:code});
+      try{fs.unlinkSync(file);}catch{}
+      throw error;
+    }
+    const left=dirtyPaths(code).paths;
+    if(left.length)throw refuse('park_stash_incomplete',`改动已存进 git stash ${value.stash}，但代码目录仍有未提交改动：${left.slice(0,10).join('、')}`);
+  }
+  return value;
+}
+
+// May the parked task be reopened on top of what was finished meanwhile? Only when
+// every file it had touched is back at the content it had when it was parked, so none
+// of its unreviewed edits can enter the new run as existing code. The record is then
+// kept under a done- name. {ok:false,paths} leaves it parked.
+export function unparkTask(project,task,{env=process.env,now=Date.now()}={}){
+  if(typeof task!=='string'||!TASK_REF.test(task))throw new Error('autonomy_task_invalid');
+  const code=realDirectory(project);
+  if(!code)throw refuse('park_path_invalid','代码目录不存在');
+  const file=parkedFile(env,code,task),read=readJson(file);
+  if(read.missing)throw refuse('park_not_parked',`${task} 没有搁置记录`);
+  if(read.invalid||!parkedRecord(read.value)||read.value.project!==code||read.value.task!==task)throw refuse('park_record_invalid','搁置记录无法读取');
+  const value=read.value,prefix=git(code,['rev-parse','--show-prefix']).stdout.trim(),changed=[];
+  for(const item of value.paths){
+    const existed=git(code,['cat-file','-e',`${value.head}:${prefix}${item}`],{allow:[0,1,128]}).status===0;
+    if(existed){if(git(code,['diff','--quiet',value.head,'--',item],{allow:[0,1]}).status!==0)changed.push(item);}
+    else if(fs.existsSync(path.join(code,item)))changed.push(item);
+  }
+  if(changed.length)return {ok:false,paths:changed,record:value};
+  fs.renameSync(file,path.join(path.dirname(file),`done-${path.basename(file,'.json')}-${new Date(now).toISOString().replace(/[^0-9]/g,'')}.json`));
+  return {ok:true,record:value};
 }
 
 const DOCUMENTS=['requirements.md','design.md','tasks.md'],CHANGEABLE=new Set(['design.md','tasks.md','test-cases.json']);

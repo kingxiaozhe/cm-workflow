@@ -26,6 +26,8 @@
   开发中途的规格变更按 cm-prd「一次确认」起草，在 decision 之前先用 `cm-autonomy.mjs check-proposal` 预检，通过才自动
   decision、save_draft，再用 `cm-ai-admission.mjs --approve --standing-authorization --expect-revision-digest <proposalDigest>`
   自行批准（它再核对归档与磁盘规格完全一致）。
+- **只卡住一个任务时先做别的**：单任务入口下，①②③ 只涉及当前这一个任务时，读取 [autonomy-parking](autonomy-parking.md) 用
+  `cm-autonomy.mjs park` 搁置它（收存改动、记录并立即提醒问题），接着做它列出的不受影响的任务；`park` 退出码 1 或没有可先做的任务时，按下一条停下。
 - **致命，停下并立即提醒**：先运行 `cm-autonomy.mjs notify --kind fatal --project <代码根> --reason "<一句话原因>"`，再停下说明。
   ① 要改需求、增删功能、删除或减弱既有必验义务，或无法证明条款未减弱（不限用例来源；`check-proposal` 退出码 1；只改 design/tasks 也不得借此加入新的业务规则，
   这类变化按改需求处理）；② 新界面截图要认作视觉基准；③ `reopen` 达到上限；

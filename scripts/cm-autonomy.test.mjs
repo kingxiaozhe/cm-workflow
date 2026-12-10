@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {main} from './cm-autonomy.mjs';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {readAutonomy,standingProposalProblem,takeReopen,readReopens} from '../runtime/js/autonomy.mjs';
+import {readAutonomy,standingProposalProblem,takeReopen,readReopens,readParked,continuableTasks} from '../runtime/js/autonomy.mjs';
 import {driveNotice,notifyLater,sendPendingNotice} from '../runtime/js/notify.mjs';
 
 function home(t){
@@ -160,4 +160,154 @@ test('a reopen slot left half-written by a crash still counts',t=>{
   // A count kept in any other file stops the take instead of starting over.
   fs.writeFileSync(path.join(h.dir,'autonomy-reopens.json'),'{}');
   assert.throws(()=>takeReopen(h.dir,'1.login/T-009',{env:h.env}),/autonomy_reopens_legacy/);
+});
+
+// Parked tasks: a stop only one task needs the person for (autonomy-parking.md).
+function parkFixture(t,{grammar=3,tasks=null}={}){
+  const h=home(t),root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-park-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const repo=path.join(root,'repo'),project=path.join(repo,'mobile'),specs=path.join(root,'specs'),feature='1.work';
+  fs.mkdirSync(path.join(project,'src'),{recursive:true});fs.mkdirSync(path.join(specs,feature),{recursive:true});
+  const identity={GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@example.invalid',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@example.invalid'};
+  Object.assign(process.env,identity);
+  const git=(...args)=>{
+    const result=spawnSync('git',args,{cwd:project,encoding:'utf8'});
+    assert.equal(result.status,0,`git ${args.join(' ')}: ${result.stderr}`);return result.stdout;
+  };
+  const write=(name,text)=>{fs.mkdirSync(path.dirname(path.join(project,name)),{recursive:true});fs.writeFileSync(path.join(project,name),text);};
+  for(const name of ['a','b','c','shared'])write(`src/${name}.mjs`,`export const ${name}=1;\n`);
+  spawnSync('git',['init','-q'],{cwd:repo});git('add','-A');git('commit','-q','-m','base');
+  fs.writeFileSync(path.join(specs,feature,'tasks.md'),tasks??[
+    '- [x] T-001: base','  - 范围: `src/base.mjs`',
+    '- [ ] T-002: a','  - 范围: `src/a.mjs`, `src/shared.mjs`, `src/new.mjs`',
+    '- [ ] T-003: b','  - 范围: `src/b.mjs`',
+    '- [ ] T-004: c shares a file','  - 范围: `src/c.mjs`, `src/shared.mjs`',
+    '- [ ] T-005: waits for T-002','  - 范围: `src/d.mjs`',
+    '- [ ] T-006: no files declared','',
+    '## 依赖关系','','- T-002 依赖 T-001','- T-005 依赖 T-002',''].join('\n'));
+  fs.writeFileSync(path.join(specs,'.cm-specs-status'),JSON.stringify({status:'approved',features:[feature],...(grammar?{taskGrammar:grammar}:{})}));
+  const status=()=>git('status','--porcelain','--untracked-files=all');
+  const stashes=()=>git('stash','list').split('\n').filter(Boolean);
+  const park=(task='1.work/T-002',...extra)=>h.run('park','--project',project,'--specs-dir',specs,'--task',task,'--reason','TC-007 的两步要不要移到 T-007',...extra);
+  return {...h,repo,project,specs,feature,git,write,status,stashes,park};
+}
+
+test('park shelves the task\'s edits, records the question and lists the tasks that may run meanwhile',t=>{
+  const f=parkFixture(t);
+  f.write('src/a.mjs','export const a=2;\n');f.write('src/new.mjs','export const fresh=1;\n');
+  // Without the standing authorization nothing is shelved.
+  assert.match(f.park().out,/常设授权没开/);
+  assert.match(f.status(),/src\/a\.mjs/);assert.equal(f.stashes().length,0);
+  f.run('on','--response','一直做到完');
+  const parked=f.park();
+  assert.equal(parked.code,0,parked.out+parked.err);
+  assert.match(parked.out,/已搁置 1\.work\/T-002：未完成的改动存进 git stash [0-9a-f]{40}（2 个文件）/);
+  assert.match(parked.out,/可先做：T-003（/);
+  assert.match(parked.out,/暂不能做：T-004（和搁置的 T-002 要改同一个文件）/);
+  assert.match(parked.out,/暂不能做：T-005（依赖还没完成的 T-002）/);
+  assert.match(parked.out,/暂不能做：T-006（没有写明文件范围，无法证明不冲突）/);
+  assert.match(parked.out,/等用户回答：1\.work\/T-002：TC-007 的两步要不要移到 T-007/);
+  // The tree is back at the commit; the edits live in exactly one stash.
+  assert.equal(f.status(),'');assert.equal(f.stashes().length,1);
+  assert.equal(fs.readFileSync(path.join(f.project,'src/a.mjs'),'utf8'),'export const a=1;\n');
+  assert.equal(fs.existsSync(path.join(f.project,'src/new.mjs')),false);
+  const [record]=readParked(f.env).items;
+  assert.deepEqual(record.paths,['src/a.mjs','src/new.mjs']);
+  assert.equal(record.stash,f.git('rev-parse','refs/stash').trim());
+  assert.match(f.run('show').out,/已搁置，等用户回答：1\.work\/T-002/);
+  // Read-only next repeats the answer; a second park of the same task is refused and shelves nothing more.
+  assert.match(f.run('next','--project',f.project,'--specs-dir',f.specs,'--feature',f.feature).out,/^可先做：T-003（/);
+  const again=f.park();
+  assert.equal(again.code,1);assert.match(again.out,/已经搁置/);assert.equal(f.stashes().length,1);
+});
+
+test('park refuses, moving nothing, when the tree holds more than the task\'s own files',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/a.mjs','export const a=2;\n');f.write('src/b.mjs','export const b=2;\n');
+  const refused=f.park();
+  assert.equal(refused.code,1);
+  assert.match(refused.out,/不能搁置 1\.work\/T-002（代码目录里有本任务范围之外的未提交改动：src\/b\.mjs）：按致命停车处理/);
+  assert.match(f.status(),/src\/a\.mjs[\s\S]*src\/b\.mjs/);assert.equal(f.stashes().length,0);
+  assert.deepEqual(readParked(f.env),{items:[],unreadable:0});
+  f.git('checkout','--','src/b.mjs');
+  // A finished task, a task without declared files and a task of another shape are not parked either.
+  assert.match(f.park('1.work/T-001').out,/不是未完成的任务/);
+  assert.match(f.park('1.work/T-006').out,/没有写明文件范围/);
+  assert.equal(f.park('T-002').code,2);
+  assert.match(f.status(),/src\/a\.mjs/);assert.equal(f.stashes().length,0);
+});
+
+test('park needs a git work tree and specs outside the code project',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  const bare=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-park-nogit-')));
+  t.after(()=>fs.rmSync(bare,{recursive:true,force:true}));
+  const outside=f.run('park','--project',bare,'--specs-dir',f.specs,'--task','1.work/T-002','--reason','x');
+  assert.equal(outside.code,1);assert.match(outside.out,/代码目录不在 git 仓库里/);
+  const inner=path.join(f.project,'specs');fs.cpSync(f.specs,inner,{recursive:true});
+  const inside=f.run('park','--project',f.project,'--specs-dir',inner,'--task','1.work/T-002','--reason','x');
+  assert.equal(inside.code,1);assert.match(inside.out,/规格目录在代码目录里面/);
+  assert.deepEqual(readParked(f.env).items,[]);
+});
+
+test('an earlier stash of the person stays where it was, and a clean tree parks without one',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/c.mjs','export const c=9;\n');f.git('stash','push','-q','-m','mine');
+  const mine=f.git('rev-parse','refs/stash').trim();
+  const clean=f.park('1.work/T-003');
+  assert.equal(clean.code,0,clean.out);assert.match(clean.out,/代码目录没有未提交改动，无需收存/);
+  assert.equal(readParked(f.env).items[0].stash,null);
+  f.write('src/a.mjs','export const a=2;\n');
+  assert.equal(f.park().code,0);
+  assert.equal(f.stashes().length,2);assert.match(f.stashes()[1],/mine/);
+  assert.equal(f.git('rev-parse','stash@{1}').trim(),mine);
+  // Two parked tasks: nothing that shares a file with either, or waits for either, is offered.
+  assert.match(f.run('next','--project',f.project,'--specs-dir',f.specs,'--feature',f.feature).out,/^没有可先做的任务：[^\n]*然后停下/);
+});
+
+test('unpark allows the reopen only while the parked files are untouched, and hands back the stash',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/a.mjs','export const a=2;\n');f.write('src/new.mjs','export const fresh=1;\n');
+  assert.equal(f.park().code,0);
+  const stash=readParked(f.env).items[0].stash;
+  // Another task finishes meanwhile and is committed.
+  f.write('src/b.mjs','export const b=2;\n');f.git('commit','-q','-am','T-003');
+  // The parked task's own file changed since: no reopen over it, and the record stays.
+  f.write('src/a.mjs','export const a=3;\n');
+  const touched=f.run('unpark','--project',f.project,'--task','1.work/T-002');
+  assert.equal(touched.code,1);assert.match(touched.out,/src\/a\.mjs[\s\S]*不要加 --accept-superseded-code-drift/);
+  assert.equal(readParked(f.env).items.length,1);
+  f.git('checkout','--','src/a.mjs');
+  // A file the task had created is back on disk: same refusal.
+  f.write('src/new.mjs','export const fresh=2;\n');
+  assert.equal(f.run('unpark','--project',f.project,'--task','1.work/T-002').code,1);
+  fs.unlinkSync(path.join(f.project,'src/new.mjs'));
+  const back=f.run('unpark','--project',f.project,'--task','1.work/T-002');
+  assert.equal(back.code,0,back.out);
+  assert.match(back.out,/--accept-superseded-code-drift/);assert.ok(back.out.includes(`git stash apply ${stash}`));
+  assert.deepEqual(readParked(f.env).items,[]);
+  assert.equal(fs.readdirSync(path.join(f.dir,'autonomy-parked')).filter(name=>name.startsWith('done-')).length,1);
+  assert.equal(f.run('unpark','--project',f.project,'--task','1.work/T-002').code,1);
+  // The shelved edits come back on top of the other task's commit.
+  f.git('stash','apply',stash);
+  assert.equal(fs.readFileSync(path.join(f.project,'src/a.mjs'),'utf8'),'export const a=2;\n');
+  assert.equal(fs.readFileSync(path.join(f.project,'src/new.mjs'),'utf8'),'export const fresh=1;\n');
+  assert.equal(fs.readFileSync(path.join(f.project,'src/b.mjs'),'utf8'),'export const b=2;\n');
+});
+
+test('a parked record that cannot be read stops the list instead of counting as none',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  assert.equal(f.park('1.work/T-003').code,0);
+  const dir=path.join(f.dir,'autonomy-parked'),[name]=fs.readdirSync(dir);
+  fs.writeFileSync(path.join(dir,name),'{"version":1}');
+  assert.deepEqual(readParked(f.env),{items:[],unreadable:1});
+  const next=f.run('next','--project',f.project,'--specs-dir',f.specs,'--feature',f.feature);
+  assert.match(next.out,/有 1 条搁置记录读不出来[\s\S]*停下/);assert.doesNotMatch(next.out,/可先做/);
+  assert.match(f.run('show').out,/搁置记录读不出来：1 条/);
+});
+
+test('continuable tasks read the grammar the approval bound',t=>{
+  const f=parkFixture(t,{grammar:null});
+  const result=continuableTasks({specsDir:f.specs,feature:f.feature,parked:['T-002']});
+  assert.deepEqual(result.continuable.map(item=>item.id),['T-003']);
+  assert.deepEqual(result.skipped.map(item=>item.id),['T-002','T-004','T-005','T-006']);
 });
