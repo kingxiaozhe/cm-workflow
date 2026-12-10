@@ -99,9 +99,15 @@ test('policy-null large Codex implementation prompt fits the input boundary with
 
 // dogfood 2026-12-08 (Wue T-007): a 1.9 MB full-form package (every file as base64) was refused by the Claude
 // reviewer as prompt_too_long three times and the task had to be reopened; the compact form of the same package passed.
-test('small policy-null prompts keep the exact legacy form; a large Claude prompt gets the same lossless compact form as Codex',t=>{
+// dogfood 2026-12-10 (Wue fix-quick-add-cn-clock): a 386 KB full-form package was refused by Sonnet 5.5's safeguards on every
+// dispatch, while each file sent as plain text was read normally. Claude now gets the text form at every size; Codex is unchanged.
+test('small policy-null Codex prompts keep the exact legacy form; Claude gets the lossless text form at every size',t=>{
   const f=fixture(t),pkg=material(f,128),codex=buildReviewPrompt(request(pkg,'codex'),'codex'),claude=buildReviewPrompt(request(pkg,'claude'),'claude');
-  assert.equal(codex,claude);const parsed=parse(codex);assert.equal(sha(parsed.prefix),LEGACY_PREFIX_SHA);
+  const parsed=parse(codex);assert.equal(sha(parsed.prefix),LEGACY_PREFIX_SHA);
+  // Even where the text form is not the smaller one, Claude reads source as text, never as base64.
+  assert.notEqual(claude,codex);complete(claude,pkg);
+  assert(Object.values(parse(claude).data.contents).every(entry=>entry.encoding==='utf8'));
+  assert(!claude.includes('contentBase64'));
   assert.equal(codex,parsed.prefix+marker+JSON.stringify(expected(pkg)));assert.equal(parsed.data.presentation,undefined);
   assert(Buffer.byteLength(codex,'utf8')<INPUT_LIMIT);
   const large=material(f),largeClaude=buildReviewPrompt(request(large,'claude'),'claude');
@@ -109,23 +115,28 @@ test('small policy-null prompts keep the exact legacy form; a large Claude promp
   assert(Buffer.byteLength(full,'utf8')>INPUT_LIMIT);
   assert.equal(largeClaude,buildReviewPrompt(request(large,'codex'),'codex'));
   assert(Buffer.byteLength(largeClaude,'utf8')<Buffer.byteLength(full,'utf8'));complete(largeClaude,large);
-  // Just under the threshold nothing changes for Claude: the exact legacy form.
+  // A mid-size package (the size that was refused in full form) also goes as text for Claude; Codex keeps the legacy form.
   const under=material(f,150*1024),underClaude=buildReviewPrompt(request(under,'claude'),'claude');
-  assert(Buffer.byteLength(underClaude,'utf8')<=INPUT_LIMIT&&Buffer.byteLength(underClaude,'utf8')>400*1024);
-  assert.equal(underClaude,parsed.prefix+marker+JSON.stringify(expected(under)));assert.equal(parse(underClaude).data.presentation,undefined);
+  const underFull=parsed.prefix+marker+JSON.stringify(expected(under));
+  assert(Buffer.byteLength(underFull,'utf8')<=INPUT_LIMIT&&Buffer.byteLength(underFull,'utf8')>400*1024);
+  assert.equal(buildReviewPrompt(request(under,'codex'),'codex'),underFull);
+  assert(Buffer.byteLength(underClaude,'utf8')<Buffer.byteLength(underFull,'utf8'));complete(underClaude,under);
+  assert(!underClaude.includes('contentBase64'));
   // Binary content stays base64 in whichever form is smaller; Claude still gets every byte (Codex refuses this size).
   const binary=material(f,700*1024,'binary'),binaryClaude=buildReviewPrompt(request(binary,'claude'),'claude');
   assert(Buffer.byteLength(binaryClaude,'utf8')>INPUT_LIMIT);
   assert.deepEqual(expandOrSame(parse(binaryClaude).data),expected(binary));
 });
 
-test('the existing explicit policy still chooses the same full or compact representation for both providers',t=>{
+test('the existing explicit policy still chooses full or compact by size for Codex, and Claude gets the text form',t=>{
   const f=fixture(t);
   for(const size of [128,360*1024]){
     const pkg=material(f,size),codex=buildReviewPrompt(request(pkg,'codex'),'codex',EXECUTION_POLICY_V1),claude=buildReviewPrompt(request(pkg,'claude'),'claude',EXECUTION_POLICY_V1);
-    assert.equal(codex,claude);assert(Buffer.byteLength(codex,'utf8')<=INPUT_LIMIT);
-    if(size===128){assert.equal(codex,buildReviewPrompt(request(pkg,'codex'),'codex'));assert.equal(parse(codex).data.presentation,undefined);}
-    else complete(codex,pkg);
+    assert(Buffer.byteLength(codex,'utf8')<=INPUT_LIMIT);
+    // The policy still picks by size for Codex. Claude gets the text form either way, so the two differ only where
+    // the full form is the smaller one.
+    if(size===128){assert.equal(codex,buildReviewPrompt(request(pkg,'codex'),'codex'));assert.equal(parse(codex).data.presentation,undefined);complete(claude,pkg);}
+    else{assert.equal(codex,claude);complete(codex,pkg);}
   }
 });
 
