@@ -26,7 +26,6 @@ control policy v2 把运行能力集中到一个严格的策略文件。原配�
 | `qa` | `disabled`、`run`、`external` | 禁用或运行原测试合同与 QA 配置；必需 QA 不能靠 disabled 跳过。`external` 表示 QA 由 CM 之外的后续环节负责：不挂执行器，必需 QA 记为按策略跳过，运行继续收尾，不是 QA PASS |
 | `qaFix` | `disabled`、`manual`、`auto` | 禁用 QA 修复、显式选择原修复入口，或使用原已配置的自动修复；不改变修复子运行的门禁 |
 | `verification`（可选） | `disabled`、`precheck` | 省略等同 `disabled`。`precheck` 开启交付前验证闸门：审查前逐条核对任务描述与验证要求，答案的证据写进交接文件供独立审查阅读。驾驶员 PLAN 须配置 `liveEvidence` 的 `verification_precheck` |
-
 | `reviewContinuation`（可选） | `manual`、`auto` | 省略等同 `manual`：第三次受控审查要用户批准并显式启动授权。`auto`：两轮审查都要求修改时，只要第 2 轮的阻断问题（P0–P2）不比第 1 轮多，运行自己用掉这一次续审，不停下等人。只适用于 `development:"conversation"` 且 `bootstrap:"disabled"`；见下文「策略自动授权」 |
 
 `qaFix` 选择 `manual` 或 `auto` 时，`qa` 必须为 `run`；不满足时返回 `invalid_input`。
