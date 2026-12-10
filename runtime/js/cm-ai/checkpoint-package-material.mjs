@@ -3,6 +3,7 @@
 import path from 'node:path';
 import {readReviewPackage} from './review-package.mjs';
 import {digest,json,shape,need,hex,id,validIdentity,freeze,JOURNAL_PAYLOAD_LIMIT} from './effect-contract.mjs';
+import {readControlPolicy} from './control-policy.mjs';
 
 const INVALID='checkpoint_package_material_invalid',STATE_LIMIT=16*1024*1024;
 const MARKER_ALLOWANCE=1024,REFERENCE_ALLOWANCE=512;
@@ -17,13 +18,9 @@ const sameRun=(left,right)=>same({...left,attempt:right.attempt},right);
 // It is not scope authority, a recovery grant, or a requirement to revise scope.
 export function packageMaterialEligible(rawConfig,version=3){
   try{const config=json(rawConfig,STATE_LIMIT),policy=config.controlPolicy;
-    // verification 是 control policy 的合法可选项（取值规则同 readControlPolicy）：漏掉它会让开了验证闸门的运行
-    // 永远不能存档审查包，审查包稍大就卡在开工前（实跑实拦）。验证闸门与存储表示正交，这里只放行这一项
-    const verifies=policy!==null&&typeof policy==='object'&&Object.hasOwn(policy,'verification');
-    validIdentity(config.identity);shape(policy,['version','development','bootstrap','qa','qaFix',...(verifies?['verification']:[])]);
-    must(!verifies||['disabled','precheck','auto'].includes(policy.verification));
-    must(['disabled','run','external'].includes(policy.qa)&&['disabled','manual','auto'].includes(policy.qaFix)
-      &&(policy.qaFix==='disabled'||policy.qa==='run'));
+    // 策略形状只认 readControlPolicy 一处：这里曾自己列字段，漏掉可选项 verification 后开了验证闸门的运行
+    // 永远不能存档审查包，审查包稍大就卡在开工前（实跑实拦）。可选项与存储表示正交，新增可选项不必再改这里
+    validIdentity(config.identity);readControlPolicy(policy);
     return version===3&&typeof config.root==='string'&&path.isAbsolute(config.root)
       &&path.resolve(config.root)===config.root&&!config.root.includes('\0')
       &&policy?.version===2&&policy.development==='conversation'&&policy.bootstrap==='disabled'

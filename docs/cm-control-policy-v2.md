@@ -5,7 +5,7 @@ control policy v2 把运行能力集中到一个严格的策略文件。原配�
 
 ## 策略文件与能力
 
-`POLICY.json` 必须完整包含以下五个必填字段，另可带一个可选字段 `verification`；不接受其他字段、缺失字段、布尔值或旧权限数组。新建运行建议写成下例（含 `verification`）：
+`POLICY.json` 必须完整包含以下五个必填字段，另可带可选字段 `verification`、`reviewContinuation`；不接受其他字段、缺失字段、布尔值或旧权限数组。新建运行建议写成下例（含 `verification`）：
 
 ```json
 {
@@ -27,7 +27,10 @@ control policy v2 把运行能力集中到一个严格的策略文件。原配�
 | `qaFix` | `disabled`、`manual`、`auto` | 禁用 QA 修复、显式选择原修复入口，或使用原已配置的自动修复；不改变修复子运行的门禁 |
 | `verification`（可选） | `disabled`、`precheck` | 省略等同 `disabled`。`precheck` 开启交付前验证闸门：审查前逐条核对任务描述与验证要求，答案的证据写进交接文件供独立审查阅读。驾驶员 PLAN 须配置 `liveEvidence` 的 `verification_precheck` |
 
+| `reviewContinuation`（可选） | `manual`、`auto` | 省略等同 `manual`：第三次受控审查要用户批准并显式启动授权。`auto`：两轮审查都要求修改时，只要第 2 轮的阻断问题（P0–P2）不比第 1 轮多，运行自己用掉这一次续审，不停下等人。只适用于 `development:"conversation"` 且 `bootstrap:"disabled"`；见下文「策略自动授权」 |
+
 `qaFix` 选择 `manual` 或 `auto` 时，`qa` 必须为 `run`；不满足时返回 `invalid_input`。
+`reviewContinuation:"auto"` 搭配 `development:"provider"` 或 `bootstrap:"write"` 返回 `invalid_input`；批次成员没有续审，批次策略里写 `auto` 返回 `invalid_arguments`（省略或 `manual` 可用）。
 批次目前不支持 QA 修复，`qaFix` 必须为 `disabled`。其他值返回 `invalid_arguments`。
 模式与配置冲突用 `invalid_arguments`；缺少必需配置仍沿原具体阻断，例如 `qa_fix_source_required`、`qa_fix_auto_authorization_required`。不得自动补开能力或改用另一入口。
 `qa:"disabled"` 只关闭实际 QA executor，仍做固定检查点判定；`qa_assess` 的清单来源确认由宿主自己完成，驾驶员不要求 `qa-assess.json`（只有 `qa:"run"` 才向会话询问并需要合法的 `{"confirmed":true}` 答案）。
@@ -263,6 +266,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
 | `qa:"external"` 没带 workflow 配置 | `invalid_arguments`（批次驾驶员 `batch_workflow_missing`），不建运行 |
 | legacy 调用方给的 QA 决定或非 external 运行里的日志行自称 `external_qa:` | `qa_policy_unavailable`，不记录、不放行 |
 | 批次 `qaFix` 不是 disabled | `invalid_arguments` |
+| 批次 `reviewContinuation` 为 auto | `invalid_arguments`，不建运行 |
 | 显式恢复缺固定目标 | `invalid_input` 或驾驶员启动前拒绝 |
 | 固定目标已陈旧或不匹配当前状态 | `snapshot_changed`，不自动刷新 |
 | 恢复时策略改变 | `fingerprint_mismatch`，不替换原策略；唯一例外是下文「已完成运行补开 QA」 |
@@ -298,6 +302,22 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 有在途操作、范围追加或开发续次、任务已勾选、规格漂移，或不是 `review_limit`（`review_continuation_unavailable`）。
 名额从授权时起算，正好再开发和审查各一次（原 6 calls / 6 effects 剩余更多时按原上限）；原名额已被检查失败的重试用完也照样可用（实跑教训 2026-12-01）。补正交付与第 2 轮相同或检查没过，会直接用完这两次（`develop_retry_limit`）。
 启动追加一次记录后，从后续 PLAN.permissions 去掉这三项和 `--expected-control`，再按原配置 `advance`。
+
+#### 策略自动授权
+
+策略写了 `reviewContinuation:"auto"` 的运行不需要上面的启动授权（实跑教训 2026-12-10：Wue 一个功能 7 个任务因 `review_limit` 人工重开 24 次，手动续审一次没被用上）。
+`advance` 或 `decision` 让运行停到 `review_limit` 时，同一次调用里由运行自己判断：
+
+| 情况 | 结果 |
+| --- | --- |
+| 第 2 轮阻断问题数（P0–P2，不含 P3）不多于第 1 轮，且满足上文全部可用条件 | 追加同一条 `review-continuation-authorized`（`reason` 固定为 `policy reviewContinuation:auto; blocking findings round 1: N, round 2: M`）并写任务级标记；结果为 `changes_requested`／`revision_answer_required`，带 `reviewContinuationAuto:{granted:true,…}` 与 `reviewContinuationActive:true` |
+| 第 2 轮阻断问题比第 1 轮多 | 不授权、不写记录；仍停在 `blocked/review_limit` 并展示决策卡，结果带 `reviewContinuationAuto:{granted:false,code:"review_findings_increased",…}`。用户仍可按上文显式授权 |
+| 不满足可用条件（已用过、范围追加或开发续次之后、受保护或外部模型运行等） | 不授权；仍停在 `review_limit`，`reviewContinuationAuto.code` 为原拒绝码（如 `review_continuation_used`、`review_continuation_unavailable`） |
+
+自动授权只换掉「谁来授权」这一步：名额仍是每任务一次（跨重开运行也只一次），补正范围、fresh 独立审查、八份证据和完成门禁与显式授权完全相同；第三次审查不通过照旧停在 `review_continuation_rejected` 等人，不会再续。
+授权后本次宿主不再派发开发；驾驶员的「下一步」为「继续」：读取 r2 findings，写 `answers/develop-a2-continuation.json`，再以 resume 运行 `advance`，不带任何授权参数。
+之后任何一次启动的结果在 `changes_requested` 时都带 `reviewContinuationActive:true`（显式授权的也一样）。
+该字段随策略参与指纹：已建运行不能补加或去掉，恢复时用同一份策略。
 驾驶员的补正答案写在 `answers/develop-a2-continuation.json`，不会复用第 2 轮的 `develop-a2.json`；缺少时启动前停下。
 授权与推进必须分两次：带授权参数的驾驶员调用只允许 `status`。
 宿主在写完补正审查文件与封存回执前中断时，`status` 显示 `review_publication_required`（决策卡照常显示并列出缺的文件）；

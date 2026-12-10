@@ -16,7 +16,7 @@
 使用各自审查包基线，宿主和驾驶员行为不受影响。
 
 cm-ai 单/批 r2 blocked 没有通用的 runner-owned correction；原兼容任务门禁的人工补正合同保持原样，不能用来完成原 cm-ai run。
-唯一例外是新版单任务停在 `review_limit` 后经显式授权的「第三次受控审查」，见 [控制策略 v2](cm-control-policy-v2.md#第三次受控审查试点)。
+唯一例外是新版单任务停在 `review_limit` 后经显式授权、或由策略 `reviewContinuation:"auto"` 自动授权的「第三次受控审查」，见 [控制策略 v2](cm-control-policy-v2.md#第三次受控审查试点)。
 
 下文原 `cm-ai` 能力开关和请求 `version:1` 示例用于未启用 v2 的旧运行、旧 PLAN 或原进程内接线。
 cm-ai 新旧入口均直接审查，不再使用逐轮审查参数。v2 使用上方文档中的策略与固定恢复目标。
@@ -977,6 +977,7 @@ beforeSha256使用expected原值（缺文件为null），blocked要求空edits�
 每任务一次，否则写明不可用原因；批次成员不提供）、人工补正（对 cm-ai 运行固定不适用）。数据只取运行回放的回执与审查包，
 读不到的逐项列在 `missing`；卡片 `authorizationGranted:false`、不派发调用，也不改变两轮上限。
 第三次受控审查不通过时停在 `review_continuation_rejected`，同样展示决策卡。
+策略 `reviewContinuation:"auto"` 的运行在第 2 轮阻断问题不比第 1 轮多时自己用掉这一次续审，不停在 `review_limit`；条件与结果字段见控制策略文档「策略自动授权」。
 
 审查提示写明 verdict 规则：P0 为安全漏洞、数据丢失或主路径崩溃／错误结果，P1 为用户会遇到的错误行为或未满足验收标准，
 P2 为合并前必须修的边界、错误处理、契约或测试缺陷，P3 为不阻断的建议；`approved` 不得有 P0–P2，`changes_requested`

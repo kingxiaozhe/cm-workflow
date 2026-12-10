@@ -18,17 +18,30 @@ export const CONTROL_FIX_RECOVERY_OPERATIONS=Object.freeze(['abandon_step','aban
 // external also attaches none, and records a required QA as skipped by policy so the
 // run continues (qa-external-policy.mjs); run executes the configured QA.
 export const CONTROL_QA_MODES=Object.freeze(['disabled','run','external']);
+// reviewContinuation is optional for the same reason as verification; absent means
+// manual: the third controlled review needs its explicit launch grant. auto lets the
+// run take that one continuation itself when round 2 has no more blocking findings
+// than round 1 (task-runner.mjs autoContinueReview); it adds no round beyond it.
+// dogfood 2026-12-10（Wue 14.ideas-pond）：7 个任务因 review_limit 人工重开 24 次，续审试点一次没被用上。
+export const CONTROL_POLICY_OPTIONAL=Object.freeze({verification:Object.freeze(['disabled','precheck','auto']),
+  reviewContinuation:Object.freeze(['manual','auto'])});
+export const CONTROL_POLICY_REQUIRED=Object.freeze(['version','development','bootstrap','qa','qaFix']);
 export function readControlPolicy(raw){
   const value=json(raw);
-  shape(value,['version','development','bootstrap','qa','qaFix',...(Object.hasOwn(value,'verification')?['verification']:[])]);
+  shape(value,[...CONTROL_POLICY_REQUIRED,...Object.keys(CONTROL_POLICY_OPTIONAL).filter(key=>Object.hasOwn(value,key))]);
   need(value.version===2&&['conversation','provider'].includes(value.development)
     &&['disabled','write'].includes(value.bootstrap)&&CONTROL_QA_MODES.includes(value.qa)
     &&['disabled','manual','auto'].includes(value.qaFix),'invalid_input');
-  need(!Object.hasOwn(value,'verification')||['disabled','precheck','auto'].includes(value.verification),'invalid_input');
+  for(const [key,allowed] of Object.entries(CONTROL_POLICY_OPTIONAL))
+    need(!Object.hasOwn(value,key)||allowed.includes(value[key]),'invalid_input');
   need(value.qaFix==='disabled'||value.qa==='run','invalid_input');
+  // The continuation exists only for current-session development without bootstrap
+  // (durable-runner-state.mjs reviewContinuationBinding): refuse a policy that could never use it.
+  need(value.reviewContinuation!=='auto'||value.development==='conversation'&&value.bootstrap==='disabled','invalid_input');
   return value;
 }
 export const policyVerificationPrecheck=policy=>policy?.verification==='precheck';
+export const policyAutoReviewContinuation=policy=>policy?.reviewContinuation==='auto';
 export function readControlPolicyFile(file){
   const before=fs.lstatSync(file);
   need(before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size<=65536,'invalid_input');

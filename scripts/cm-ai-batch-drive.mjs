@@ -177,6 +177,7 @@ function preflight(){
   try{control=readDriverControl(plan,base,operation,operation==='reconcile_review'||Object.hasOwn(MEMBER_ACTION_FLAGS,operation));}
   catch(error){stop(2,error.message);}
   if(control&&control.policy.qaFix!=='disabled')stop(2,'invalid_arguments: batch qaFix 必须为 disabled');
+  if(control&&control.policy.reviewContinuation==='auto')stop(2,'invalid_arguments: 批次成员不支持第三次受控审查，batch reviewContinuation 不能为 auto（去掉该字段或改为 manual）');
   try{planCheckTimeout(plan);}catch(error){stop(2,error.message);}
   if(!['create','resume'].includes(plan.mode))stop(2,'mode 只能是 create 或 resume');
   if(!nonempty(plan.hostContext))stop(2,'hostContext 必须是当前真实会话 ID');

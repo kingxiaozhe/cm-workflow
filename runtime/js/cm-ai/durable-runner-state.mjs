@@ -652,7 +652,9 @@ export function applyDevelopmentRework(records,s,config,original,record,rechecks
 }
 // Third controlled review (review-continuation-authorized). Like development_rework
 // it is derived from history: any v2 single-task run stopped on review_limit may be
-// explicitly authorized at launch. The authorization keeps attempt 2, both original
+// explicitly authorized at launch, or by the run itself under policy
+// reviewContinuation:"auto" (task-runner.mjs autoContinueReview; same record and
+// binding). The authorization keeps attempt 2, both original
 // receipts and every count; it only lets one more in-scope correction delivery
 // reach one more fresh review.
 export const REVIEW_CONTINUATION_REJECTED='review_continuation_rejected';

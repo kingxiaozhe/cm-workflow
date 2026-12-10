@@ -306,7 +306,7 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'qaCadence'))runnerKeys.push('qaCadence');
   if(runner&&Object.hasOwn(runner,'qaPolicyMode'))runnerKeys.push('qaPolicyMode');
   if(runner&&Object.hasOwn(runner,'reviewLimitEvidence'))runnerKeys.push('reviewLimitEvidence');
-  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','autoContinueReview','repairReviewPublication'])
     if(runner&&Object.hasOwn(runner,key))runnerKeys.push(key);
   if(runner&&Object.hasOwn(runner,'verificationBlocks'))runnerKeys.push('verificationBlocks');
   if(runner&&Object.hasOwn(runner,'completionBlocks'))runnerKeys.push('completionBlocks');
@@ -339,7 +339,7 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'qaCadence'))need(typeof runner.qaCadence==='function');
   if(Object.hasOwn(runner,'qaPolicyMode'))need(typeof runner.qaPolicyMode==='function');
   if(Object.hasOwn(runner,'reviewLimitEvidence'))need(typeof runner.reviewLimitEvidence==='function');
-  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','repairReviewPublication'])
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','autoContinueReview','repairReviewPublication'])
     if(Object.hasOwn(runner,key))need(typeof runner[key]==='function');
   // Third controlled review deliveries keep attempt 2 under their own effect ids.
   const round=identity=>`${identity.attempt}${runner.reviewContinuationActive?.()===true?'-continuation':''}`;
@@ -991,7 +991,7 @@ export function createCmAiConversationEntry(options) {
       return summary(operation,{...status,code:'provider_development_authorization_required'},'awaiting');
     // Transient launch option: the caller has no revision answer yet. Stop after
     // the review that asked for it, before any develop intent, and say so.
-    if(options.holdRevision===true&&status.state==='changes_requested')
+    if((options.holdRevision===true||autoContinued)&&status.state==='changes_requested')
       return summary(operation,{...status,code:'revision_answer_required'},'awaiting');
     // A re-check (check_answer_*) re-runs the checks of the delivery already made:
     // it binds that delivery's Learning input, never a freshly read one (its
@@ -1011,6 +1011,20 @@ export function createCmAiConversationEntry(options) {
     const result=await runner.executeEffect({version:1,id:effectId,identity,kind:'develop',learningInput});
     return effectSummary(operation,result,runner,identity);
   }
+  // Policy reviewContinuation:"auto": once this host took the run's one continuation
+  // itself, it dispatches nothing more. The correction is written after reading the
+  // round-2 findings and delivered by the next launch, exactly like a held revision.
+  let autoContinued=false;
+  const autoContinue=(operation,routed)=>{
+    if(!['advance','decision'].includes(operation.operation)||routed?.state!=='blocked'||routed.code!=='review_limit'
+      ||typeof runner.autoContinueReview!=='function')return routed;
+    const auto=runner.autoContinueReview();
+    if(auto===null)return routed;
+    if(auto.granted!==true)return freeze({...routed,reviewContinuationAuto:auto});
+    autoContinued=true;
+    return freeze({...summary(operation,{...boundStatus(runner.status(),routed.identity),code:'revision_answer_required'},'awaiting'),
+      reviewContinuationAuto:auto});
+  };
   // Read-only decision card after the review rounds are spent: replayed facts only.
   // A read failure degrades to a card that names what is missing; never a permission.
   const reviewLimitCardFor=routed=>{
@@ -1033,10 +1047,13 @@ export function createCmAiConversationEntry(options) {
       // Heal a missing review-file projection of a journaled receipt before
       // acting; a failure stays visible as review_publication_required.
       if(['advance','start','decision','complete'].includes(operation.operation))try{runner.repairReviewPublication?.();}catch{}
-      const routed=await route(operation);
+      const routed=autoContinue(operation,await route(operation));
       const card=reviewLimitCardFor(routed);
+      // The granted continuation (by launch or by policy) is a durable fact: every
+      // result names it, so the next step asks for the continuation answer file.
+      const continuing=routed?.state==='changes_requested'&&runner.reviewContinuationActive?.()===true;
       const projected={...routed,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed}),
-        ...(card?{reviewLimitCard:card}:{})};
+        ...(card?{reviewLimitCard:card}:{}),...(continuing?{reviewContinuationActive:true}:{})};
       const guidance=operatorGuidance(projected,{executionActive:inFlightHandles.size>(token===null?0:1)});
       const result=freeze({...projected,...(guidance?{guidance}:{})});
       if(!admissionReports.has(routed)&&(epoch===cancellationEpoch||operation.operation==='cancel'))projectHostResult({specsDir:options.specsDir,

@@ -15,6 +15,7 @@ const SESSION_REPAIRS=new Set(['develop_checks_not_passed','developer_result_inv
   'check_answer_missing','check_answer_invalid','review_response_invalid']);
 
 const token=value=>typeof value==='string'&&/^[a-z0-9_]{1,80}$/.test(value)?value:'unknown';
+const count=value=>Number.isSafeInteger(value)&&value>=0?String(value):'unknown';
 const name=value=>typeof value==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,79}$/u.test(value)?value:null;
 const line=(verdict,text)=>`${NEXT_STEP_PREFIX}${verdict}｜${text}`;
 // Second-round review findings that only name a further input variant are P3
@@ -70,6 +71,15 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
   if(!v2Conversation)return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
   if(operation==='status'&&mode==='create'&&result.state==='ready'&&!bootstrap)
     return keepGoing('任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
+  // Third controlled review granted (by policy reviewContinuation:"auto" or by the
+  // user's launch grant): the correction answers the round-2 findings in its own file.
+  if(result.state==='changes_requested'&&result.reviewContinuationActive===true)
+    return keepGoing(`${result.reviewContinuationAuto?.granted===true?'两轮审查都要求修改；策略 reviewContinuation:"auto" 已自动授权第三次受控审查（每任务最多一次），不用问用户'
+      :'第三次受控审查已授权'}；读取 r2 findings，只改第 2 轮已审的同一批文件，写 answers/develop-a2-continuation.json（不复用 develop-a2.json），再以 resume 运行 advance`);
+  if(result.state==='blocked'&&result.code==='review_limit'&&result.reviewContinuationAuto?.granted===false)
+    return askUser(result.reviewContinuationAuto.code==='review_findings_increased'
+      ?`运行停在 ${where}；第 2 轮的阻断问题（${count(result.reviewContinuationAuto.round2Blocking)} 个）比第 1 轮（${count(result.reviewContinuationAuto.round1Blocking)} 个）多，策略没有自动续审，按上面的决策卡处理`
+      :`运行停在 ${where}；策略 reviewContinuation:"auto" 这次没有续审（${token(result.reviewContinuationAuto.code)}），按上面的决策卡处理`);
   if(result.state==='changes_requested'&&result.code==='revision_answer_required')
     return keepGoing(bootstrap
       ?'首轮审查要求修改；读取 r1 findings，写 answers/init-generate-a2.json 与 answers/init-verify-a2.json，再以 resume 运行 advance'
