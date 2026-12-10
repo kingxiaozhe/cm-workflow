@@ -13,6 +13,8 @@ import {readFixCausePackage} from '../runtime/js/cm-fix/cause-package.mjs';
 import {startFixRun} from '../runtime/js/cm-fix/start.mjs';
 import {createHostReviewAuthority} from '../runtime/js/cm-ai/host-review-authority.mjs';
 import {buildCauseReviewPrompt,buildReducedReviewPrompt,createCauseReviewRun,VARIANT_NOTE} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {EXECUTION_POLICY_V1} from '../runtime/js/cm-ai/execution-policy.mjs';
+import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 
 const LIMIT='rediagnosis_review_limit_reached';
@@ -102,7 +104,6 @@ test('an ordinary cm-fix keeps cause-package, review-prompt and diagnosis reques
   const hashes={
     causePackage:hash(JSON.stringify(pkg)),
     codexPrompt:hash(buildCauseReviewPrompt(request(pkg,'codex'),'codex')),
-    claudePrompt:hash(buildCauseReviewPrompt(request(pkg,'claude'),'claude')),
     diagnose:hash(input),
   };
   // Captured from the pre-change owner. The diagnosis hash normalizes only the
@@ -113,14 +114,19 @@ test('an ordinary cm-fix keeps cause-package, review-prompt and diagnosis reques
   assert.deepEqual(hashes,{
     causePackage:'54dd197363faa8a3be21e0f5e78b649d81c917cd826b9126a3d85192d9967831',
     codexPrompt:'3020b2f325524429415d783a7e8f1d8b90093e5cea75fb9de63c7825287b73e8',
-    claudePrompt:'3020b2f325524429415d783a7e8f1d8b90093e5cea75fb9de63c7825287b73e8',
     diagnose:'e19d35aeaeb70c639ede21b8f28d466ac936570c7339c9b3f226753b571313c5',
   });
   // The second-round carried-over rule (cm-ai accounting) never reaches a root-cause review.
   for(const provider of ['codex','claude'])assert.doesNotMatch(buildCauseReviewPrompt(request(pkg,provider),provider),/carried[- ]over/i);
-  for(const provider of ['codex','claude'])
-    assert.equal(hash(buildReducedReviewPrompt(request(pkg,provider),provider,null,{cause:true})),
-      '3458fa96e4c3faf883eedeeb421b1cc79c4d2f8b71b937b94060a6a7cc994654');
+  // The default Claude prompt now uses the lossless text presentation at every size (Wue fix-quick-add-cn-clock,
+  // 2026-12-10): it is exactly the V1 presentation of the same package, and it expands back to the same data.
+  const claude=buildCauseReviewPrompt(request(pkg,'claude'),'claude');
+  assert.equal(claude,buildCauseReviewPrompt(request(pkg,'claude'),'claude',EXECUTION_POLICY_V1));
+  assert.deepEqual(expandReviewData(JSON.parse(claude.split('<cm-review-data-json>\n')[1])).reviewPackage,pkg);
+  assert.equal(hash(buildReducedReviewPrompt(request(pkg,'codex'),'codex',null,{cause:true})),
+    '3458fa96e4c3faf883eedeeb421b1cc79c4d2f8b71b937b94060a6a7cc994654');
+  assert.equal(buildReducedReviewPrompt(request(pkg,'claude'),'claude',null,{cause:true}),
+    buildReducedReviewPrompt(request(pkg,'claude'),'claude',EXECUTION_POLICY_V1,{cause:true}));
   assert.equal(Object.hasOwn(pkg,'priorDefectReviews'),false);
   assert.equal(Object.hasOwn(run.diagnoses[0],'priorDefectReviews'),false);
 });

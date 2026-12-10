@@ -21,6 +21,8 @@ import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execu
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
 import {expandReviewDataV2} from '../runtime/js/cm-ai/review-presentation-delta.mjs';
 import {captureReviewBaseline,createReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
+// Claude review prompts carry file contents as text (contentRef table); expand before reading bytes.
+const expanded=data=>data.presentation?.version===2?expandReviewDataV2(data):data.presentation?expandReviewData(data):data;
 import {reviewPaths,reviewReceipt,reviewResult} from '../runtime/js/cm-ai/review-runner.mjs';
 import {validateReviewResponses} from '../runtime/js/cm-ai/review-accounting.mjs';
 import {stageAllowed} from '../runtime/js/cm-ai/durable-runner-state.mjs';
@@ -91,6 +93,8 @@ test('legacy review and developer presentation, schema and receipt have frozen b
   // itself shows became a P2 finding and the developer was told to search before writing (REUSE_RULE),
   // and again for the developer prompt only when it was told that a requirement that cannot be met stays as written and unsatisfied
   // (DEVELOPER_UNMEETABLE_NOTE; review prompts and the fallback wording did not move); receipt and schema bytes are unchanged.
+  // Since the default Claude prompt now uses the lossless text presentation at every size (Wue fix-quick-add-cn-clock, 2026-12-10),
+  // Claude without a policy produces exactly the V1 bytes; Codex keeps every frozen form.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -119,11 +123,12 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     '3c673b122469ccac02c7a7db2b77ff5a6cbf1d135020975b73795a48b742db44'];
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
-    assert.deepEqual([null,EXECUTION_POLICY_V1,EXECUTION_POLICY_V2].map(policy=>sha(buildReducedReviewPrompt(request,provider,policy))),before);
+    assert.deepEqual([null,EXECUTION_POLICY_V1,EXECUTION_POLICY_V2].map(policy=>sha(buildReducedReviewPrompt(request,provider,policy))),
+      provider==='claude'?[before[1],before[1],before[2]]:before);
     assert.equal(sha(buildReducedDeveloperPrompt(developerRequest(provider,{enabled:false}),provider)),
       '6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237');
   }
-  assert.deepEqual(legacy,{review:[...review,...review],
+  assert.deepEqual(legacy,{review:[...review,review[1],review[1],review[2]],
     developers:Array(2).fill('d1aab5c0f610c5cd942c9adcacad2a36d5f23b690ae6c2a943c5b900f5c309da'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
     schema:[
@@ -438,7 +443,7 @@ test('an attempt-2 delivery that disputes every prior blocker may keep the revie
   assert.equal(f.drive({mode:'resume'}).result.state,'fixture_completed');
   const reviews=f.captured().filter(row=>row.kind==='review');
   assert.equal(reviews.length,2);
-  const pkg=JSON.parse(reviews[1].prompt.split('<cm-review-data-json>\n')[1]).reviewPackage;
+  const pkg=expanded(JSON.parse(reviews[1].prompt.split('<cm-review-data-json>\n')[1])).reviewPackage;
   const prefix='cm-review-response-v1: ';
   const evidence=JSON.parse(Buffer.from(pkg.handoff.contentBase64,'base64')).evidence.filter(item=>item.startsWith(prefix));
   assert.deepEqual(JSON.parse(evidence[0].slice(prefix.length)).items,[disputed]);
@@ -469,7 +474,7 @@ function inspectAccountingDelivery(f){
   }else assert.equal(fs.readFileSync(f.output,'utf8'),'export const value = 43;\n');
   const reviews=f.captured().filter(row=>row.kind==='review');
   assert.deepEqual(reviews.map(row=>[row.attempt,row.result.verdict]),[[1,'changes_requested'],[2,'approved']]);
-  const data=JSON.parse(reviews[1].prompt.split('<cm-review-data-json>\n')[1]),pkg=data.reviewPackage;
+  const data=expanded(JSON.parse(reviews[1].prompt.split('<cm-review-data-json>\n')[1])),pkg=data.reviewPackage;
   assert.deepEqual(data.priorReview,reviews[0].result);
   assert.deepEqual(data.priorReview.findings,f.findings);
   const handoffBytes=Buffer.from(pkg.handoff.contentBase64,'base64'),handoff=JSON.parse(handoffBytes);
@@ -601,7 +606,9 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     ['v1',EXECUTION_POLICY_V1,1,'5b8eb06dbbfa5410b9205cadf6b7b5e94618c0124c525a5be94bf47b01c0f7a1'],
     ['delta-v2',EXECUTION_POLICY_V2,2,'ed2ba8a6a06843c7cf714a6a00b48cc99255247b6943edb642b8cf454eae793b'],
   ];
-  for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
+  // Since the default Claude prompt now uses the lossless text presentation at every size (Wue fix-quick-add-cn-clock, 2026-12-10),
+  // Claude's default row is the V1 row; Codex keeps the frozen full form.
+  for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected.map(row=>provider==='claude'&&row[0]==='full'?['v1',null,1,expected[1][3]]:row)){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
     const data=JSON.parse(prompt.split('<cm-review-data-json>\n')[1]);
     assert.equal(data.presentation?.version,version);
