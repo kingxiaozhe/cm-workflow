@@ -340,6 +340,18 @@ test('batch refuses reviewContinuation:"auto" before starting the host; manual i
   fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,reviewContinuation:'manual'}));
   const manual=f.drive(f.plan());assert.doesNotMatch(manual.stderr,/invalid_arguments/,manual.stderr);
 });
+// The new-run reviewContinuation default never reaches batch members: with the field
+// omitted, every member saves the policy exactly as given (no auto, no refusal).
+test('batch members never save the reviewContinuation default',t=>{
+  const f=fixture(t,true);
+  const r=f.drive(f.plan());assert.doesNotMatch(r.stderr,/invalid_arguments/,r.stderr);
+  const root=path.join(f.specsDir,'.reviews/.execution'),runs=fs.readdirSync(root);
+  assert(runs.length>0,'the batch created member runs');
+  for(const run of runs){
+    const state=JSON.parse(fs.readFileSync(path.join(root,run,'state.json'),'utf8'));
+    assert.deepEqual(state.records[0].payload.config.controlPolicy,policy,run);
+  }
+});
 test('batch refuses unavailable QA Fix mode before starting the host',t=>{
   const f=fixture(t,true);fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,qa:'run',qaFix:'auto'}));
   const r=f.drive(f.plan());assert.equal(r.status,2,r.stderr);assert.match(r.stderr,/invalid_arguments/);
@@ -706,6 +718,8 @@ test('after turning QA on, a wrong QA configuration is revised on the same run a
 
 test('third controlled review via the driver: no creation switch, grant once, answer from its own file (real CLI)',t=>withFreshCompletionChecks(()=>(t=>{
   const f=fixture(t);
+  // New runs default to the automatic continuation; manual opts out and keeps the launch grant.
+  fs.writeFileSync(path.join(f.root,'control.json'),JSON.stringify({...policy,reviewContinuation:'manual'}));
   const write=(name,value)=>{fs.writeFileSync(path.join(f.answers,`${name}.txt`),`export const value = ${value};\n`);
     return {...answer,edits:{'target.mjs':`${name}.txt`}};};
   fs.writeFileSync(path.join(f.answers,'develop-a2.json'),JSON.stringify(write('round2',43)));

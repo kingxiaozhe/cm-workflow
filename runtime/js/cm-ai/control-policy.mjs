@@ -18,8 +18,9 @@ export const CONTROL_FIX_RECOVERY_OPERATIONS=Object.freeze(['abandon_step','aban
 // external also attaches none, and records a required QA as skipped by policy so the
 // run continues (qa-external-policy.mjs); run executes the configured QA.
 export const CONTROL_QA_MODES=Object.freeze(['disabled','run','external']);
-// reviewContinuation is optional for the same reason as verification; absent means
-// manual: the third controlled review needs its explicit launch grant. auto lets the
+// reviewContinuation is optional for the same reason as verification; absent in a
+// SAVED policy means manual: the third controlled review needs its explicit launch
+// grant (new runs may save the default, withDefaultReviewContinuation). auto lets the
 // run take that one continuation itself when round 2 has no more blocking findings
 // than round 1 (task-runner.mjs autoContinueReview); it adds no round beyond it.
 // dogfood 2026-12-10（Wue 14.ideas-pond）：7 个任务因 review_limit 人工重开 24 次，续审试点一次没被用上。
@@ -42,6 +43,22 @@ export function readControlPolicy(raw){
 }
 export const policyVerificationPrecheck=policy=>policy?.verification==='precheck';
 export const policyAutoReviewContinuation=policy=>policy?.reviewContinuation==='auto';
+// A NEW single-task run whose policy omits reviewContinuation saves "auto" when the
+// policy allows it (cm-ai-run.mjs, mode create only; batch members excluded). The
+// saved init policy is what the run keeps, so runs created before this, which saved
+// no field, stay manual; "manual" written explicitly opts out.
+// dogfood 2026-12-11（Wue）：文档建议加 auto 但会话没加，review_limit 人工重开 67 次，续审一次没被用上。
+export function withDefaultReviewContinuation(policy){
+  if(policy===null||Object.hasOwn(policy,'reviewContinuation')
+    ||policy.development!=='conversation'||policy.bootstrap!=='disabled')return policy;
+  return readControlPolicy({...policy,reviewContinuation:'auto'});
+}
+// The launch policy a resume compares with the saved one: a run that saved the
+// creation default is resumed with the same file, which omits the field.
+export function launchPolicyFor(saved,policy){
+  if(saved===null||policy===null||saved.reviewContinuation!=='auto'||Object.hasOwn(policy,'reviewContinuation'))return policy;
+  return withDefaultReviewContinuation(policy);
+}
 export function readControlPolicyFile(file){
   const before=fs.lstatSync(file);
   need(before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size<=65536,'invalid_input');
@@ -62,14 +79,17 @@ export function controlPolicyFromSnapshot(snapshot){
 // run stays bound to the saved policy (qa-attachment.mjs, cm-ai-run.mjs).
 export function isControlQaUpgrade(saved,policy){
   if(saved===null||policy===null)return false;
-  const before=readControlPolicy(saved),after=readControlPolicy(policy);
+  // The launch file of a run that saved the creation default omits the field (launchPolicyFor).
+  const before=readControlPolicy(saved),after=launchPolicyFor(before,readControlPolicy(policy));
   return before.qa==='disabled'&&after.qa==='run'&&digest({...before,qa:'run'})===digest(after);
 }
 export function assertControlEntry(snapshot,policy,{allowQaUpgrade=false}={}){
   const saved=controlPolicyFromSnapshot(snapshot);
   need((saved===null)===(policy===null),'fingerprint_mismatch');
-  if(saved===null||digest(readControlPolicy(saved))===digest(readControlPolicy(policy)))return null;
-  need(allowQaUpgrade&&isControlQaUpgrade(saved,policy),'fingerprint_mismatch');
+  if(saved===null)return null;
+  const launch=launchPolicyFor(readControlPolicy(saved),readControlPolicy(policy));
+  if(digest(readControlPolicy(saved))===digest(launch))return null;
+  need(allowQaUpgrade&&isControlQaUpgrade(saved,launch),'fingerprint_mismatch');
   return readControlPolicy(saved);
 }
 export function readControlTarget(raw){

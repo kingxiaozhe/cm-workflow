@@ -26,7 +26,7 @@ control policy v2 把运行能力集中到一个严格的策略文件。原配�
 | `qa` | `disabled`、`run`、`external` | 禁用或运行原测试合同与 QA 配置；必需 QA 不能靠 disabled 跳过。`external` 表示 QA 由 CM 之外的后续环节负责：不挂执行器，必需 QA 记为按策略跳过，运行继续收尾，不是 QA PASS |
 | `qaFix` | `disabled`、`manual`、`auto` | 禁用 QA 修复、显式选择原修复入口，或使用原已配置的自动修复；不改变修复子运行的门禁 |
 | `verification`（可选） | `disabled`、`precheck` | 省略等同 `disabled`。`precheck` 开启交付前验证闸门：审查前逐条核对任务描述与验证要求，答案的证据写进交接文件供独立审查阅读。驾驶员 PLAN 须配置 `liveEvidence` 的 `verification_precheck` |
-| `reviewContinuation`（可选） | `manual`、`auto` | 省略等同 `manual`：第三次受控审查要用户批准并显式启动授权。`auto`：两轮审查都要求修改时，只要第 2 轮的阻断问题（P0–P2）不比第 1 轮多，运行自己用掉这一次续审，不停下等人。只适用于 `development:"conversation"` 且 `bootstrap:"disabled"`；见下文「策略自动授权」 |
+| `reviewContinuation`（可选） | `manual`、`auto` | 新建的单任务运行省略时，凡是能用续审的（当前会话开发、单代码根、无外部模型和执行策略、非受保护、非批次成员）存成 `auto`，其余照原样保存；写 `manual` 即关闭。旧运行存的是无字段，恢复后仍等同 `manual`。`manual`：第三次受控审查要用户批准并显式启动授权。`auto`：两轮审查都要求修改时，只要第 2 轮的阻断问题（P0–P2）不比第 1 轮多，运行自己用掉这一次续审，不停下等人。只适用于 `development:"conversation"` 且 `bootstrap:"disabled"`；见下文「策略自动授权」 |
 
 `qaFix` 选择 `manual` 或 `auto` 时，`qa` 必须为 `run`；不满足时返回 `invalid_input`。
 `reviewContinuation:"auto"` 搭配 `development:"provider"` 或 `bootstrap:"write"` 返回 `invalid_input`；批次成员没有续审，批次策略里写 `auto` 返回 `invalid_arguments`（省略或 `manual` 可用）。
@@ -304,7 +304,7 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 
 #### 策略自动授权
 
-策略写了 `reviewContinuation:"auto"` 的运行不需要上面的启动授权（实跑教训 2026-12-10：Wue 一个功能 7 个任务因 `review_limit` 人工重开 24 次，手动续审一次没被用上）。
+策略写了 `reviewContinuation:"auto"`，或新建时省略该字段而存成 `auto` 的运行，不需要上面的启动授权（实跑教训 2026-12-10：Wue 一个功能 7 个任务因 `review_limit` 人工重开 24 次，手动续审一次没被用上；2026-12-11：文档建议加 `auto` 但会话没加，同类重开累计 67 次，于是改为新建运行默认打开）。
 `advance` 或 `decision` 让运行停到 `review_limit` 时，同一次调用里由运行自己判断：
 
 | 情况 | 结果 |
@@ -316,7 +316,7 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 自动授权只换掉「谁来授权」这一步：名额仍是每任务一次（跨重开运行也只一次），补正范围、fresh 独立审查、八份证据和完成门禁与显式授权完全相同；第三次审查不通过照旧停在 `review_continuation_rejected` 等人，不会再续。
 授权后本次宿主不再派发开发；驾驶员的「下一步」为「继续」：读取 r2 findings，写 `answers/develop-a2-continuation.json`，再以 resume 运行 `advance`，不带任何授权参数。
 之后任何一次启动的结果在 `changes_requested` 时都带 `reviewContinuationActive:true`（显式授权的也一样）。
-该字段随策略参与指纹：已建运行不能补加或去掉，恢复时用同一份策略。
+该字段随策略参与指纹：已建运行不能补加或去掉，恢复时用同一份策略。新建时省略而存成 `auto` 的运行，用同一份（仍省略该字段的）策略文件恢复；改写成 `manual` 则指纹不符。
 驾驶员的补正答案写在 `answers/develop-a2-continuation.json`，不会复用第 2 轮的 `develop-a2.json`；缺少时启动前停下。
 授权与推进必须分两次：带授权参数的驾驶员调用只允许 `status`。
 宿主在写完补正审查文件与封存回执前中断时，`status` 显示 `review_publication_required`（决策卡照常显示并列出缺的文件）；

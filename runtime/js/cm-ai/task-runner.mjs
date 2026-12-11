@@ -38,11 +38,11 @@ import { runnerPayload,runnerPayloadV3,readRunnerHistory,attemptBaseline,boundRu
   DISPATCH_RETRY_CODE,developDispatchFailedEffect,developDispatchBasis,developDispatchReason,answerGapLimit,
   pendingDevelopStart,redoDevelopStart,workerGoneBinding,EFFECT_INTERRUPT_LIMIT_CODE,effectInterruptLimitReason,developRedoSource,COMMIT_INTERRUPTED_CODE,COMMIT_INTERRUPTED_REASON,
   DOCUMENTATION_SYNC_CODES,documentationSyncSource,documentationSyncRetryCode,documentationSyncStopReason,
-  REVIEW_CONTINUATION_REJECTED,reviewContinuationBinding,applyReviewContinuation } from './durable-runner-state.mjs';
+  REVIEW_CONTINUATION_REJECTED,reviewContinuationBinding,reviewContinuationConfigured,applyReviewContinuation } from './durable-runner-state.mjs';
 import {continuationPaths,continuationMarkerBytes,continuationUsedElsewhere,writeContinuationMarker,continuationDeliveryProblem,
   prepareContinuationCorrection,publishContinuationReview} from './review-continuation.mjs';
 import {splitDocumentationState} from './host-documentation.mjs';
-import {readControlPolicy} from './control-policy.mjs';
+import {readControlPolicy,withDefaultReviewContinuation} from './control-policy.mjs';
 import {encodeRequirementEvidence} from './requirement-evidence.mjs';
 import {encodeHostReplayEvidence} from './host-replay.mjs';
 import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revision.mjs';
@@ -188,6 +188,7 @@ export function createTaskRunner(options) {
   if(options && Object.hasOwn(options,'completionCheckReuse'))optionKeys.push('completionCheckReuse');
   if(options && Object.hasOwn(options,'qaCadence'))optionKeys.push('qaCadence');
   if(Object.hasOwn(options,'reviewAccounting'))optionKeys.push('reviewAccounting');
+  if(options && Object.hasOwn(options,'defaultReviewContinuation'))optionKeys.push('defaultReviewContinuation');
   if(invocationMode)optionKeys.push('reviewInvocation');
   shape(options,optionKeys);
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
@@ -210,6 +211,8 @@ export function createTaskRunner(options) {
   // Same kind of creation choice: false creates a run with the historical QA cadence.
   need(options.qaCadence===undefined||typeof options.qaCadence==='boolean','invalid_input');
   need(options.reviewAccounting===undefined||typeof options.reviewAccounting==='boolean','invalid_input');
+  // Transient creation choice like the two above: the saved policy carries its result.
+  need(options.defaultReviewContinuation===undefined||typeof options.defaultReviewContinuation==='boolean','invalid_input');
   const {check,commit}=options;need(typeof check==='function' && (taskMode||typeof commit==='function'));
   // Opt-in gate between the task's own checks and the independent review. It may
   // only block: passing it grants nothing and never substitutes for that review.
@@ -289,6 +292,14 @@ export function createTaskRunner(options) {
     ...(taskMode&&invocationMode&&(options.persistence?.mode==='create'&&options.reviewAccounting!==false
       ||options.persistence?.mode==='resume'&&reviewAccountingEnabled(options.persistence.store.snapshot().records[0]?.payload.config))
       ?{reviewAccounting:REVIEW_ACCOUNTING_VERSION}:{})});
+  // A new run whose policy omits reviewContinuation saves "auto" when this run could
+  // use the third controlled review (control-policy.mjs withDefaultReviewContinuation);
+  // otherwise its policy is saved as given. Resumes keep what was saved.
+  if(options.defaultReviewContinuation===true&&options.persistence?.mode==='create'&&metadata.controlPolicy
+    &&options.providerDevelopment!==true&&options.protectedDevelopment!==true){
+    const candidate={...metadata,controlPolicy:withDefaultReviewContinuation(metadata.controlPolicy)};
+    if(reviewContinuationConfigured(candidate))metadata=json(candidate);
+  }
   const accounting=reviewAccountingEnabled(metadata);
   let reviewResponses=null;
   const responseFields=()=>reviewAccountingPayload(metadata,continuation);

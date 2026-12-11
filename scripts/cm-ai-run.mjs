@@ -16,7 +16,7 @@ import {recordCmAiQaAttachment} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {writeCmAiQaStatus} from '../runtime/js/cm-ai/cm-ai-run-finalizer.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
-import {assertControlEntry,withControlPolicyHost,controlTarget,assertExpectedControl,readControlTarget} from '../runtime/js/cm-ai/control-policy.mjs';
+import {assertControlEntry,withControlPolicyHost,controlTarget,assertExpectedControl,readControlTarget,readControlPolicy,controlPolicyFromSnapshot,launchPolicyFor} from '../runtime/js/cm-ai/control-policy.mjs';
 import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {hasLegacyQaPlanFingerprint,previousQaMaterial,qaConfigurationSlice,qaExecutorMaterial,qaInvariantDigest,qaRevisionChain,verifyQaRevisionMaterial} from '../runtime/js/cm-ai/qa-config-revision.mjs';
 import {hasCmAiQaRun,inspectCmAiQaRevisionTarget,recordCmAiQaConfigurationRevision} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
@@ -381,10 +381,17 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
   // qa:"run" and a QA workflow (control-policy.mjs isControlQaUpgrade). The
   // runner keeps the saved policy; only the host's QA wiring uses the new one.
   let savedPolicy=null;
+  // runnerPolicy: the policy a resumed runner must match. A new single-task run may
+  // save the reviewContinuation default (task-runner.mjs defaultReviewContinuation);
+  // its resume launches with the same file, which omits the field (launchPolicyFor).
+  let runnerPolicy=controlPolicy;
+  const defaultReviewContinuation=mode==='create'&&batchQaCadence===null&&parallelSelection===null&&batchCompletion===null;
   if(mode==='resume'){
     const snapshot=assertSupportedResumeHistory(definition);
     if(snapshot?.records.length){
       savedPolicy=assertControlEntry(snapshot,controlPolicy,{allowQaUpgrade:Boolean(execution?.qaExecutor)});
+      const saved=controlPolicyFromSnapshot(snapshot);
+      runnerPolicy=savedPolicy??(saved===null||controlPolicy===null?controlPolicy:launchPolicyFor(readControlPolicy(saved),readControlPolicy(controlPolicy)));
       // The first upgrade is its own launch; recoveries come after it, on the attached run.
       if(savedPolicy&&!snapshot.records.some(row=>row.payload.type==='qa-attached')
         &&(launchRecovery||supersedeTarget!==null||holdRevision))fail('invalid_input');
@@ -589,7 +596,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
         ...(knowledgeCloseout===null?{}:{knowledgeCloseout}),
         ...(execution?.configuration.executionPolicy?{executionPolicy:execution.configuration.executionPolicy}:{}),
         ...(execution?.configuration.externalModels?{externalModels:execution.configuration.externalModels}:{}),excludedContexts:['control-host'],
-        ...(controlPolicy?{controlPolicy:savedPolicy??controlPolicy}:{}),
+        ...(controlPolicy?{controlPolicy:runnerPolicy,...(defaultReviewContinuation?{defaultReviewContinuation:true}:{})}:{}),
         ...(parallelSelection===null?{}:{parallelSelection}),
         ...(batchCompletion===null?{}:{batchCompletionGate:batchCompletion.verify}),
         developer:{provider:'codex',requestedModel:'unconfigured',contextId:'control-developer',run:unavailable},
