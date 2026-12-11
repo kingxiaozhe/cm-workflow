@@ -47,7 +47,7 @@
 
 `verification:"auto"` 是无人值守版：同一闸门由宿主对照开发结果里的逐条 `requirements` 与宿主私有副本里的实跑（改前基线、只放入测试文件、全部放入）自动作答，不需要 `liveEvidence`；缺证据或与实跑矛盾就停在 `verification_precheck_failed` 等人。详见控制文档「闸门由宿主自动作答」。规格把基线写成首个改代码任务的「宿主重放基线」验证要求（cm-prd B3）时，批次策略须为 `verification:"auto"`：只有它会调用重放核对 `run:"baseline"`，`precheck` 交会话判断，`disabled` 或缺省会跳过。
 `verification:"precheck"` 开启交付前验证闸门：审查前宿主发 `verification_precheck`，当前会话逐条回答任务描述与验证要求的满足情况和实际证据（基线计数、RED 失败用例名、位置清单等），证据写进交接文件给独立审查看。PLAN 须配 `liveEvidence`（kinds 含 `verification_precheck`，见 `../../../docs/live-evidence-drivers.md`），否则驾驶员启动前退出 2。
-当前会话开发的单任务运行建议再加 `"reviewContinuation":"auto"`：两轮审查都要求修改、且第 2 轮阻断问题不比第 1 轮多时，运行自己授权一次第三次受控审查，结果停在 `changes_requested`／`revision_answer_required`（`reviewContinuationAuto.granted:true`），按驾驶员「下一步」读 r2 findings、写 `answers/develop-a2-continuation.json` 再 `advance`，不用问用户。每任务只此一次；问题变多或续审仍不过才停下等人。批次、`development:"provider"` 与 `bootstrap:"write"` 不能写 `auto`。
+当前会话开发的单任务新运行默认按 `"reviewContinuation":"auto"` 保存（省略即可，写 `"manual"` 关闭）：两轮审查都要求修改、且第 2 轮阻断问题不比第 1 轮多时，运行自己授权一次第三次受控审查，结果停在 `changes_requested`／`revision_answer_required`（`reviewContinuationAuto.granted:true`），按驾驶员「下一步」读 r2 findings、写 `answers/develop-a2-continuation.json` 再 `advance`，不用问用户。每任务只此一次；问题变多或续审仍不过才停下等人。批次、`development:"provider"` 与 `bootstrap:"write"` 不能写 `auto`，省略时也不会存成 `auto`；旧运行沿用原保存的策略。
 模型、命令和路径仍来自原配置。加载原配置不自动启用能力；policy 也不能替代所需配置。
 单任务启动顺序为 `serve --config RUN.json --mode create|resume --host-context ID --control-config POLICY.json`，
 后接原配置参数；**不得传任何 `--allow-*`**。批次入口同样显式提供 policy，`qaFix` 只能为 `disabled`。

@@ -658,15 +658,20 @@ export function applyDevelopmentRework(records,s,config,original,record,rechecks
 // receipts and every count; it only lets one more in-scope correction delivery
 // reach one more fresh review.
 export const REVIEW_CONTINUATION_REJECTED='review_continuation_rejected';
-export function reviewContinuationBinding(records,s,config,used=null){
-  const [first,second]=s.receipts??[];
-  need(used===null&&config.controlPolicy?.version===2
+// The run-configuration half of the binding: also where a new run's policy default
+// (task-runner.mjs defaultReviewContinuation) checks that the run could ever use it.
+export function reviewContinuationConfigured(config){
+  return config.controlPolicy?.version===2
     &&config.controlPolicy.development==='conversation'&&config.controlPolicy.bootstrap==='disabled'&&config.bootstrap==null
     &&(config.parallelSelection??null)===null&&!config.codeProjectPaths&&!config.externalModels&&!config.executionPolicy
-    &&config.developer.requestedModel==='current-session'
+    &&config.developer?.requestedModel==='current-session'
     // Batch members (cm-ai-batch-run.mjs batchTaskRunId, both generations) are
     // refused by their fixed run-ID shape: the batch entry has no grant path.
-    &&!/^task-[0-9a-f]{48}$/.test(config.identity.runId)
+    &&!/^task-[0-9a-f]{48}$/.test(config.identity.runId);
+}
+export function reviewContinuationBinding(records,s,config,used=null){
+  const [first,second]=s.receipts??[];
+  need(used===null&&reviewContinuationConfigured(config)
     &&s.state==='blocked'&&s.code==='review_limit'&&s.attempt===2
     &&s.taskCommit==null&&!s.cancellationRequested&&!s.cancelAfterCommit&&!s.workflowError
     &&s.receipts.length===2&&first.identity.attempt===1&&second.identity.attempt===2

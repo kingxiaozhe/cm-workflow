@@ -9,18 +9,20 @@ import path from 'node:path';
 import os from 'node:os';
 import {openControlRun,controlLaunchTarget} from './cm-ai-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
-import {readRunnerHistory,reviewContinuationBinding,developBudgetExhausted} from '../runtime/js/cm-ai/durable-runner-state.mjs';
+import {readRunnerHistory,reviewContinuationBinding,reviewContinuationConfigured,developBudgetExhausted} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {createHash} from 'node:crypto';
-import {readControlPolicy,CONTROL_POLICY_OPTIONAL} from '../runtime/js/cm-ai/control-policy.mjs';
+import {readControlPolicy,CONTROL_POLICY_OPTIONAL,withDefaultReviewContinuation,launchPolicyFor,assertControlEntry} from '../runtime/js/cm-ai/control-policy.mjs';
 import {packageMaterialEligible} from '../runtime/js/cm-ai/checkpoint-package-material.mjs';
 import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 
 const skip=!isSupportedExecutionPlatform();
 const policy={version:2,development:'conversation',bootstrap:'disabled',qa:'run',qaFix:'disabled'};
 const selected=f=>({...definition(f),taskSelection:{version:1,taskId:identity(1).taskId},featureSelection:{version:1,feature:f.feature}});
-const execution=(f,options)=>{const value=gapExecution(f,options);value.configuration.controlPolicy=policy;return value;};
+// The explicit-grant tests opt out of the new-run default (reviewContinuation:"auto").
+const manualPolicy={...policy,reviewContinuation:'manual'};
+const execution=(f,options)=>{const value=gapExecution(f,options);value.configuration.controlPolicy=manualPolicy;return value;};
 async function session(f,mode,exec,actions,options={}){
   const run=await openControlRun(selected(f),mode,exec,options);
   try{return await actions(run.controlHost,run);}finally{run.close();}
@@ -426,8 +428,8 @@ test('policy auto: a rejected third review stops on the decision card and is nev
   assert.equal(f.calls.developer,3);
 });
 
-test('policy manual or absent keeps review_limit and the explicit launch grant',{skip},async t=>{
-  for(const [name,chosen] of [['manual',{...policy,reviewContinuation:'manual'}],['absent',policy]]){
+test('policy manual keeps review_limit and the explicit launch grant',{skip},async t=>{
+  for(const [name,chosen] of [['manual',{...policy,reviewContinuation:'manual'}]]){
     const f=await firstRound(t,`review-continuation-${name}`,requested(finding('F1')),chosen);
     let stopped;
     await session(f,'resume',autoExecution(f,{developer:['two\n'],verdicts:[requested(finding('F2'))]},chosen),async host=>{
@@ -466,4 +468,43 @@ test('policy auto: both rounds in the host that created the run still take the c
     assert.equal((await send(host,'advance',2)).state,'fixture_completed');
   });
   assert(tasksDone(f));
+});
+
+// dogfood 2026-12-11（Wue）：文档建议加 auto 但会话没加，review_limit 人工重开 67 次，续审一次没被用上。
+// 新建的单任务运行省略该字段时存成 auto；同一份文件恢复照常；旧运行存的是无字段，恢复后仍是 manual。
+test('default: a new run whose policy omits reviewContinuation saves auto and resumes with the same file',{skip},async t=>{
+  const f=await firstRound(t,'review-continuation-default',requested(finding('F1')),policy);
+  assert.deepEqual(records(f)[0].payload.config.controlPolicy,{...policy,reviewContinuation:'auto'});
+  let stopped;
+  await session(f,'resume',autoExecution(f,{developer:['two\n'],verdicts:[requested(finding('F2'))]},policy),async host=>{
+    stopped=await send(host,'advance',2);
+  });
+  assert.equal(stopped.state,'changes_requested',JSON.stringify(stopped));
+  assert.deepEqual(stopped.reviewContinuationAuto,{granted:true,code:null,round1Blocking:1,round2Blocking:1});
+  // The same file still resumes it; writing a different choice later does not.
+  await session(f,'resume',autoExecution(f,{},policy),async host=>assert.equal((await send(host,'status',2)).reviewContinuationActive,true));
+  await assert.rejects(openControlRun(selected(f),'resume',autoExecution(f,{},{...policy,reviewContinuation:'manual'})),{code:'fingerprint_mismatch'});
+});
+
+test('default: only a create launch of a run that could use it; resumes and old runs keep what was saved',()=>{
+  const snapshot=saved=>({records:[{payload:{type:'init',config:{controlPolicy:saved}}}]});
+  // Created before the default: no field saved, so the same file resumes it manual.
+  assert.deepEqual(launchPolicyFor(policy,policy),policy);
+  assert.equal(assertControlEntry(snapshot(policy),policy),null);
+  assert.throws(()=>assertControlEntry(snapshot(policy),{...policy,reviewContinuation:'auto'}),{code:'fingerprint_mismatch'});
+  // Created with the default: the file that omits it, or names auto, resumes it.
+  assert.equal(assertControlEntry(snapshot(autoPolicy),policy),null);
+  assert.equal(assertControlEntry(snapshot(autoPolicy),autoPolicy),null);
+  assert.throws(()=>assertControlEntry(snapshot({...policy,reviewContinuation:'manual'}),policy),{code:'fingerprint_mismatch'});
+  // The default never overrides a choice, and never lands where auto is refused.
+  for(const chosen of [{...policy,reviewContinuation:'manual'},{...policy,development:'provider'},{...policy,bootstrap:'write'}])
+    assert.deepEqual(withDefaultReviewContinuation(chosen),chosen,JSON.stringify(chosen));
+  assert.deepEqual(withDefaultReviewContinuation(policy),autoPolicy);
+  const config={identity:{repositoryId:'repo',runId:'run-1',taskId:'T-001',attempt:1},controlPolicy:autoPolicy,
+    developer:{provider:'codex',requestedModel:'current-session',contextId:'c'}};
+  assert.equal(reviewContinuationConfigured(config),true);
+  for(const change of [{parallelSelection:{version:1,group:['T-001']}},{codeProjectPaths:['/a','/b']},{externalModels:{}},
+    {executionPolicy:{}},{bootstrap:{}},{developer:{...config.developer,requestedModel:'gpt'}},
+    {identity:{...config.identity,runId:`task-${'a'.repeat(48)}`}}])
+    assert.equal(reviewContinuationConfigured({...config,...change}),false,JSON.stringify(change));
 });

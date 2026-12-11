@@ -156,7 +156,9 @@ test('review-capacity: eligible 800 KB-class delivery exceeds inline reserve, su
   assert.throws(()=>readRunnerHistory(damaged,completedRows[0].payload.config,3),{code:'checkpoint_package_material_invalid'});
   // Replay refuses the stored representation for a run that is not eligible. The
   // prefix ends at the material checkpoint, so no later packageRef can fail first.
-  const forged=structuredClone(developedRows);forged[0].payload.config.controlPolicy.development='provider';
+  const forged=structuredClone(developedRows),forgedPolicy=forged[0].payload.config.controlPolicy;
+  // A valid but ineligible policy: provider runs cannot save the reviewContinuation default.
+  forgedPolicy.development='provider';delete forgedPolicy.reviewContinuation;
   for(let i=0;i<forged.length;i++){const {digest:discard,...body}=forged[i];body.previousDigest=i?forged[i-1].digest:null;forged[i]={...body,digest:digest(body)};}
   assert.throws(()=>readRunnerHistory(forged,forged[0].payload.config,3),{code:'checkpoint_package_material_invalid'});
 });
