@@ -539,7 +539,7 @@ export function createTaskRunner(options) {
   }
   const documentationRefusal=(refusal,detail)=>Object.assign(new Error(refusal),{code:refusal,reason:{
     documentation_sync_out_of_scope:`documentation_sync_out_of_scope: 文档路径以外的文件已不等于文档同步开始时的内容${detail?`（${detail.replace(/^out_of_scope:\s*/,'')}）`:''}，`
-      +'可能是文档同步越界写的，也可能是之后的改动。先把它们还原到文档同步开始时的内容（git diff 查看差异；确需修改先走规格变更），再 advance 只重发文档同步。',
+      +'可能是文档同步越界写的，也可能是之后的改动。先把它们还原到文档同步开始时的内容（git diff 查看差异；确需修改就改规格：先 cm-spec-amend.mjs inspect 分级，0/1 级按 N1「执行中补正分级」换绑不等用户回复，2 级才 cm-prd --change 重新批准），再 advance 只重发文档同步。',
     documentation_sync_stop_required:'documentation_sync_stop_required: 宿主无法证明文档同步的写入方已停止；先确认会话已停止修改文档，再以 --mode resume --allow-develop-redo 发送 develop_redo，之后 advance 只重发文档同步。',
     documentation_sync_changed_after_stop:'documentation_sync_changed_after_stop: 文档路径在确认停写之后又变了，旧的文档同步可能仍在写。若是你自己的修改，确认会话已停后再发送一次 develop_redo 重新确认（不另占次数），再 advance；否则先让会话停下。',
     documentation_sync_capture_failed:`documentation_sync_capture_failed: 宿主无法读取代码根来核对文档同步的起点（${detail}）；修好后再试。`}[refusal]});

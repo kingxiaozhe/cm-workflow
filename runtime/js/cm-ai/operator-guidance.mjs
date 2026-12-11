@@ -1,7 +1,7 @@
 // Presentation only. Native pendingAction decides the available path; guidance
 // never grants permission, changes retryability, or writes execution history.
 // dogfood 2026-12-10（wue 14.ideas-pond）：7 次只补范围的改规格按分级都是 1 级，却因提示只写 cm-prd --change 全部等用户批准。
-const SPEC_AMEND_ROUTE='先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级（如只给未完成任务补范围、新任务引用已有 AC）按 N1「执行中补正分级」经独立审查后 apply 换绑，不等用户回复；2 级才用 cm-prd --change 改规格并重新批准';
+const SPEC_AMEND_ROUTE='先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级（如只给未完成任务补范围、新任务引用已有 AC）按 N1「执行中补正分级」经独立审查后 apply 换绑，不等用户回复，生效后下一条消息告诉用户改了什么；2 级才用 cm-prd --change 改规格并重新批准';
 const deliveryMessages={
   develop_checks_not_passed:['开发检查未通过，尚未进入独立审查。','根据 reason 中的检查编号和证据修复代码或环境'],
   develop_package_too_large:['审查材料或运行存档记录超过大小限制，交付暂时受阻。',`缩小 reason 指出的文件或材料；若要改变任务范围，${SPEC_AMEND_ROUTE}`],
@@ -24,7 +24,7 @@ const documentationMessages={
   documentation_sync_answer_missing:['文档同步没有拿到应答（超时、断开或迟到）。开发应答已记录，不需要重新开发。','重发的文档同步须在宿主请求上限内应答，迟到应答仍被拒绝；'],
   documentation_sync_answer_invalid:['文档同步的应答格式不合格。开发应答已记录，不需要重新开发。','只按合同应答 {"status":"completed"} 或 {"status":"blocked"}；'],
   documentation_sync_answer_blocked:['文档同步答复 blocked，文档没有同步完。开发应答已记录，不需要重新开发。','先按会话说明补齐或修正文档、解决阻碍；'],
-  documentation_sync_out_of_scope:['文档同步改了文档路径以外的文件（reason 列出路径），尚未进入审查。','先把这些文件还原到文档同步开始时的内容（宿主按存档摘要核对，没还原就拒绝；确需修改先走规格变更）；'],
+  documentation_sync_out_of_scope:['文档同步改了文档路径以外的文件（reason 列出路径），尚未进入审查。',`先把这些文件还原到文档同步开始时的内容（宿主按存档摘要核对，没还原就拒绝；确需修改就改规格：${SPEC_AMEND_ROUTE}）；`],
   documentation_sync_interrupted:['宿主在文档同步中途退出，中断已登记。开发应答已记录，不需要重新开发。',''],
 };
 const explain=(summary,nextStep,operation=null,prerequisites=[])=>Object.freeze({

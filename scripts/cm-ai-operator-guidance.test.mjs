@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {operatorGuidance,guidanceText,reviewLimitCard,reviewLimitCardLines} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {batchMemberResult} from './cm-ai-batch-run.mjs';
 import {describeSpecificationDrift} from '../runtime/js/cm-ai/specification-material.mjs';
@@ -31,6 +32,12 @@ test('every pointer to a spec change runs the amendment tiers before asking the 
     card.exits.find(e=>e.id==='spec_change').description,
     describeSpecificationDrift({approved:false})]){
     assert.match(text,/cm-spec-amend\.mjs inspect[^；]*0\/1 级[\s\S]*不等用户回复[\s\S]*2 级才[^；]*cm-prd --change/,text);
+  }
+  // Reason texts written elsewhere in cm-ai must not fall back to a bare "走规格变更".
+  const dir=new URL('../runtime/js/cm-ai/',import.meta.url);
+  for(const name of fs.readdirSync(dir).filter(n=>n.endsWith('.mjs'))){
+    const source=fs.readFileSync(new URL(name,dir),'utf8');
+    assert.doesNotMatch(source,/先走规格变更/,`${name}：改成先 cm-spec-amend.mjs inspect 分级，2 级才 cm-prd --change`);
   }
 });
 test('bootstrap recovery restores the package without redispatching developer',()=>{
