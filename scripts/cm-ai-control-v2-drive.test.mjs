@@ -22,6 +22,7 @@ import {openExecutionStore} from '../runtime/js/cm-ai/execution-store.mjs';
 import {outstandingFeatureQa} from '../runtime/js/cm-ai/project-qa-gate.mjs';
 import {planCmAiBatch} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {withFreshCompletionChecks} from './fixtures/fresh-completion-checks.mjs';
+import {analyzeRunRows} from '../runtime/js/run-analysis.mjs';
 
 // Control-protocol recovery uses its frozen legacy review fixture.
 process.env.CM_AI_REVIEW_ACCOUNTING='off';
@@ -753,6 +754,12 @@ test('policy reviewContinuation:"auto" via the driver: no grant flags, the next 
   assert(['fixture_completed','run_done'].includes(JSON.parse(done.stdout).result.state),done.stdout);
   assert.equal(fs.readFileSync(path.join(f.codeProject,'target.mjs'),'utf8'),'export const value = 44;\n');
   assert(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8').includes('[x]'));
+  // The real driver recorded handing the continuation to the session, and analysis
+  // paired it with the run's next host operation (dogfood 2026-12-10: coding time was invisible).
+  const rows=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(rows.filter(r=>r.event==='session_handoff').map(r=>r.work_kind),['continuation']);
+  const work=analyzeRunRows(rows).sessionWork;
+  assert.equal(work.paired,1);assert.equal(work.kinds.continuation.count,1);assert.equal(work.unpaired,0);
 })(t)));
 
 // 2026-12-07 使用方反馈（CM 0.26，需求 25070284）：交付流水线用 qa:"disabled" 建运行，QA 由后面的联调、提测负责；

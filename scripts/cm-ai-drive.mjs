@@ -41,14 +41,14 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {createHostCheck,reportHostCheckProgress} from '../runtime/js/cm-ai/host-check.mjs';
-import {recordCheckCommands} from '../runtime/js/cm-ai/host-progress.mjs';
+import {recordCheckCommands,recordSessionHandoff} from '../runtime/js/cm-ai/host-progress.mjs';
 import {readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {createHostQaExecutor} from '../runtime/js/cm-ai/host-qa-executor.mjs';
 import {inspectCmAiQaTaskContext} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-context-refresh.mjs';
 import {inspectFixInvestigation} from '../runtime/js/cm-fix/investigation.mjs';
 import {readRunDefinition,assertCreatableRunId} from './cm-ai-run.mjs';
-import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
+import {cmAiNextStep,cmAiSessionWork} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage,leanReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
@@ -1094,6 +1094,15 @@ export function buildCmAiDriveRequest(operation,plan,definition,identity=definit
 }
 // What the next-step verdict may rely on. status runs never load bootstrap rules,
 // so a rules task is recognised from its launch flags and policy as well.
+// When the verdict hands code work back to the session, record the moment so run
+// analysis can time the session's own coding (conversation mode). Only for the
+// run this driver was launched for; a failed write never changes the verdict.
+export function recordCmAiSessionHandoff(row,options,definition,runtime){
+  const kind=cmAiSessionWork(row,options),identity=row?.result?.identity;
+  if(!kind||identity?.runId!==definition.identity.runId||identity?.taskId!==definition.identity.taskId)return null;
+  recordSessionHandoff({definition,identity,runtime,kind});
+  return kind;
+}
 export function cmAiDriveNextStepFacts(loaded,plan,permissions){
   return {mode:plan.mode,
     bootstrap:Boolean(loaded.bootstrapRules)||permissions.includes('--bootstrap-config')||loaded.control?.policy?.bootstrap==='write',
@@ -1134,7 +1143,11 @@ async function main(){
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
-    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)}),
+    nextStep:(row,{operation:sent,exitCode})=>{
+      const options={surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)};
+      recordCmAiSessionHandoff(row,options,definition,plan.runtime??'codex');
+      return cmAiNextStep(row,options);
+    },
     ...(loaded.bootstrapRules?{beforeRequest:()=>loaded.bootstrapRules.prepare(plan.mode)}:{})});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))
