@@ -188,31 +188,44 @@ function fixStepReport(fixTiming,runIds){
 // session; the run's next cm-ai host operation (a progress start) ends that work.
 // Repeated hand-overs before the same operation keep the first. A hand-over with
 // no later operation stays unpaired (abandoned, still running, or the log ends).
+// Batches: the batch driver writes the same row for member stops (revision, repair);
+// a conversation-mode batch plan writes one batch row (scope:"batch", member_runs)
+// whose first-round work ends at the first host operation of any member run.
 const SESSION_KINDS=['develop','revision','continuation','repair'];
 function sessionWorkReport(rows){
-  const open=new Map(),kinds=Object.fromEntries(SESSION_KINDS.map(kind=>[kind,{count:0,totalMs:0}]));
+  const open=new Map(),batches=new Map(),kinds=Object.fromEntries(SESSION_KINDS.map(kind=>[kind,{count:0,totalMs:0}]));
   let paired=0,invalid=0,merged=0,total=0,longest=0;
+  const close=(handoff,at)=>{
+    if(at===null||at<handoff.at){invalid++;return;}
+    const ms=at-handoff.at;paired++;total+=ms;longest=Math.max(longest,ms);
+    kinds[handoff.kind].count++;kinds[handoff.kind].totalMs+=ms;
+  };
   for(const row of rows){
     if(row.workflow!=='cm-ai')continue;
     if(row.event==='session_handoff'){
       const at=timestamp(row.at);
+      if(row.scope==='batch'){
+        if(row.phase!=='handed_over'||row.work_kind!=='develop'||!label(row.feature)||at===null||!Array.isArray(row.member_runs)
+          ||!row.member_runs.length||row.member_runs.length>64||!row.member_runs.every(label)){invalid++;continue;}
+        if(batches.has(row.run_id)){merged++;continue;}
+        batches.set(row.run_id,{at,kind:'develop',runs:new Set(row.member_runs)});continue;
+      }
       if(row.phase!=='handed_over'||!identifiedTask(row)||!SESSION_KINDS.includes(row.work_kind)||at===null){invalid++;continue;}
       const id=key([row.run_id,row.feature,row.task]);
       if(open.has(id)){merged++;continue;}
       open.set(id,{at,kind:row.work_kind});continue;
     }
     if(row.event!=='progress'||row.phase!=='start'||!identifiedTask(row))continue;
+    const at=timestamp(row.at);
+    for(const [batch,handoff] of batches)if(handoff.runs.has(row.run_id)){batches.delete(batch);close(handoff,at);}
     const id=key([row.run_id,row.feature,row.task]),handoff=open.get(id);
     if(!handoff)continue;
-    open.delete(id);const at=timestamp(row.at);
-    if(at===null||at<handoff.at){invalid++;continue;}
-    const ms=at-handoff.at;paired++;total+=ms;longest=Math.max(longest,ms);
-    kinds[handoff.kind].count++;kinds[handoff.kind].totalMs+=ms;
+    open.delete(id);close(handoff,at);
   }
-  const unpaired=open.size;
+  const unpaired=open.size+batches.size;
   return {status:paired?(invalid||unpaired?'partial':'observed'):invalid||unpaired?'partial':'unavailable',
     paired,unpaired,invalid,mergedHandoffs:merged,totalMs:paired?total:null,longestMs:paired?longest:null,kinds,
-    scope:'From the driver handing code work to the session until that run\'s next host operation; includes any time the session waited for a person; batch runs and runs before 2026-12-10 are not covered.'};
+    scope:'From the driver handing code work to the session until that run\'s next host operation; includes any time the session waited for a person; a batch\'s first round is shared by its members and counted once; runs before 2026-12-10 are not covered.'};
 }
 // Process facts recorded since 2026-11-28; older logs simply have none of them.
 function processReport(rows){
@@ -381,7 +394,7 @@ export function runAnalysisLines(report){
   }
   const w=report.sessionWork,minutes=value=>`${(value/60000).toFixed(1)} 分钟`;
   const kindName={develop:'首轮开发',revision:'审查退回后修改',continuation:'第三次受控审查前补正',repair:'交付被拦后修复'};
-  if(w.status==='unavailable')lines.push('会话写代码：未记录（批次运行或 2026-12-10 之前的运行不记）');
+  if(w.status==='unavailable')lines.push('会话写代码：未记录（2026-12-10 之前的运行不记）');
   else{
     lines.push(`会话写代码（交给会话到下一次宿主操作，含会话等人的时间）：${w.status}；已配对 ${w.paired} 次${w.paired?`，合计 ${minutes(w.totalMs)}，最长 ${minutes(w.longestMs)}`:''}；未配对 ${w.unpaired} 次，无效 ${w.invalid} 条`);
     for(const [kind,item] of Object.entries(w.kinds))if(item.count)lines.push(`${kindName[kind]}：${item.count} 次，合计 ${minutes(item.totalMs)}`);

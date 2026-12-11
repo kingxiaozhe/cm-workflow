@@ -84,6 +84,21 @@ export function recordSessionHandoff({definition,identity,runtime='codex',kind})
     need(!result.error&&result.status===0&&result.signal===null,'progress_log_failed');
   }catch{diagnostic();}
 }
+// A conversation-mode batch plan hands the first round of every member to the
+// session: it writes all develop answers before the first advance, so that work
+// is shared by the batch and ends at the first host operation of any member run.
+export function recordBatchSessionHandoff({specsDir,codeProject,batchId,feature,memberRuns,runtime='unknown'}){
+  try{
+    need(Array.isArray(memberRuns)&&memberRuns.length>0&&memberRuns.length<=64,'progress_log_failed');
+    const result=spawnPythonLogWriter([writer,'--workflow','cm-ai','--event','session_handoff','--phase','handed_over',
+      '--runtime',runtime,'--project-root',codeProject,'--specs-dir',specsDir,
+      '--run-id',batchId,'--detail','批次交给会话写代码','--data-json',JSON.stringify({node:'N3',diagnostic:true,
+        feature,work_kind:'develop',scope:'batch',member_runs:memberRuns})],
+    {timeout:10000,maxBuffer:64*1024,env:{...process.env,
+      CM_WORKFLOW_LOG_HOME:path.join(specsDir,'.reviews','host-log-mirror')}});
+    need(!result.error&&result.status===0&&result.signal===null,'progress_log_failed');
+  }catch{diagnostic();}
+}
 // Enqueue observations per run, preserving check order without awaiting disk I/O
 // in the check executor. Each row has a bounded lifetime including queue time.
 const pendingCheckLogs=new Map();

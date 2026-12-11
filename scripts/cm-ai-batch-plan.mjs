@@ -15,6 +15,8 @@ import {loadConfig} from './cm-workflow-config.mjs';
 import {planCmAiBatch,parallelSettings} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import {readControlPolicyFile} from '../runtime/js/cm-ai/control-policy.mjs';
+import {recordBatchSessionHandoff} from '../runtime/js/cm-ai/host-progress.mjs';
+import {batchMemberRunId} from './cm-ai-batch-drive.mjs';
 
 const usage='usage: cm-ai-batch-plan.mjs --specs-dir PATH --code-project PATH --repository-id ID --batch-id ID [--workflow-config PATH] [--control-config POLICY.json]\nOptional --control-config: the v2 control policy the batch host will be launched with; under qa:"external" fixed QA checkpoints no longer keep tasks out of one-member groups.';
 function parse(argv){
@@ -101,6 +103,12 @@ export function main(argv=process.argv.slice(2)){
     if(controlPolicy?.qa==='run'&&workflow?.qa==null)throw Object.assign(new Error('batch_workflow_missing'),{code:'batch_workflow_missing',
       reason:'策略 qa:"run" 需要 --workflow-config 且其中 qa 不为 null'});
     const plan=planCmAiBatch({specsDir,codeProject,repositoryId:input.repositoryId,batchId:input.batchId,settings,workflow,worktree:project.worktree,controlPolicy});
+    // Conversation development: the session now writes every member's first-round
+    // answer before the first advance; record the hand-over for run analysis
+    // (diagnostic only, a failed write changes nothing here).
+    if(plan.mode==='batch'&&controlPolicy?.development==='conversation')
+      recordBatchSessionHandoff({specsDir,codeProject,batchId:input.batchId,feature:plan.feature,
+        memberRuns:plan.config.batch.tasks.map(task=>batchMemberRunId(input.batchId,`${task.feature}/${task.taskId}`))});
     process.stdout.write(JSON.stringify(plan)+'\n');return 0;
   }catch(error){
     process.stderr.write(JSON.stringify({error:{code:error.code??'batch_plan_failed',...planFailureReason(error)}})+'\n');return 1;
