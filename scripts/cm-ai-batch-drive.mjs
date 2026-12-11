@@ -24,7 +24,7 @@ import {loadConfig,resolveProtectedRuntimes} from './cm-workflow-config.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createHostCheck,reportHostCheckProgress} from '../runtime/js/cm-ai/host-check.mjs';
+import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {recordCheckCommands,recordSessionHandoff} from '../runtime/js/cm-ai/host-progress.mjs';
 import {readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
@@ -38,7 +38,7 @@ import {validateCmAiAnswer,developFilename,preflightDevelopDeliveries,baselineSc
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readRunnerHistory,projectedRunnerStatus,RECHECK_CODES,DOCUMENTATION_SYNC_CODES} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {developmentRetryable} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout} from '../runtime/js/cm-ai/drive-core.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout,planCheckConcurrency,runPlanChecks} from '../runtime/js/cm-ai/drive-core.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';
@@ -170,14 +170,15 @@ function checkCommandShape(commands,key,plan,executionPolicy){
     }
     ids.add(item.id);
   }
-  try{createHostCheck({cwd:process.cwd(),commands:commands.map(({timeoutMs,...item})=>item),reuseDeclared:executionPolicy!==null});}
+  try{createHostCheck({cwd:process.cwd(),commands:commands.map(item=>({...item,timeoutMs:planCheckTimeout(plan,item)})),
+    reuseDeclared:executionPolicy!==null,concurrency:planCheckConcurrency(plan)});}
   catch(error){stop(2,`PLAN.checks.${key} 格式错误: ${error.code??error.message}`);}
 }
 function preflight(){
   if(process.argv.length===3&&['--help','-h'].includes(process.argv[2])){
     process.stdout.write('新版 PLAN.controlConfig 为相对 PLAN 的 v2 控制配置路径；permissions 禁止所有 --allow-*，批次 qaFix 只能为 disabled。普通 advance 自动独立审查；缺少 develop-a2.json 时保持 revision_answer_required。显式成员恢复需要 resume、taskKey 与此前 status 返回的 PLAN.expectedControl，驾驶员不会读取新目标覆盖它。v2 development:"provider" 批次里 batch.memberDevelopment 列为 session 的成员由当前会话开发：PLAN.liveEvidence.kinds 必须声明 develop，回复原样交宿主校验，不预写 develop 答案。\n');
     process.stdout.write('用法: cm-ai-batch-drive.mjs --plan PLAN.json <operation>\n'
-      +'operation: advance, status, cancel, reconcile_review（taskKey、invocationId）, develop_redo / abandon_effect / abandon_review / bootstrap_review_recover（resume、PLAN.taskKey、单行 PLAN.reason，permissions 带对应 --allow-… 任务）。PLAN: config, mode, hostContext, permissions, answers, checks, checkTimeoutMs。\n'
+      +'operation: advance, status, cancel, reconcile_review（taskKey、invocationId）, develop_redo / abandon_effect / abandon_review / bootstrap_review_recover（resume、PLAN.taskKey、单行 PLAN.reason，permissions 带对应 --allow-… 任务）。PLAN: config, mode, hostContext, permissions, answers, checks, checkTimeoutMs, checkConcurrency（可选 1..8，默认 1 逐条跑；仅当检查互不写同一文件或缓存时调大）。\n'
       +'checks 每项为 {id,command,timeoutMs?}；超时为 1..3600000 整数，默认 900000 ms（15 分钟）。\n'
       +'develop.json.edits 与单任务驾驶员相同：内容文件、{file,mode}、{mode}、{delete:true} 和新运行的 {symlink}。启动前同样拒绝超限、空交付与受保护模式下的非 UTF-8 内容（尚未开跑的后续任务不看代码树，只做答案本身就能判定的检查：单文件 1 MiB、答案写入的 scope 文件合计 2 MiB，等等；运行存档单条记录上限要看该任务开跑时的代码树，驾驶员事先算不出，超限交付写入后由宿主拦下，停在可重试的 blocked/develop_package_too_large）。\n'
       +'按已有配置自动审查，还没有 develop-a2.json 时照常启动：审查若要求修改，该任务停在 changes_requested（revision_answer_required），读 .reviews/<feature>-<task>-r1.md 的 findings 写好 develop-a2.json 后再 advance。\n');
@@ -191,7 +192,7 @@ function preflight(){
   catch(error){stop(2,error.message);}
   if(control&&control.policy.qaFix!=='disabled')stop(2,'invalid_arguments: batch qaFix 必须为 disabled');
   if(control&&control.policy.reviewContinuation==='auto')stop(2,'invalid_arguments: 批次成员不支持第三次受控审查，batch reviewContinuation 不能为 auto（去掉该字段或改为 manual）');
-  try{planCheckTimeout(plan);}catch(error){stop(2,error.message);}
+  try{planCheckTimeout(plan);planCheckConcurrency(plan);}catch(error){stop(2,error.message);}
   if(!['create','resume'].includes(plan.mode))stop(2,'mode 只能是 create 或 resume');
   if(!nonempty(plan.hostContext))stop(2,'hostContext 必须是当前真实会话 ID');
   if(plan.mode==='resume'&&plan.originalHostContext!==plan.hostContext)
@@ -472,23 +473,9 @@ async function answerFor(row,answers,paths,control){
   const value=row.kind==='develop'?loaded.developAnswers.get(key)?.get(identity?.attempt):loaded.answers[key][row.kind];
   if(row.kind==='check'){
     if(row.payload.codeProject!==cwd)return null;
-    const results=[];
     const record=recordCheckCommands({definition:loaded.definitions.get(key),identity,runtime:loaded.runtime,batchId:row.payload.checkBatchId});
-    const groups=[];
-    for(const command of loaded.plan.checks[key]){
-      const timeoutMs=planCheckTimeout(loaded.plan,command);
-      if(groups.at(-1)?.timeoutMs!==timeoutMs)groups.push({timeoutMs,commands:[]});
-      const {timeoutMs:ignored,...item}=command;groups.at(-1).commands.push(item);
-    }
-    for(const group of groups){
-      let currentId=group.commands[0].id;
-      const run=createHostCheck({cwd,commands:group.commands,reuseDeclared:loaded.executionPolicy!==null,
-        timeoutMs:group.timeoutMs,onProgress:event=>{if(event.phase==='start')currentId=event.id;reportHostCheckProgress(event);record(event);},
-        // Returns nothing: host-check ignores sync return values but refuses a Promise.
-        onOutput:({stream,chunk})=>{process.stderr.write(`[drive check ${key} ${currentId} ${stream}] ${chunk.toString('utf8')}`);}});
-      const rows=await run({identity},control);results.push(...rows);if(rows.some(row=>row.outcome!=='passed'))break;
-    }
-    return results;
+    return runPlanChecks({plan:loaded.plan,commands:loaded.plan.checks[key],cwd,reuseDeclared:loaded.executionPolicy!==null,
+      identity,control,record,label:`${key} `});
   }
   if(row.kind==='develop'){
     if(!value)throw Error(`任务 ${key} develop attempt ${identity?.attempt} 未预检，拒绝复用旧答案`);

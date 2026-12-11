@@ -5,6 +5,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import readline from 'node:readline';
 import {diagnosticReason} from './diagnostic-reason.mjs';
+import {createHostCheck,reportHostCheckProgress} from './host-check.mjs';
 import {guidanceText,completionLines} from './operator-guidance.mjs';
 import {applyRateLimitResume,nextRateLimitRetry,rateLimitedReview,rateLimitRetriesDone,RATE_LIMIT_RETRY_ENV,RATE_LIMIT_EXPECTED_ENV,
   RATE_LIMIT_PLAN_DIGEST_ENV,planFileFromArgv,planDigest,digestBytes,expectedReviewStop,readExpectedReviewStop} from './drive-rate-limit.mjs';
@@ -22,6 +23,40 @@ export function planCheckTimeout(plan,item=null){
   if(Object.hasOwn(plan,'checkTimeoutMs')&&!valid(plan.checkTimeoutMs))throw Error('PLAN.checkTimeoutMs 需要 1..3600000 的整数');
   if(item!==null&&Object.hasOwn(item,'timeoutMs')&&!valid(item.timeoutMs))throw Error('PLAN.checks timeoutMs 需要 1..3600000 的整数');
   return item?.timeoutMs??plan.checkTimeoutMs??900000;
+}
+
+// Opt-in: PLAN.checkConcurrency 2..8 runs that many checks at once. Only for checks
+// that do not write the same files or caches; the default 1 keeps them one by one.
+export function planCheckConcurrency(plan){
+  if(!Object.hasOwn(plan,'checkConcurrency'))return 1;
+  const value=plan.checkConcurrency;
+  if(!Number.isInteger(value)||value<1||value>8)throw Error('PLAN.checkConcurrency 需要 1..8 的整数');
+  return value;
+}
+// Runs a driver's PLAN.checks for one check request. Sequential runs keep the
+// timeout groups; concurrent runs pass each check its own timeout in one group.
+export async function runPlanChecks({plan,commands,cwd,reuseDeclared,identity,control,record,label=''}){
+  const concurrency=planCheckConcurrency(plan),groups=[];
+  for(const command of commands){
+    const timeoutMs=planCheckTimeout(plan,command);
+    const {timeoutMs:ignored,...item}=command;
+    if(concurrency>1){
+      if(!groups.length)groups.push({timeoutMs,commands:[]});
+      groups[0].commands.push({...item,timeoutMs});continue;
+    }
+    if(groups.at(-1)?.timeoutMs!==timeoutMs)groups.push({timeoutMs,commands:[]});
+    groups.at(-1).commands.push(item);
+  }
+  const results=[];
+  for(const group of groups){
+    const run=createHostCheck({cwd,commands:group.commands,reuseDeclared,timeoutMs:group.timeoutMs,concurrency,
+      onProgress:event=>{reportHostCheckProgress(event);record(event);},
+      // Returns nothing: host-check ignores sync return values but refuses a Promise.
+      onOutput:({id,stream,chunk})=>{process.stderr.write(`[drive check ${label}${id} ${stream}] ${chunk.toString('utf8')}`);}});
+    const rows=await run({identity},control);results.push(...rows);
+    if(rows.some(row=>row.outcome!=='passed'))break;
+  }
+  return results;
 }
 
 export function readJson(file,label){

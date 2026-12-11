@@ -15,3 +15,10 @@ test('D1 driver rejects invalid plan and item timeouts before dispatch',()=>{
     assert.throws(()=>planCheckTimeout({},{timeoutMs:value}),/timeoutMs/);
   }
 });
+
+test('D1 driver check concurrency is opt-in 1..8',async()=>{
+  const {planCheckConcurrency}=await import('../runtime/js/cm-ai/drive-core.mjs');
+  assert.equal(planCheckConcurrency({}),1);
+  assert.equal(planCheckConcurrency({checkConcurrency:4}),4);
+  for(const value of [0,9,1.5,null,'2'])assert.throws(()=>planCheckConcurrency({checkConcurrency:value}),/checkConcurrency/);
+});

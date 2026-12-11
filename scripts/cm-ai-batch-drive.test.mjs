@@ -86,6 +86,22 @@ test('batch driver logs only member check commands in one redacted batch across 
   assert.match(runId,/^task-/);
   assertCheckCommandBatch(f.specsDir,{runId,feature:'1.work',task:'T-001',ids:['one','two']});
 });
+test('batch driver checkConcurrency runs member checks at once and tags output with the check id',t=>{
+  const f=fixture(t);prepared(f);
+  // Each check waits for the other's mark: they pass only when they really overlap.
+  const dir=fs.mkdtempSync(path.join(f.root,'meet-'));
+  const meet=(dir,mine,other)=>[process.execPath,'-e',`const fs=require('node:fs'),p=require('node:path');`
+    +`fs.writeFileSync(p.join(${JSON.stringify(dir)},${JSON.stringify(mine)}),'x');const until=Date.now()+20000;`
+    +`(function wait(){if(fs.existsSync(p.join(${JSON.stringify(dir)},${JSON.stringify(other)}))){console.log('met');return;}`
+    +`if(Date.now()>until)process.exit(7);setTimeout(wait,20);})()`];
+  const checks=[{id:'one',command:meet(dir,'a','b'),timeoutMs:30000},{id:'two',command:meet(dir,'b','a'),timeoutMs:31000}];
+  const run=f.drive(f.plan({checks:{[key]:checks},checkConcurrency:2,permissions:['--allow-qa','--execution-optimizations']}),'advance');
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 one stdout\] met/);
+  assert.match(run.stderr,/\[drive check 1\.work\/T-001 two stdout\] met/);
+  const runId=fs.readdirSync(f.store).find(name=>name.startsWith('task-'));
+  assertCheckCommandBatch(f.specsDir,{runId,feature:'1.work',task:'T-001',ids:['one','two'],anyOrder:true});
+});
 test('batch reaches live logic and browser QA through the real member host',async t=>{
   const f=fixture(t);prepared(f);
   const cases=['logic','browser'].map((kind,index)=>({id:`TC-00${index+1}`,origin:'user',kind,blocking:true,

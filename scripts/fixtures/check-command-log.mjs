@@ -4,12 +4,13 @@ import path from 'node:path';
 
 export const checkMarker='fixture-check-argument-not-for-the-log';
 export const checkCommand=[process.execPath,'-e',"console.log(process.argv[1]+'-output')",checkMarker];
-export function assertCheckCommandBatch(specsDir,{runId,feature,task,ids,runtime='codex',reused={}}){
+// anyOrder: parallel checks log in finish order, so only the set of ids is fixed.
+export function assertCheckCommandBatch(specsDir,{runId,feature,task,ids,runtime='codex',reused={},anyOrder=false}){
   const raw=fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8');
   const log=raw.trim().split('\n').map(JSON.parse);
   const rows=log.filter(row=>row.event==='check_command');
   assert(!raw.includes(checkMarker),'command argument or output leaked into the run log');
-  assert.deepEqual(rows.map(row=>row.check_id),ids);
+  assert.deepEqual(anyOrder?rows.map(row=>row.check_id).sort():rows.map(row=>row.check_id),anyOrder?[...ids].sort():ids);
   assert.match(rows[0].batch_id,/^[0-9a-f-]{36}$/);
   const start=log.find(row=>row.event==='progress'&&row.phase==='start'&&row.phase_name==='checking'&&row.run_id===runId);
   assert.equal(start?.operation_id,rows[0].batch_id,'the requested batch must have an exact progress anchor');
