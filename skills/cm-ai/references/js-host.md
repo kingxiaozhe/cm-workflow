@@ -207,7 +207,7 @@ cm-fix 的 `learning.json`、`diagnosis.json`、`test-edits.json`、`repair-edit
 `develop` 回答可能超默认 64 KiB 时，首次启动即在 `PLAN.permissions` 传 `["--input-limit","1048576"]`（上限 4194304）；详见 R「开发交付阻断与存档限额」。
 检查整步（含设备流程）可能超默认 30 分钟时，在 `PLAN.permissions` 加 `["--call-timeout-minutes","60"]`（30–60，仅当前会话运行）；它不进运行指纹，已因超时停下的运行可在 resume 时补上；恢复时不得低于创建时的值，每次启动在 stderr 报出实际期限。
 
-`check` 只运行计划里的真实命令；原始输出打印到驾驶员 stderr，宿主只保存实际退出码和精简证据；静态 `check.json` 不会被读取。单任务和批次 PLAN 可设 `checkTimeoutMs` 作为检查默认超时，每个 `checks` 条目可设 `timeoutMs` 覆盖；均为 1..3600000 的整数毫秒，省略时驱动默认 900000（15 分钟），启动前校验。宿主 `host-check` 对其他调用方的默认值仍是 60000。PLAN 可设 `checkConcurrency`（1..8，默认 1 逐条跑）让这些检查同时跑：结果仍按声明顺序、在第一项未通过处截止，后面还在跑的被停掉。只在检查互不写同一文件或缓存时调大（例如类型检查、lint、只读单测）；会写构建产物或共享缓存的检查保持 1。
+`check` 只运行计划里的真实命令；原始输出打印到驾驶员 stderr，宿主只保存实际退出码和精简证据；静态 `check.json` 不会被读取。单任务和批次 PLAN 可设 `checkTimeoutMs` 作为检查默认超时，每个 `checks` 条目可设 `timeoutMs` 覆盖；均为 1..3600000 的整数毫秒，省略时驱动默认 900000（15 分钟），启动前校验。宿主 `host-check` 对其他调用方的默认值仍是 60000。PLAN 可设 `checkConcurrency`（1..8，默认 1 逐条跑）让这些检查同时跑：结果仍按声明顺序、在第一项未通过处截止，后面还在跑的被停掉。只在检查互不写同一文件或缓存时调大（例如类型检查、lint、只读单测）；会写构建产物或共享缓存的检查保持 1。并行时 stderr 的「检查结束」行按完成先后打印；被截止停掉的检查打印为 cancelled，不写运行日志。
 驾驶员收到 `state: "unknown"` 或 `pendingAction: "reconcile"` 的宿主结果时退出 1，并保留原输出供原 run 恢复；不能把有结果的 JSON 当成成功。
 独立审查批准后，完成前会再次运行相同检查。
 `qa_logic`、`qa_browser`、`verification_precheck` 没有可信本地 runner。单步驾驶员对本任务完成后适用的 logic case 预检 `qa_logic`，包括已被 QA 命令 `caseIds` 覆盖的 case（当前 executor 仍会请求）；只对适用、`expected` 不含 `[需确认]` 的 browser case 预检 `qa_browser`。预测需要 runner 时仍在发送前拒绝，`verification_precheck` 规则不变。

@@ -5,7 +5,6 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import readline from 'node:readline';
 import {diagnosticReason} from './diagnostic-reason.mjs';
-import {createHostCheck,reportHostCheckProgress} from './host-check.mjs';
 import {guidanceText,completionLines} from './operator-guidance.mjs';
 import {applyRateLimitResume,nextRateLimitRetry,rateLimitedReview,rateLimitRetriesDone,RATE_LIMIT_RETRY_ENV,RATE_LIMIT_EXPECTED_ENV,
   RATE_LIMIT_PLAN_DIGEST_ENV,planFileFromArgv,planDigest,digestBytes,expectedReviewStop,readExpectedReviewStop} from './drive-rate-limit.mjs';
@@ -33,32 +32,6 @@ export function planCheckConcurrency(plan){
   if(!Number.isInteger(value)||value<1||value>8)throw Error('PLAN.checkConcurrency 需要 1..8 的整数');
   return value;
 }
-// Runs a driver's PLAN.checks for one check request. Sequential runs keep the
-// timeout groups; concurrent runs pass each check its own timeout in one group.
-export async function runPlanChecks({plan,commands,cwd,reuseDeclared,identity,control,record,label=''}){
-  const concurrency=planCheckConcurrency(plan),groups=[];
-  for(const command of commands){
-    const timeoutMs=planCheckTimeout(plan,command);
-    const {timeoutMs:ignored,...item}=command;
-    if(concurrency>1){
-      if(!groups.length)groups.push({timeoutMs,commands:[]});
-      groups[0].commands.push({...item,timeoutMs});continue;
-    }
-    if(groups.at(-1)?.timeoutMs!==timeoutMs)groups.push({timeoutMs,commands:[]});
-    groups.at(-1).commands.push(item);
-  }
-  const results=[];
-  for(const group of groups){
-    const run=createHostCheck({cwd,commands:group.commands,reuseDeclared,timeoutMs:group.timeoutMs,concurrency,
-      onProgress:event=>{reportHostCheckProgress(event);record(event);},
-      // Returns nothing: host-check ignores sync return values but refuses a Promise.
-      onOutput:({id,stream,chunk})=>{process.stderr.write(`[drive check ${label}${id} ${stream}] ${chunk.toString('utf8')}`);}});
-    const rows=await run({identity},control);results.push(...rows);
-    if(rows.some(row=>row.outcome!=='passed'))break;
-  }
-  return results;
-}
-
 export function readJson(file,label){
   try{return JSON.parse(fs.readFileSync(file,'utf8'));}
   catch(error){if(error.code==='ENOENT')return undefined;stop(2,`${label} 不是合法 JSON: ${file}`);}
