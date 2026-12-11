@@ -263,7 +263,7 @@ const outOfScopePaths=detail=>typeof detail==='string'&&/^out_of_scope:/.test(de
   ?detail.replace(/^out_of_scope:\s*/,'').split(/,\s*/).filter(Boolean).slice(0,20):[];
 export const developRecheckReason=(code,source,detail=null)=>code===OUT_OF_SCOPE_RECHECK_CODE
   ?boundedReason(`${code}: 开发已交付并写回 Learning，但改动超出任务 scope（原记录 unknown/${source}）：`,(paths=>paths.length?paths:['见原记录'])(outOfScopePaths(detail)),
-    '。这些路径可能是会话越界写的，也可能是你自己的改动：移走或还原它们（确需改动就先走规格变更扩大 scope）后，在原运行 advance 只重跑检查、验证预检、handoff 与审查包，不重发开发、不占名额（每运行最多 2 次）。')
+    '。这些路径可能是会话越界写的，也可能是你自己的改动：移走或还原它们（确需改动就改规格扩大 scope：先 cm-spec-amend.mjs inspect 分级，0/1 级按 N1「执行中补正分级」换绑不等用户回复，2 级才 cm-prd --change 重新批准）后，在原运行 advance 只重跑检查、验证预检、handoff 与审查包，不重发开发、不占名额（每运行最多 2 次）。')
   :`${code}: 开发已交付并写回 Learning，但之后的检查或验证预检没有拿到可用应答（原记录 unknown/${source}）。`
   +'先确认上一次检查命令已经停止；在原运行 advance 只重跑检查、验证预检、handoff 与审查包，不重发开发，不占开发调用与 effect 名额（每运行最多 2 次）。';
 export const completeRecheckSource=entry=>entry.effect.kind==='complete'&&entry.result.state==='unknown'
@@ -442,7 +442,7 @@ const documentationDetail=(code,detail)=>{
 const DOCUMENTATION_SYNC_TAIL='只重发文档同步，复用运行存档里已记录的开发应答，不重发开发；盘上的开发与文档改动保留，审查包仍对照本运行创建时的任务基线，经检查与独立审查；不占调用与 effect 名额（每运行最多 2 次）。';
 const documentationSyncFixes={
   documentation_sync_answer_blocked:'按会话说明补齐或修正文档、解决阻碍；',
-  documentation_sync_out_of_scope:'把这些文件还原到文档同步开始时的内容（宿主按运行存档里的摘要核对，没还原就拒绝；确需修改先走规格变更）；'};
+  documentation_sync_out_of_scope:'把这些文件还原到文档同步开始时的内容（宿主按运行存档里的摘要核对，没还原就拒绝；确需修改就改规格：先 cm-spec-amend.mjs inspect 分级，0/1 级按 N1「执行中补正分级」换绑不等用户回复，2 级才 cm-prd --change 重新批准）；'};
 const documentationSyncGate='重发前宿主再核对：文档路径以外的文件与文档同步开始时一致，文档路径与确认停写时一致，任一不符就拒绝、不写记录。';
 // Before the confirmation: shown as blocked with pendingAction develop_redo.
 export const documentationSyncStopReason=(code,detail=null)=>`${code}: 开发已应答并写入运行存档，但${documentationSyncCauses[code]}${documentationDetail(code,detail)}。`

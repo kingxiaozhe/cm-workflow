@@ -310,7 +310,7 @@ export function inspectSpecificationDrift(baseline){
 
 export function describeSpecificationDrift(drift){
   if(!drift.approved)return '规格当前未处于已批准且与批准清单一致的状态（cm-prd 变更尚未重新批准，或规格文件被直接修改）；'
-    +'先完成 cm-prd --change 并重新批准，之后按 status 提示继续。';
+    +'先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级按 N1「执行中补正分级」apply 换绑，不等用户回复；2 级才完成 cm-prd --change 并重新批准；之后按 status 提示继续。';
   const files=drift.files.join('、');
   if(drift.rebindable)return `规格已重新批准，变更文件：${files}；只有其他任务的条目、依赖或用例变了，requirements.md、design.md 与本任务相关内容均未变。`
     +'用 --mode resume --rebind-spec-material --spec-rebind-reason 原因 重开本运行即可显式换绑，已有开发与审查结论保留。';

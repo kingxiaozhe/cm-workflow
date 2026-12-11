@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {operatorGuidance,guidanceText,reviewLimitCard,reviewLimitCardLines} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {batchMemberResult} from './cm-ai-batch-run.mjs';
+import {describeSpecificationDrift} from '../runtime/js/cm-ai/specification-material.mjs';
 
 const identity={repositoryId:'fixture',runId:'guidance-run',taskId:'T-001',attempt:1};
 const result=(state,code,pendingAction,extra={})=>({workflow:'cm-ai',identity,state,code,pendingAction,outcome:'reported',...extra});
@@ -19,8 +21,24 @@ test('only native resume paths advertise same-run development and never grant pe
     assert.equal(explain('blocked',code,'none').recoveryOperation,null,'no action when native recovery unavailable');
     assert.equal(explain('unknown',code,'reconcile').recoveryOperation,null,'same code is not retry permission');
   }
-  assert.match(explain('blocked','develop_package_too_large','resume').nextStep,/先走规格变更/);
   assert.match(explain('blocked','develop_checks_not_passed','resume').summary,/尚未进入独立审查/);
+});
+// dogfood 2026-12-10（wue 14.ideas-pond）：7 次只补范围的改规格按分级都是 1 级，却因提示只写 cm-prd --change 全部等用户。
+// 每个指向改规格的提示都要先给分级检查，2 级才走 cm-prd --change。
+test('every pointer to a spec change runs the amendment tiers before asking the person',()=>{
+  const card=reviewLimitCard(limitEvidence());
+  for(const text of [explain('blocked','develop_package_too_large','resume').nextStep,
+    explain('blocked','develop_out_of_scope','resume').nextStep,
+    card.exits.find(e=>e.id==='spec_change').description,
+    describeSpecificationDrift({approved:false})]){
+    assert.match(text,/cm-spec-amend\.mjs inspect[^；]*0\/1 级[\s\S]*不等用户回复[\s\S]*2 级才[^；]*cm-prd --change/,text);
+  }
+  // Reason texts written elsewhere in cm-ai must not fall back to a bare "走规格变更".
+  const dir=new URL('../runtime/js/cm-ai/',import.meta.url);
+  for(const name of fs.readdirSync(dir).filter(n=>n.endsWith('.mjs'))){
+    const source=fs.readFileSync(new URL(name,dir),'utf8');
+    assert.doesNotMatch(source,/先走规格变更/,`${name}：改成先 cm-spec-amend.mjs inspect 分级，2 级才 cm-prd --change`);
+  }
 });
 test('bootstrap recovery restores the package without redispatching developer',()=>{
   const g=explain('blocked','bootstrap_review_mismatch','bootstrap_review_recover');
@@ -259,7 +277,7 @@ test('review_limit card offers a spec change exit and says the third review only
   for(const continuation of [null,{available:true,reason:null}]){
     const card=reviewLimitCard(limitEvidence(),{continuation});
     const exit=card.exits.find(e=>e.id==='spec_change');
-    assert.equal(exit?.available,true);assert.match(exit.description,/--change/);assert.match(exit.description,/supersede/);
+    assert.equal(exit?.available,true);assert.match(exit.description,/--change/);assert.match(exit.description,/supersede/);assert.match(exit.description,/cm-spec-amend\.mjs inspect/);
     const input=result('blocked','review_limit','none',{identity:{...identity,attempt:2},reviewLimitCard:card});
     input.guidance=operatorGuidance(input,{protocol:'v2'});
     assert.match(guidanceText(input),/spec_change（/);
