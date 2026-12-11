@@ -62,8 +62,12 @@ const storageCode='review_storage_invalid';
 const sizeOf=value=>Buffer.byteLength(JSON.stringify(value));
 const sameBytes=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-/** 单条物理载荷上限：修复流程固定 1 MiB（超出须压缩），其他流程为记录上限 */
-export const journalPhysicalLimit=state=>fixJournalWorkflow(state)===FIX_WORKFLOW?PAYLOAD_LIMIT:JOURNAL_PAYLOAD_LIMIT;
+/**
+ * 单条物理载荷上限：各流程都是记录上限。修复流程超过 1 MiB 的载荷必须压缩（见 packFixJournalPayload），
+ * 压缩后可到记录上限——审查包本身的正文上限是合计 2 MiB，只按 1 MiB 存会让合规的大审查包
+ * （Wue fix-notify-complete-bg3：17 个文件改前改后约 1.1 MB）在收尾时存不下
+ */
+export const journalPhysicalLimit=()=>JOURNAL_PAYLOAD_LIMIT;
 export function fixJournalWorkflow(state){
   const first=state.records?.[0];
   return first?.id==='fix-configuration'&&first.kind==='intent'&&first.payload?.workflow===FIX_WORKFLOW
@@ -128,12 +132,14 @@ export function packFixJournalPayload(raw,{workflow}={}){
   if(logicalBytes<=PAYLOAD_LIMIT||workflow!==FIX_WORKFLOW){need(logicalBytes<=JOURNAL_PAYLOAD_LIMIT,'limit_exceeded');return value;}
   const {paths,anchorDigest,preferSmallerEncoding}=storageMaterial(value);
   const data=compactInlineContent({payload:value},anchorDigest,paths.map(p=>['payload',...p]),preferSmallerEncoding);
+  // 去掉正文表后的部分仍按 1 MiB：压缩只为审查包正文放宽，审查包以外的大数据照旧拒绝
+  const {contents,...skeleton}=data;need(sizeOf(skeleton)<=PAYLOAD_LIMIT,'limit_exceeded');
   const packed={version:1,kind:PAYLOAD_KIND,logicalBytes,logicalDigest:digest(value),data};
-  return json(packed,PAYLOAD_LIMIT);
+  return json(packed,JOURNAL_PAYLOAD_LIMIT);
 }
 function payloadPlan(raw,{workflow}={}){
   need(workflow===FIX_WORKFLOW,storageCode);
-  const value=json(raw,PAYLOAD_LIMIT);
+  const value=json(raw,JOURNAL_PAYLOAD_LIMIT);
   shape(value,['version','kind','logicalBytes','logicalDigest','data']);
   need(value.version===1&&value.kind===PAYLOAD_KIND&&Number.isSafeInteger(value.logicalBytes)
     &&value.logicalBytes>PAYLOAD_LIMIT&&value.logicalBytes<=INPUT_LIMIT,storageCode);hex(value.logicalDigest);
@@ -174,7 +180,7 @@ function payloadPlan(raw,{workflow}={}){
   return {value,logicalBytes,paths};
 }
 export function unpackFixJournalPayload(raw,{workflow}={}){
-  const physical=json(raw,PAYLOAD_LIMIT);
+  const physical=json(raw,JOURNAL_PAYLOAD_LIMIT);
   if(!object(physical)||physical.kind!==PAYLOAD_KIND)return physical;
   const {value,paths}=payloadPlan(physical,{workflow});
   const visit=(node,route=[])=>{

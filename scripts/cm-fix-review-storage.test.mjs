@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {openExecutionStore,appendFits} from '../runtime/js/cm-ai/execution-store.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {openFixExecution} from '../runtime/js/cm-fix/execution.mjs';
@@ -140,9 +141,34 @@ test('non-fix workflows and false workflow fingerprints store large records unen
   }
 });
 
-test('a package that still exceeds the encoded limit or the expanded payload budget cannot be appended',t=>{
+// Wue fix-notify-complete-bg3: a legitimate package whose unique contents exceed one MiB
+// even after deduplication (17 files, before and after, about 1.1 MB) must still be stored.
+test('a package whose deduplicated contents exceed one MiB is stored compressed up to the journal record limit',t=>{
   const f=fixture(t),{reviewPackage}=material(f,600*1024);
-  rejectAppend(f,'encoded-too-large',reviewPackage);
+  const encoded=codec().pack(reviewPackage,{workflow});
+  assert(bytes(encoded)>MiB&&bytes(encoded)<=JOURNAL_PAYLOAD_LIMIT);
+  const input=entry(f,'encoded-over-one-mib',reviewPackage);
+  assert.equal(appendFits(f.store().snapshot(),input),true);
+  f.store().append(input);assert.deepEqual(f.reopen().snapshot().records.at(-1).payload,reviewPackage);
+  assert.deepEqual(f.readonly().records.at(-1).payload,reviewPackage);
+});
+
+// The compressed record is still bounded by the journal record limit. A real package
+// cannot reach four MiB (contents total two MiB), so lower the limit to one MiB in a
+// child process, where the codec reads it at import.
+test('a compressed package above the journal record limit is refused',t=>{
+  const f=fixture(t),{reviewPackage}=material(f,600*1024),file=path.join(f.root,'package.json');
+  fs.writeFileSync(file,JSON.stringify(reviewPackage));
+  const env={...process.env,CM_JOURNAL_PAYLOAD_LIMIT_TEST:String(MiB)};
+  const module=JSON.stringify(path.resolve('runtime/js/cm-ai/review-presentation.mjs'));
+  const run=spawnSync(process.execPath,['--input-type=module','-e',`import fs from 'node:fs';import {packFixJournalPayload} from ${module};
+try{packFixJournalPayload(JSON.parse(fs.readFileSync(${JSON.stringify(file)},'utf8')),{workflow:${JSON.stringify(workflow)}});process.stdout.write('stored');}
+catch(error){process.stdout.write(String(error.code));}`],{encoding:'utf8',env});
+  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'limit_exceeded');
+});
+
+test('the expanded payload budget still bounds a compressed package',t=>{
+  const f=fixture(t);
   const smaller=material(f).reviewPackage;
   const oversized=copy(registration(smaller));oversized.request.payload.priorReview={ordinary:'x'.repeat(10*MiB)};
   const {requestDigest,...requestBody}=oversized.request;oversized.request.requestDigest=digest(requestBody);

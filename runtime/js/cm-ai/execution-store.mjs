@@ -281,7 +281,7 @@ export function openExecutionStore(input) {
       const next=validateState(seal({...data,records:[...current.records,{...record,digest:digest(record)}]}),options);
       const {storageEncoding,...physicalData}=physicalState;
       const encodedSequences=[...(storageEncoding?.records??[]),
-        // cm-fix 的物理压缩门槛固定 1 MiB（review-presentation PAYLOAD_LIMIT），与记录上限无关：
+        // cm-fix 的压缩门槛固定 1 MiB（review-presentation PAYLOAD_LIMIT），与记录上限无关（压缩后可到记录上限）：
         // 记录上限放大后仍按 1 MiB 打标记，否则压缩过的记录读回时不会解码
         // 只有 cm-fix 运行的载荷会被压缩；普通运行的大记录原样存，打了标记读回时会被当成损坏
         ...(fixJournalWorkflow(current)&&Buffer.byteLength(JSON.stringify(v.payload))>MiB?[record.seq]:[])];
