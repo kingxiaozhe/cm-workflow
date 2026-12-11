@@ -27,6 +27,7 @@ import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {createPrdChange,assertPrdReviewsSettled} from '../runtime/js/cm-prd/change.mjs';
 import {publishPrdReview,inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
 import {abandonPrdReviewAttempt} from './cm-prd-review-gate.mjs';
+import {prdRequestFields} from '../runtime/js/cm-prd/request-fields.mjs';
 
 // dogfood 2026-12-01（问题 5、19）：请求字段对不上时，错误输出写明多余和缺少的字段名，不只报 invalid_input。
 // 只报本宿主请求里已知的字段名；其他键可能是误放的敏感文本，只报个数（审查 r1）。不回显字段值，返回结果不变。
@@ -177,15 +178,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     const handle=async raw=>{
       const request=json(raw);
       need(['start','advance','plan_design','promote_design','select_design_reviews','status','cancel','final_review_package','final_review','review_findings','review_disposition','save_draft','save_design','correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','prepare_revision','decision','narrow_review','narrow_status','narrow_user_decision'].includes(request.operation),'host_operation_invalid');
-      requestShape(request,['requestId','operation',...(['start','advance','plan_design'].includes(request.operation)?['text']:
-        request.operation==='narrow_user_decision'?['stage','feature','packageDigest','round','designSha256','decision','userWords','acceptedFindingIds','at']:
-        request.operation==='narrow_review'?['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings',...(Object.hasOwn(request,'degradedReason')?['degradedReason']:[])]:
-        ['final_review_package','review_findings','correct_findings','inspect_correction','resume_correction','narrow_status'].includes(request.operation)?['stage','feature',...(request.operation==='review_findings'&&Object.hasOwn(request,'packageDigest')?['packageDigest','decisions','artifacts']:[])]:
-          request.operation==='review_disposition'?['stage','feature','packageDigest','decisions','artifacts']:
-          request.operation==='publish_summary'?['summaryDigest']:request.operation==='select_design_reviews'?['draftDigest','risks']:
-          request.operation==='promote_design'?['draftDigest','reason']:request.operation==='prepare_revision'?['reason']:
-          request.operation==='decision'?['proposalDigest','approved','allowUserCaseChanges']:
-          request.operation==='final_review'?['stage','feature','mode']:[])]);
+      requestShape(request,['requestId','operation',...prdRequestFields(request.operation,request)]);
       if(request.operation==='status')return status();
       if(request.operation==='cancel'){analysis?.cancel();change?.cancel();reviewController.abort();return status();}
       if(request.operation==='inspect_correction')return inspectPrdCorrectionRecovery({specs:admission.specs,stage:request.stage,feature:request.feature});
@@ -326,13 +319,13 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       ended=readPrdInputsReplacement(admission.specs,runId);
       if(request.operation==='status')return status();
       if(request.operation==='repair_review_response'){
-        requestShape(request,['requestId','operation','binding']);need(reviewEnabled,'prd_review_not_enabled');
+        requestShape(request,['requestId','operation',...prdRequestFields(request.operation,request)]);need(reviewEnabled,'prd_review_not_enabled');
         need(!ended,'prd_batch_inputs_replaced');
         return {outcome:'original_response_repaired',repair:session.repairReviewResponse(request.binding),completionAuthorized:false};
       }
       if(request.operation==='read_batch')return ended??session.state;
       if(request.operation==='replace_inputs'){
-        requestShape(request,['requestId','operation','approved','reason','successorSpecs','successorSessionId']);
+        requestShape(request,['requestId','operation',...prdRequestFields(request.operation,request)]);
         ended=replacePrdInputs({session,sessionId:runId,approved:request.approved,reason:request.reason,
           successorSpecs:request.successorSpecs,successorSessionId:request.successorSessionId});
         return status();
@@ -344,7 +337,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
       need(!reviewController.signal.aborted,'cancelled');
       let operation=request;
       if(request.operation==='resume'){
-        requestShape(request,['requestId','operation','resolution']);
+        requestShape(request,['requestId','operation',...prdRequestFields(request.operation,request)]);
         need(!reviewController.signal.aborted&&session.state.checkpoint?.analysis?.stage!=='cancelled'
           &&session.state.checkpoint?.change?.stage!=='cancelled','cancelled');
         if(request.resolution?.discard===true){

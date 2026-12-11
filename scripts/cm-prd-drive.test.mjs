@@ -358,3 +358,30 @@ test('final_review preflight accepts the claude-cli channel and still refuses un
   assert.doesNotMatch(accepted.stderr,/答案格式错误/);assert.match(accepted.stderr,/review\.json 与当前原审查包不匹配/);
   const refused=attempt('claude-api');assert.equal(refused.status,2);assert.match(refused.stderr,/答案格式错误: review\.json/);
 });
+// dogfood 2026-12-11: cancel failed with "cancel 请求多余字段：text" because the driver
+// forwarded the whole PLAN.request, and text was still there from the previous advance.
+test('cancel after advance succeeds while PLAN.request still holds that step\'s text',t=>{
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);
+  f.plan.session=start.json.result.runId;
+  const cancelled=f.drive('cancel',{request:{text:'left over from advance'}});
+  assert.equal(cancelled.status,0,cancelled.stderr);
+  assert.doesNotMatch(cancelled.stderr,/多余字段/);
+  assert.equal(cancelled.json.result.stage,'cancelled');
+});
+test('the driver sends only the fields the host accepts for each operation',async()=>{
+  const {prdRequestFields,prdRequestForOperation}=await import('../runtime/js/cm-prd/request-fields.mjs');
+  const leftover={text:'t',stage:'split',feature:'1.a',summaryDigest:'s',packageDigest:'p',resolution:null};
+  for(const op of ['cancel','status','read_batch','save_draft','save_design','prepare_summary'])
+    assert.deepEqual(prdRequestForOperation(op,leftover),{},op);
+  assert.deepEqual(prdRequestForOperation('advance',leftover),{text:'t'});
+  assert.deepEqual(prdRequestForOperation('publish_summary',leftover),{summaryDigest:'s'});
+  assert.deepEqual(prdRequestForOperation('resume',leftover),{resolution:null});
+  // review_findings' disposition fields are optional together, as the host checks them.
+  assert.deepEqual(prdRequestFields('review_findings',{}),['stage','feature']);
+  assert.deepEqual(prdRequestFields('review_findings',{packageDigest:'p'}),['stage','feature','packageDigest','decisions','artifacts']);
+  // One table: the host must not keep its own copy of the per-operation field lists.
+  const host=fs.readFileSync(path.join(root,'scripts/cm-prd-host.mjs'),'utf8');
+  for(const line of host.split('\n').filter(l=>l.includes('requestShape(request,[')))
+    assert.match(line,/prdRequestFields\(request\.operation,request\)/,line.trim());
+});

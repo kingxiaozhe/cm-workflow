@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import {readPrdRepairBinding,recoverPrdResponse} from '../runtime/js/cm-prd/response-recovery.mjs';
 import {inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
+import {prdRequestForOperation} from '../runtime/js/cm-prd/request-fields.mjs';
 import {PRD_REVIEWER_SOURCES} from '../runtime/js/cm-prd/review-channels.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -438,6 +439,7 @@ function main(){
     ...(plan.cases?['--cases',path.resolve(loaded.base,plan.cases)]:[]),...(plan.change?['--change',plan.change]:[]),
     ...(plan.session?['--session',plan.session]:[]),...(plan.predecessor?['--predecessor',path.resolve(loaded.base,plan.predecessor)]:[]),
     ...(plan.hostContext?['--host-context',plan.hostContext]:[]),...(plan.permissions??[])];
-  driveHost({host:HOST,args,cwd:project,operation,request,answers,paths:{answers:loaded.answersRoot},answerFor});
+  // Send only this operation's own fields: PLAN.request may still hold an earlier step's text (cancel used to fail on it).
+  driveHost({host:HOST,args,cwd:project,operation,request:prdRequestForOperation(operation,request),answers,paths:{answers:loaded.answersRoot},answerFor});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))main();
