@@ -385,3 +385,19 @@ test('the driver sends only the fields the host accepts for each operation',asyn
   for(const line of host.split('\n').filter(l=>l.includes('requestShape(request,[')))
     assert.match(line,/prdRequestFields\(request\.operation,request\)/,line.trim());
 });
+// Review minor 1: pin the whole table, so dropping one operation's field cannot pass silently.
+test('the per-operation field table is pinned operation by operation',async()=>{
+  const {prdRequestFields}=await import('../runtime/js/cm-prd/request-fields.mjs');
+  const expected={start:['text'],advance:['text'],plan_design:['text'],
+    narrow_user_decision:['stage','feature','packageDigest','round','designSha256','decision','userWords','acceptedFindingIds','at'],
+    narrow_review:['stage','feature','packageDigest','round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings'],
+    final_review_package:['stage','feature'],review_findings:['stage','feature'],correct_findings:['stage','feature'],
+    inspect_correction:['stage','feature'],resume_correction:['stage','feature'],narrow_status:['stage','feature'],
+    review_disposition:['stage','feature','packageDigest','decisions','artifacts'],publish_summary:['summaryDigest'],
+    select_design_reviews:['draftDigest','risks'],promote_design:['draftDigest','reason'],prepare_revision:['reason'],
+    decision:['proposalDigest','approved','allowUserCaseChanges'],final_review:['stage','feature','mode'],resume:['resolution'],
+    repair_review_response:['binding'],replace_inputs:['approved','reason','successorSpecs','successorSessionId'],
+    status:[],cancel:[],read_batch:[],save_draft:[],save_design:[],prepare_summary:[]};
+  for(const [op,fields] of Object.entries(expected))assert.deepEqual(prdRequestFields(op,{}),fields,op);
+  assert.deepEqual(prdRequestFields('narrow_review',{degradedReason:'x'}).at(-1),'degradedReason');
+});
