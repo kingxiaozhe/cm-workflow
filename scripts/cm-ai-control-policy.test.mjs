@@ -152,6 +152,14 @@ test('real owned journals keep legacy bytes and reject cross-entry resumes befor
   const newFile=path.join(specsDir,'.reviews/.execution',definition.identity.runId,'state.json'),newBytes=fs.readFileSync(newFile);
   await assert.rejects(openControlRun(definition,'resume',execution(false)),{code:'fingerprint_mismatch'});
   assert.deepEqual(fs.readFileSync(newFile),newBytes);
+  // Protected current-session development cannot take the continuation, so a new
+  // protected run saves its policy exactly as given (no reviewContinuation default).
+  definition.identity={...identity,runId:'control-protected-run'};
+  const guarded=createConversationExecution(definition,'control-fixture-host',{call(){assert.fail('no provider dispatch');}},
+    review,null,null,false,'codex',{controlPolicy:policy,protection:{checkCommands:[{id:'noop',command:['/usr/bin/true']}],timeoutMs:120000}});
+  run=await openControlRun(definition,'create',guarded);run.close();
+  const guardedSaved=readExecutionSnapshot({specsRoot:specsDir,identity:{repositoryId:identity.repositoryId,runId:definition.identity.runId}});
+  assert.deepEqual(guardedSaved.records[0].payload.config.controlPolicy,policy);
 });
 
 
