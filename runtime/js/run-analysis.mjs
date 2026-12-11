@@ -183,6 +183,37 @@ function fixStepReport(fixTiming,runIds){
     overlappingCalls:overlaps,stepMs:runs.size?stepMs:null,gapMs:runs.size?gapMs:null,operations:[...operations.values()],
     scope:'Only steps run through the cm-fix driver; before the first timed step and after the last are not covered; a gap may include waiting for a person.'};
 }
+// Session coding time in conversation mode (recorded since 2026-12-10): the
+// single-task driver writes session_handoff when it hands code work back to the
+// session; the run's next cm-ai host operation (a progress start) ends that work.
+// Repeated hand-overs before the same operation keep the first. A hand-over with
+// no later operation stays unpaired (abandoned, still running, or the log ends).
+const SESSION_KINDS=['develop','revision','continuation','repair'];
+function sessionWorkReport(rows){
+  const open=new Map(),kinds=Object.fromEntries(SESSION_KINDS.map(kind=>[kind,{count:0,totalMs:0}]));
+  let paired=0,invalid=0,merged=0,total=0,longest=0;
+  for(const row of rows){
+    if(row.workflow!=='cm-ai')continue;
+    if(row.event==='session_handoff'){
+      const at=timestamp(row.at);
+      if(row.phase!=='handed_over'||!identifiedTask(row)||!SESSION_KINDS.includes(row.work_kind)||at===null){invalid++;continue;}
+      const id=key([row.run_id,row.feature,row.task]);
+      if(open.has(id)){merged++;continue;}
+      open.set(id,{at,kind:row.work_kind});continue;
+    }
+    if(row.event!=='progress'||row.phase!=='start'||!identifiedTask(row))continue;
+    const id=key([row.run_id,row.feature,row.task]),handoff=open.get(id);
+    if(!handoff)continue;
+    open.delete(id);const at=timestamp(row.at);
+    if(at===null||at<handoff.at){invalid++;continue;}
+    const ms=at-handoff.at;paired++;total+=ms;longest=Math.max(longest,ms);
+    kinds[handoff.kind].count++;kinds[handoff.kind].totalMs+=ms;
+  }
+  const unpaired=open.size;
+  return {status:paired?(invalid||unpaired?'partial':'observed'):invalid||unpaired?'partial':'unavailable',
+    paired,unpaired,invalid,mergedHandoffs:merged,totalMs:paired?total:null,longestMs:paired?longest:null,kinds,
+    scope:'From the driver handing code work to the session until that run\'s next host operation; includes any time the session waited for a person; batch runs and runs before 2026-12-10 are not covered.'};
+}
 // Process facts recorded since 2026-11-28; older logs simply have none of them.
 function processReport(rows){
   const waits=[],kinds={};let approvals=0;
@@ -307,9 +338,10 @@ export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
   const runs=new Set(rows.map(x=>x.run_id));
   const returnedReviews=new Map(),timing=timingReport(rows,returnedReviews),checkCommands=checkCommandReport(rows,returnedReviews,invalidChecks);
   const usage=usageReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming,runs);
+  const sessionWork=sessionWorkReport(rows);
   return {schemaVersion:1,source:'specs-local-log',readOnly:true,runs:[...runs],
     rows:rows.length,ignoredHistoricalRows:historicalRows,deduplicatedEvents:duplicates,
-    usage,timing,repetitions,process,fixSteps,checkCommands,
+    usage,timing,repetitions,process,fixSteps,checkCommands,sessionWork,
     authority:'Diagnostic observations only; no acceptance, completion, deployment or permission decision.'};
 }
 export function inspectRunAnalysis({specs,runId=null}){
@@ -346,6 +378,13 @@ export function runAnalysisLines(report){
     if(f.invalidRows||f.overlappingCalls||f.unreadableFiles)lines.push(`cm-fix 计时：无效记录 ${f.invalidRows} 条，读不了的计时文件 ${f.unreadableFiles} 个，重叠调用 ${f.overlappingCalls} 次（重叠处不计间隔，耗时合计会重复计重叠部分）`);
     for(const step of f.operations)lines.push(`${step.runId} / ${step.operation}：调用耗时 ${min(step.stepMs)}，之前 ${min(step.gapMs)}；${step.calls} 次${step.errors?`，出错或中断 ${step.errors} 次`:''}`);
     if(f.runs)lines.push('只统计经 cm-fix 驾驶员执行的步骤；第一步之前、最后一步之后不在统计内。');
+  }
+  const w=report.sessionWork,minutes=value=>`${(value/60000).toFixed(1)} 分钟`;
+  const kindName={develop:'首轮开发',revision:'审查退回后修改',continuation:'第三次受控审查前补正',repair:'交付被拦后修复'};
+  if(w.status==='unavailable')lines.push('会话写代码：未记录（批次运行或 2026-12-10 之前的运行不记）');
+  else{
+    lines.push(`会话写代码（交给会话到下一次宿主操作，含会话等人的时间）：${w.status}；已配对 ${w.paired} 次${w.paired?`，合计 ${minutes(w.totalMs)}，最长 ${minutes(w.longestMs)}`:''}；未配对 ${w.unpaired} 次，无效 ${w.invalid} 条`);
+    for(const [kind,item] of Object.entries(w.kinds))if(item.count)lines.push(`${kindName[kind]}：${item.count} 次，合计 ${minutes(item.totalMs)}`);
   }
   const p=report.process;
   lines.push(p.approvals.count?`规格审批：${p.approvals.count} 次；已记录等待 ${p.approvals.observedWaits} 次，合计 ${p.approvals.totalWaitMs??'未知'} ms，中位 ${p.approvals.medianWaitMs??'未知'} ms，最长 ${p.approvals.maxWaitMs??'未知'} ms`

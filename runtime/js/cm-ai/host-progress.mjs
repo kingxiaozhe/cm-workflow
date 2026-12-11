@@ -67,6 +67,23 @@ export function recordCheckReuse({definition,identity,runtime='codex',checkCount
   try{writeStatusProjection({specsDir:definition.specsDir,feature:definition.feature,identity,node:'N5',state:'approved',
     detail:'审查已通过，复用已审检查完成',claim:true});}catch{diagnostic();}
 }
+// The single-task driver handed code work back to the session (drive-next-step.mjs
+// cmAiSessionWork). In conversation mode the session writes the code between this
+// row and the run's next host operation; run analysis pairs the two to time it.
+// Diagnostic only: a failed write never changes the driver's verdict or exit code.
+export const SESSION_WORK_KINDS=Object.freeze(['develop','revision','continuation','repair']);
+export function recordSessionHandoff({definition,identity,runtime='codex',kind}){
+  try{
+    need(SESSION_WORK_KINDS.includes(kind)&&Number.isSafeInteger(identity?.attempt)&&identity.attempt>=1,'progress_log_failed');
+    const result=spawnPythonLogWriter([writer,'--workflow','cm-ai','--event','session_handoff','--phase','handed_over',
+      '--runtime',runtime,'--project-root',definition.codeProject,'--specs-dir',definition.specsDir,
+      '--run-id',identity.runId,'--detail','交给会话写代码','--data-json',JSON.stringify({node:'N3',diagnostic:true,
+        feature:definition.feature,task:identity.taskId,attempt:identity.attempt,work_kind:kind})],
+    {timeout:10000,maxBuffer:64*1024,env:{...process.env,
+      CM_WORKFLOW_LOG_HOME:path.join(definition.specsDir,'.reviews','host-log-mirror')}});
+    need(!result.error&&result.status===0&&result.signal===null,'progress_log_failed');
+  }catch{diagnostic();}
+}
 // Enqueue observations per run, preserving check order without awaiting disk I/O
 // in the check executor. Each row has a bounded lifetime including queue time.
 const pendingCheckLogs=new Map();

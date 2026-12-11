@@ -269,8 +269,9 @@ test('legacy logs stay available with the original JSON keys and explicitly unav
   assert.equal(result.status,0,result.stderr);
   const report=JSON.parse(result.stdout);
   assert.deepEqual(Object.keys(report).sort(),['schemaVersion','source','readOnly','runs','rows','ignoredHistoricalRows',
-    'deduplicatedEvents','usage','timing','repetitions','process','fixSteps','authority','checkCommands'].sort());
+    'deduplicatedEvents','usage','timing','repetitions','process','fixSteps','authority','checkCommands','sessionWork'].sort());
   assert.equal(report.checkCommands.status,'unavailable');
+  assert.equal(report.sessionWork.status,'unavailable');assert.equal(report.sessionWork.totalMs,null);
   assert.deepEqual(report.checkCommands.items,[]);
   assert(runAnalysisLines(report).includes('检查明细：本日志没有逐条检查记录（该功能上线前的运行）'));
 });

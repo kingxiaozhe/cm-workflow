@@ -23,6 +23,10 @@ const line=(verdict,text)=>`${NEXT_STEP_PREFIX}${verdict}｜${text}`;
 // stop the run, so the report is where the user is asked once about them.
 const SCOPE_QUESTIONS='；审查报告（.reviews 下本任务的 r1/r2）里以 Scope question: 开头的 P3 问题一并列给用户，问一次是否纳入范围';
 const keepGoing=text=>line('继续',`${text}。这是本运行已授权范围内的会话工作，不要结束本轮。`);
+// A keep-going stop whose next step is the session writing or fixing code itself:
+// the driver records the hand-over time so run analysis can time that work
+// (cmAiSessionWork). kind: develop | revision | continuation | repair.
+const sessionWork=(kind,text)=>({line:keepGoing(text),kind});
 const askUser=text=>line('需要你',`${text}。向用户说明并等待回答，不要自行恢复。`);
 // A stop at qa_triggered without a QA executor (operator-guidance.mjs qa_execution): the
 // same advance cannot run QA. Same wording as the notice (notify.mjs noticeAction). A
@@ -35,7 +39,16 @@ const noQaExecutor=(result,batch=false)=>result.state==='fixture_completed'&&res
 // row: the printed final host row (null when none was printed).
 // options: surface single|batch; exitCode the driver's real exit code; operation;
 // v2Conversation (v2 policy, development:"conversation", not protected); bootstrap; mode.
-export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null}={}){
+export function cmAiNextStep(row,options={}){
+  const decided=decideNextStep(row,options);
+  return typeof decided==='string'?decided:decided.line;
+}
+// The kind of code work the verdict hands back to the session, or null.
+export function cmAiSessionWork(row,options={}){
+  const decided=decideNextStep(row,options);
+  return typeof decided==='string'?null:decided.kind;
+}
+function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null}={}){
   if(exitCode!==0)return askUser(`驾驶员以退出码 ${Number.isInteger(exitCode)?exitCode:'unknown'} 结束，按上面的输出核对`);
   if(!row)return askUser('驾驶员没有拿到宿主的最终结果');
   if(row.error)return askUser(`宿主拒绝了本次请求（${token(row.error.code)}）`);
@@ -70,21 +83,21 @@ export function cmAiNextStep(row,{surface='single',exitCode=0,operation=null,v2C
   if(qaPending)return askUser('必需 QA 已登记，本运行挂有 QA 执行器；用户同意后运行 advance，由它核对执行记录并执行或读取 QA');
   if(!v2Conversation)return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
   if(operation==='status'&&mode==='create'&&result.state==='ready'&&!bootstrap)
-    return keepGoing('任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
+    return sessionWork('develop','任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
   // Third controlled review granted (by policy reviewContinuation:"auto" or by the
   // user's launch grant): the correction answers the round-2 findings in its own file.
   if(result.state==='changes_requested'&&result.reviewContinuationActive===true)
-    return keepGoing(`${result.reviewContinuationAuto?.granted===true?'两轮审查都要求修改；策略 reviewContinuation:"auto" 已自动授权第三次受控审查（每任务最多一次），不用问用户'
+    return sessionWork('continuation',`${result.reviewContinuationAuto?.granted===true?'两轮审查都要求修改；策略 reviewContinuation:"auto" 已自动授权第三次受控审查（每任务最多一次），不用问用户'
       :'第三次受控审查已授权'}；读取 r2 findings，只改第 2 轮已审的同一批文件，写 answers/develop-a2-continuation.json（不复用 develop-a2.json），再以 resume 运行 advance`);
   if(result.state==='blocked'&&result.code==='review_limit'&&result.reviewContinuationAuto?.granted===false)
     return askUser(result.reviewContinuationAuto.code==='review_findings_increased'
       ?`运行停在 ${where}；第 2 轮的阻断问题（${count(result.reviewContinuationAuto.round2Blocking)} 个）比第 1 轮（${count(result.reviewContinuationAuto.round1Blocking)} 个）多，策略没有自动续审，按上面的决策卡处理`
       :`运行停在 ${where}；策略 reviewContinuation:"auto" 这次没有续审（${token(result.reviewContinuationAuto.code)}），按上面的决策卡处理`);
   if(result.state==='changes_requested'&&result.code==='revision_answer_required')
-    return keepGoing(bootstrap
+    return sessionWork('revision',bootstrap
       ?'首轮审查要求修改；读取 r1 findings，写 answers/init-generate-a2.json 与 answers/init-verify-a2.json，再以 resume 运行 advance'
       :'首轮审查要求修改；读取 r1 findings、修订代码、写 answers/develop-a2.json，再以 resume 运行 advance');
   if(result.state==='blocked'&&result.pendingAction==='resume'&&SESSION_REPAIRS.has(result.code))
-    return keepGoing(`本轮交付被 ${result.code} 拦下；按上面的恢复指引修好后以 resume 运行 advance`);
+    return sessionWork('repair',`本轮交付被 ${result.code} 拦下；按上面的恢复指引修好后以 resume 运行 advance`);
   return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
 }
