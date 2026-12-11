@@ -93,6 +93,7 @@ test('analysis times each hand-over until the run\'s next host operation',()=>{
 import {cmAiBatchMemberSessionWork} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {batchMemberRunId,recordBatchMemberHandoff} from './cm-ai-batch-drive.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {batchTaskRunId} from './cm-ai-batch-run.mjs';
 
 test('batch member stops: only a held revision or a session repair in a conversation batch counts',()=>{
   const conversation={exitCode:0,v2Conversation:true};
@@ -111,6 +112,7 @@ test('batch member stops: only a held revision or a session repair in a conversa
 
 test('the batch run id helper is the one the batch host has always derived',()=>{
   assert.equal(batchMemberRunId('b-1','1.work/T-001'),`task-${digest({batchId:'b-1',task:'1.work/T-001'}).slice(0,48)}`);
+  assert.equal(batchMemberRunId('b-1','1.work/T-001'),batchTaskRunId('b-1','1.work/T-001'),'the batch host tells new from resumed members by this id');
   assert.equal(batchMemberRunId('b-1','1.work/T-001',2),`task-${digest({batchId:'b-1',task:'1.work/T-001',generation:2}).slice(0,48)}`);
 });
 
