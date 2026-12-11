@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHostCheck,reportHostCheckProgress} from '../runtime/js/cm-ai/host-check.mjs';
-import {recordCheckCommands} from '../runtime/js/cm-ai/host-progress.mjs';
+import {recordCheckCommands,recordSessionHandoff} from '../runtime/js/cm-ai/host-progress.mjs';
 import {readQaAssessment} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
@@ -44,7 +44,7 @@ import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {EXECUTOR_REASON_CODES} from '../runtime/js/executor-version.mjs';
 import {HOST_ANSWER_TIMEOUT_DEFAULT_MS,hostAnswerTimeoutMs} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
-import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
+import {cmAiNextStep,cmAiBatchMemberSessionWork} from '../runtime/js/cm-ai/drive-next-step.mjs';
 
 // PLAN.liveEvidence: fresh current-session evidence; see docs/live-evidence-drivers.md.
 const HOST=fileURLToPath(new URL('./cm-ai-batch-host.mjs',import.meta.url));
@@ -94,6 +94,19 @@ export function batchMemberActionPlanError(operation,plan,permissions,keys){
     return `${operation} 需要单行 PLAN.reason（最多 500 UTF-8 字节）`;
   if(!permissions.some((name,index)=>name===flag&&permissions[index+1]===plan.taskKey))return `${operation} 需要 permissions 中的 ${flag} ${plan.taskKey}`;
   return null;
+}
+// The member run id the batch host derives for one task (generation 2: the serial fallback).
+export function batchMemberRunId(batchId,key,generation=1){
+  return `task-${digest(generation===1?{batchId,task:key}:{batchId,task:key,generation}).slice(0,48)}`;
+}
+// A member stop that hands code work to the session: record it for run analysis.
+// Only the member runs of this batch; a failed write never changes the verdict.
+export function recordBatchMemberHandoff(row,{exitCode,v2Conversation},{runs,definitions,runtime}){
+  const kind=cmAiBatchMemberSessionWork(row,{exitCode,v2Conversation}),identity=row?.result?.identity,binding=runs.get(identity?.runId);
+  const definition=binding&&definitions.get(binding.key);
+  if(!kind||!definition||identity.taskId!==definition.identity.taskId)return null;
+  recordSessionHandoff({definition,identity,runtime:runtime??'codex',kind});
+  return kind;
 }
 export function batchDevelopAttempts(state,key,permissions,controlPolicy=null){
   if(controlPolicy)return controlPolicy.development==='provider'?[]:controlDevelopAttempts(state,'advance').attempts;
@@ -213,11 +226,10 @@ function preflight(){
       definitions.set(key,validateRunDefinition({version:1,specsDir:batch.specsDir,
         codeProject:batch.codeProject,...(batch.codeProjects?{codeProjects:batch.codeProjects}:{}),
         feature:task.feature,identity:{repositoryId:batch.repositoryId,
-          runId:`task-${digest({batchId:batch.batchId,task:key}).slice(0,48)}`,
+          runId:batchMemberRunId(batch.batchId,key),
           taskId:task.taskId,attempt:1},scope:task.scope,requirements:task.requirements}));
       runs.set(definitions.get(key).identity.runId,{key,generation:1});
-      runs.set(`task-${digest({batchId:batch.batchId,task:key,generation:2}).slice(0,48)}`,
-        {key,generation:2});
+      runs.set(batchMemberRunId(batch.batchId,key,2),{key,generation:2});
       if(bundle.workflows[key]!==null)validateHostWorkflowConfiguration(bundle.workflows[key]);
     }
     // Use the batch owner's selection/parallel-group validator without opening a run.
@@ -525,6 +537,11 @@ function main(){
   driveHost({host:HOST,args:buildCmAiBatchDriveHostArgs(plan,permissions,config,loaded.control?.file,loaded.holds),
     cwd:bundle.batch.codeProject,operation,request,
     answers:loaded.answers,answerFor,rateLimitRetry:rateLimitRetryEligible(operation,plan)?'batch':false,
-    nextStep:(row,{operation:sent,exitCode})=>cmAiNextStep(row,{surface:'batch',exitCode,operation:sent})});
+    nextStep:(row,{operation:sent,exitCode})=>{
+      const v2Conversation=loaded.control?.policy?.development==='conversation'
+        &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config');
+      recordBatchMemberHandoff(row,{exitCode,v2Conversation},loaded);
+      return cmAiNextStep(row,{surface:'batch',exitCode,operation:sent});
+    }});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))main();

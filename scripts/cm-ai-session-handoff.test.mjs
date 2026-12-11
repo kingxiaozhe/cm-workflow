@@ -88,3 +88,54 @@ test('analysis times each hand-over until the run\'s next host operation',()=>{
   assert.equal(analyzeRunRows([start('r4','T-004',3)]).sessionWork.status,'unavailable');
   assert.match(runAnalysisLines(analyzeRunRows([start('r4','T-004',3)])).join('\n'),/会话写代码：未记录/);
 });
+
+// Batches: member stops that need new code, and the batch plan's shared first round.
+import {cmAiBatchMemberSessionWork} from '../runtime/js/cm-ai/drive-next-step.mjs';
+import {batchMemberRunId,recordBatchMemberHandoff} from './cm-ai-batch-drive.mjs';
+import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
+
+test('batch member stops: only a held revision or a session repair in a conversation batch counts',()=>{
+  const conversation={exitCode:0,v2Conversation:true};
+  assert.equal(cmAiBatchMemberSessionWork(row('changes_requested','revision_answer_required','resume'),conversation),'revision');
+  assert.equal(cmAiBatchMemberSessionWork(row('blocked','develop_checks_not_passed','resume'),conversation),'repair');
+  for(const [input,options] of [
+    [row('changes_requested','revision_answer_required','resume'),{...conversation,v2Conversation:false}],
+    [row('changes_requested','revision_answer_required','resume'),{...conversation,exitCode:2}],
+    [row('changes_requested','revision_answer_required','resume',{outcome:'rejected'}),conversation],
+    [row('blocked','review_limit','resume'),conversation],
+    [row('blocked','develop_checks_not_passed','none'),conversation],
+    [{result:{state:'run_done',batchComplete:true}},conversation],
+    [null,conversation],
+  ])assert.equal(cmAiBatchMemberSessionWork(input,options),null,JSON.stringify(input));
+});
+
+test('the batch run id helper is the one the batch host has always derived',()=>{
+  assert.equal(batchMemberRunId('b-1','1.work/T-001'),`task-${digest({batchId:'b-1',task:'1.work/T-001'}).slice(0,48)}`);
+  assert.equal(batchMemberRunId('b-1','1.work/T-001',2),`task-${digest({batchId:'b-1',task:'1.work/T-001',generation:2}).slice(0,48)}`);
+});
+
+test('the batch driver records only its own member runs',t=>{
+  const {definition,log}=specsFixture(t);
+  const member={...definition,identity:{...identity,runId:batchMemberRunId('b-1','1.work/T-001')}};
+  const loaded={runs:new Map([[member.identity.runId,{key:'1.work/T-001',generation:1}]]),definitions:new Map([['1.work/T-001',member]]),runtime:'claude'};
+  const stop=(runId,taskId='T-001')=>({result:{...row('changes_requested','revision_answer_required','resume').result,identity:{...identity,runId,taskId,attempt:2}}});
+  const conversation={exitCode:0,v2Conversation:true};
+  assert.equal(recordBatchMemberHandoff(stop(member.identity.runId),conversation,loaded),'revision');
+  assert.equal(recordBatchMemberHandoff(stop('task-not-in-this-batch'),conversation,loaded),null);
+  assert.equal(recordBatchMemberHandoff(stop(member.identity.runId,'T-999'),conversation,loaded),null);
+  const rows=log();
+  assert.deepEqual(rows.map(r=>[r.run_id,r.task,r.attempt,r.work_kind,r.runtime]),[[member.identity.runId,'T-001',2,'revision','claude']]);
+});
+
+test('a batch first round is shared by its members and ends at the first member operation',()=>{
+  const batchRow=(minutes,extra={})=>({workflow:'cm-ai',run_id:'b-1',at:at(minutes),event:'session_handoff',phase:'handed_over',
+    scope:'batch',work_kind:'develop',feature:'1.work',member_runs:['m1','m2'],...extra});
+  const report=analyzeRunRows([
+    batchRow(0),batchRow(3),                                  // a re-plan of the same batch: the first counts
+    start('other','T-009',10),                                // another run does not close it
+    start('m2','T-002',30),start('m1','T-001',50),            // the first member operation closes it once
+    batchRow(0,{run_id:'b-2',member_runs:[]}),                // malformed
+  ]).sessionWork;
+  assert.equal(report.paired,1);assert.equal(report.mergedHandoffs,1);assert.equal(report.invalid,1);assert.equal(report.unpaired,0);
+  assert.deepEqual(report.kinds.develop,{count:1,totalMs:30*60000});
+});

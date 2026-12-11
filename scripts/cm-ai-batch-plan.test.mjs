@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {batchMemberRunId} from './cm-ai-batch-drive.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -216,6 +217,13 @@ test('one-member groups stop before a task could be the fifth without QA',t=>{
   try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1','--control-config',policyFile,'--workflow-config',workflowFile]);}
   finally{process.stdout.write=original;process.stderr.write=originalError;}
   assert.equal(code,0,errors.join(''));assert.deepEqual(JSON.parse(writes.join('')).groups,external.groups);
+  // A conversation-mode batch plan hands every member's first round to the session:
+  // one batch-level row lists the member runs the batch driver will create.
+  const handed=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line))
+    .filter(row=>row.event==='session_handoff');
+  const plannedTasks=JSON.parse(writes.join('')).config.batch.tasks;
+  assert.deepEqual(handed.map(row=>[row.run_id,row.scope,row.work_kind,row.feature,row.member_runs]),
+    [['plan-batch-1','batch','develop',plannedTasks[0].feature,plannedTasks.map(task=>batchMemberRunId('plan-batch-1',`${task.feature}/${task.taskId}`))]]);
   // qa:"run" needs a workflow configuration with qa, like its launch.
   fs.writeFileSync(policyFile,JSON.stringify(policyOf('run')));errors.length=0;process.stderr.write=chunk=>{errors.push(String(chunk));return true;};
   try{code=main(['--specs-dir',f.specsDir,'--code-project',f.codeProject,'--repository-id','r','--batch-id','plan-batch-1','--control-config',policyFile,'--workflow-config',workflowFile]);}

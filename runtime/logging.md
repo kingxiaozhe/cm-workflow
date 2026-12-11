@@ -85,7 +85,7 @@ and may not replace envelope fields.
 | PRD phase timing | `progress` | paired `start`/`complete`; operation_id, phase_name, segment |
 | spec approval written (JS admission) | `spec_approval` | `written`; diagnostic row on the cm-prd run whose awaiting_review matches the publication second; wait_ms, approval_kind |
 | completion reused reviewed checks | `check_reuse` | `reused`; diagnostic row; feature, task, attempt, check_count |
-| single-task driver handed code work to the session | `session_handoff` | `handed_over`; diagnostic row; feature, task, attempt, work_kind (`develop`/`revision`/`continuation`/`repair`) |
+| driver handed code work to the session | `session_handoff` | `handed_over`; diagnostic row; feature, task, attempt, work_kind (`develop`/`revision`/`continuation`/`repair`); a conversation-mode batch plan writes `scope:"batch"`, run id = batch id, feature, work_kind `develop`, member_runs |
 | restart causes | `supersede_cause` | diagnostic row beside `supersede`; record_digest, causes (state/code or qa/RESULT → count, at most 16) |
 
 A row with data `diagnostic: true` must name its run with `--run-id`; it never

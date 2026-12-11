@@ -204,6 +204,12 @@ for(const batch of [false,true])test(`v2 ${batch?'batch':'single'} real host hol
     assert.equal(next.status,0,next.stderr);result2=JSON.parse(next.stdout).result;
   }
   assert.equal(result2.state,batch?'run_done':'fixture_completed',second.stdout);
+  // Both drivers recorded handing the revision to the session; analysis paired it with
+  // the member run's next host operation (dogfood 2026-12-10: coding time was invisible).
+  const logged=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(logged.filter(r=>r.event==='session_handoff').map(r=>[r.work_kind,r.run_id]),[['revision',result.identity.runId]]);
+  const work=analyzeRunRows(logged).sessionWork;
+  assert.equal(work.kinds.revision.count,1);assert.equal(work.unpaired,0);
   if(batch){
     assert.match(second.stderr,/应答 qa_assess/);
     assert.match(second.stderr,/检查结束.*value.*passed/,'actual QA command supplies the passed result');

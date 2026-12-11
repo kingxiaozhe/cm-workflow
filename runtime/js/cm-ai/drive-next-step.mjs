@@ -43,6 +43,17 @@ export function cmAiNextStep(row,options={}){
   const decided=decideNextStep(row,options);
   return typeof decided==='string'?decided:decided.line;
 }
+// A batch stop always goes to the person, but two member stops mean the session
+// writes code next (develop-a2.json, or a fix before resume): the batch driver
+// records that hand-over for run analysis. Only for conversation-mode batches.
+export function cmAiBatchMemberSessionWork(row,{exitCode=0,v2Conversation=false}={}){
+  const result=row?.result;
+  if(exitCode!==0||!v2Conversation||!result||typeof result!=='object'||row.error
+    ||['rejected','denied'].includes(result.outcome)||result.staleRetry===true||result.batchComplete===true)return null;
+  if(result.state==='changes_requested'&&result.code==='revision_answer_required')return 'revision';
+  if(result.state==='blocked'&&result.pendingAction==='resume'&&SESSION_REPAIRS.has(result.code))return 'repair';
+  return null;
+}
 // The kind of code work the verdict hands back to the session, or null.
 export function cmAiSessionWork(row,options={}){
   const decided=decideNextStep(row,options);
