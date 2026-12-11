@@ -323,6 +323,36 @@ test('a failed stash pops nothing of the person\'s and leaves no record',t=>{
   assert.deepEqual(fs.readdirSync(path.join(f.dir,'autonomy-parked')),[]);
 });
 
+// A git whose `stash push` runs the given shell line; every other command reaches the real git.
+function stashPushGit(f,line){
+  const real=spawnSync('sh',['-c','command -v git'],{encoding:'utf8'}).stdout.trim(),bin=path.join(f.dir,'bin');
+  fs.mkdirSync(bin,{recursive:true});
+  fs.writeFileSync(path.join(bin,'git'),`#!/bin/sh\nREAL="${real}"\nif [ "$1" = stash ] && [ "$2" = push ]; then ${line}; fi\nexec "$REAL" "$@"\n`,{mode:0o755});
+  return run=>{const saved=process.env.PATH;process.env.PATH=`${bin}${path.delimiter}${saved}`;try{return run();}finally{process.env.PATH=saved;}};
+}
+
+test('while the stash is being pushed the record on disk already says pending',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/a.mjs','export const a=2;\n');
+  const seen=path.join(f.dir,'seen.json');
+  const parked=stashPushGit(f,`cat "${path.join(f.dir,'autonomy-parked')}"/*.json > "${seen}"`)(()=>f.park());
+  assert.equal(parked.code,0,parked.out);
+  // A crash at this moment leaves a record no reader accepts, never one that claims nothing was shelved.
+  assert.equal(JSON.parse(fs.readFileSync(seen,'utf8')).stash,'pending');
+  assert.match(readParked(f.env).items[0].stash,/^[0-9a-f]{40}$/);
+});
+
+test('a stash another process pushed at the same moment is neither claimed nor popped',t=>{
+  const f=parkFixture(t);f.run('on','--response','一直做到完');
+  f.write('src/a.mjs','export const a=2;\n');
+  // The other process stashes the same edits under its own message; ours then finds nothing new of its own.
+  const refused=stashPushGit(f,'"$REAL" stash push -q --include-untracked -m other -- . && exit 0')(()=>f.park());
+  assert.equal(refused.code,1);assert.match(refused.out,/有别的进程同时在用 stash/);
+  assert.equal(f.stashes().length,1);assert.match(f.stashes()[0],/other/);
+  assert.deepEqual(readParked(f.env),{items:[],unreadable:0});
+  assert.equal(f.git('for-each-ref','refs/cm-workflow/parked/').trim(),'');
+});
+
 test('a record left before the stash was written down reads as unreadable, never as parked with nothing shelved',t=>{
   const f=parkFixture(t);f.run('on','--response','一直做到完');
   f.write('src/a.mjs','export const a=2;\n');
