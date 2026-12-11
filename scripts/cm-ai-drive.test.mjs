@@ -90,6 +90,16 @@ test('single driver checkConcurrency runs checks at once, keeps their timeouts a
   for(const id of ['one','two','three'])assert.match(run.stderr,new RegExp(`\\[drive check ${id} stdout\\] met`));
   assertCheckCommandBatch(f.specsDir,{runId:identity.runId,feature:'1.work',task:identity.taskId,ids:['one','two','three'],anyOrder:true});
 });
+test('single driver checkConcurrency logs only checks up to the cut, not the ones it stopped',t=>{
+  const f=fixture(t);prepared(f);
+  const checks=[{id:'fail',command:[process.execPath,'-e','process.exit(3)']},
+    {id:'stopped',command:[process.execPath,'-e','setTimeout(()=>{},30000)']}];
+  const run=f.drive(f.plan({checks,checkConcurrency:2}),'start');
+  assert.match(run.stderr,/检查结束 stopped: cancelled/);
+  const rows=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
+    .filter(row=>row.event==='check_command');
+  assert.deepEqual(rows.map(row=>[row.check_id,row.outcome]),[['fail','failed']]);
+});
 for(const checkConcurrency of [0,9,'2'])
 test(`single driver rejects checkConcurrency ${JSON.stringify(checkConcurrency)} before host launch`,t=>{
   const f=fixture(t);prepared(f);

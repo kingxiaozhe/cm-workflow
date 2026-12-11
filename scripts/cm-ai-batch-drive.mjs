@@ -38,7 +38,8 @@ import {validateCmAiAnswer,developFilename,preflightDevelopDeliveries,baselineSc
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readRunnerHistory,projectedRunnerStatus,RECHECK_CODES,DOCUMENTATION_SYNC_CODES} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {developmentRetryable} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
-import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout,planCheckConcurrency,runPlanChecks} from '../runtime/js/cm-ai/drive-core.mjs';
+import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout,planCheckConcurrency} from '../runtime/js/cm-ai/drive-core.mjs';
+import {runPlanChecks} from '../runtime/js/cm-ai/drive-checks.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';

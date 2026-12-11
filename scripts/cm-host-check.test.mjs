@@ -201,6 +201,8 @@ test('parallel checks honour cancellation and tag output with the check id',()=>
   const check=createHostCheck({cwd,concurrency:2,onOutput:({id,stream,chunk})=>{chunks.push([id,stream,chunk.toString()]);},
     commands:[command('say','process.stdout.write("hi")'),hung('hang','setInterval(()=>{},1000)')]});
   const controller=new AbortController();setTimeout(()=>controller.abort(),300);
+  const started=Date.now();
   await assert.rejects(check({identity},{signal:controller.signal}),/cancelled/);
+  assert(Date.now()-started<5000,'cancellation reached the running check instead of waiting for its timeout');
   assert.deepEqual(chunks,[['say','stdout','hi']]);
 }));
