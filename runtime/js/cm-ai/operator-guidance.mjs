@@ -1,8 +1,10 @@
 // Presentation only. Native pendingAction decides the available path; guidance
 // never grants permission, changes retryability, or writes execution history.
+// dogfood 2026-12-10（wue 14.ideas-pond）：7 次只补范围的改规格按分级都是 1 级，却因提示只写 cm-prd --change 全部等用户批准。
+const SPEC_AMEND_ROUTE='先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级（如只给未完成任务补范围、新任务引用已有 AC）按 N1「执行中补正分级」经独立审查后 apply 换绑，不等用户回复；2 级才用 cm-prd --change 改规格并重新批准';
 const deliveryMessages={
   develop_checks_not_passed:['开发检查未通过，尚未进入独立审查。','根据 reason 中的检查编号和证据修复代码或环境'],
-  develop_package_too_large:['审查材料或运行存档记录超过大小限制，交付暂时受阻。','缩小 reason 指出的文件或材料；若要改变任务范围，先走规格变更'],
+  develop_package_too_large:['审查材料或运行存档记录超过大小限制，交付暂时受阻。',`缩小 reason 指出的文件或材料；若要改变任务范围，${SPEC_AMEND_ROUTE}`],
   developer_result_invalid:['开发答复不符合交付合同。','修正开发答复格式及 Learning 记录'],
   review_response_invalid:['开发答复中的审查回应不符合合同。','逐条核对上一轮 P0–P2 编号，每条恰好回应一次。路径须在任务范围内，并写明修改或异议依据、验证和同类场景检查。当前会话首轮可省略该字段，或使用 null、空数组'],
   verification_precheck_failed:['交付未满足任务的验证要求。','根据验证证据补齐交付'],
@@ -188,7 +190,7 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     `${resume}，用新 effect id 重发本轮开发；盘上改动保留，经检查和独立审查。`,
     'advance',['保留原配置、runId 与历史，以 --mode resume 启动','确认原宿主已关闭，且本轮开发有原合同要求的授权']);
   if(state==='blocked'&&action==='resume'&&code==='develop_out_of_scope')return explain('开发交付已落盘，但改动超出了任务 scope（reason 列出路径），尚未进入审查。',
-    `核对这些路径：会话越界写的就还原，你自己的改动就移出代码根，确需改动先走规格变更扩大 scope；然后${resume}，只重跑检查、验证预检与审查包，不重新开发。`,
+    `核对这些路径：会话越界写的就还原，你自己的改动就移出代码根，确需改动就改规格扩大 scope（${SPEC_AMEND_ROUTE}）；然后${resume}，只重跑检查、验证预检与审查包，不重新开发。`,
     'advance',['保留原配置、runId 与历史，以 --mode resume 启动','不占开发调用与 effect 名额；每运行最多 2 次','不擅自删除用户改动']);
   if(state==='blocked'&&action==='resume'&&['check_answer_missing','check_answer_invalid'].includes(code))
     return explain(code==='check_answer_invalid'?'开发交付已落盘，但之后的检查或验证预检答复格式不合格。'
@@ -377,7 +379,7 @@ const cardText=(value,limit=CARD_TEXT)=>{
 };
 // dogfood 2026-12-01（问题 20）：旧运行写进代码根、与开工前基线不一致的文件会让重开报 supersede_code_drift。
 const SUPERSEDE_DRIFT_NOTE='旧运行留在代码根、与它开工前基线不一致的文件会让重开报 supersede_code_drift：重开前把开工前已有的文件恢复到原路径和原内容，只有开工后新增的文件才可移出代码根（删除已有文件也算漂移）；确需保留时，经用户确认后按该报错 reason 的说明重建（保留的文件算作已有代码，不进新运行的审查改动）';
-const SPEC_CHANGE_EXIT='意见指向规格本身（要求做不到，或用户决定改要求）时：先用 cm-prd --change 改规格并重新批准，再 supersede 以新 runId 重开；审查只认已批准规格，对话里批准的例外不算';
+const SPEC_CHANGE_EXIT=`意见指向规格本身（要求做不到，或用户决定改要求）时：${SPEC_AMEND_ROUTE}；生效后再 supersede 以新 runId 重开；审查只认已批准规格，对话里批准的例外不算`;
 const HUMAN_CORRECTION_NA='人工补正（docs/human-correction.md）与兼容受控补正只适用于兼容任务门禁，不能完成 cm-ai 运行';
 export function reviewLimitCard(evidence,{continuation=null}={}){
   const missing=[],valid=evidence&&typeof evidence==='object';

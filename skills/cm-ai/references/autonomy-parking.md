@@ -44,7 +44,7 @@
 
 逐个搁置任务处理：
 
-1. 回答要求改规格的，先按原规则走 cm-prd 变更并取得批准。
+1. 回答要求改规格的，先跑 `cm-spec-amend.mjs inspect`：0/1 级按 [N1 执行中补正分级](N1-init.md#执行中补正分级) 换绑；2 级走 cm-prd 变更并取得批准。
 2. 运行 `cm-autonomy.mjs unpark --project {代码根} --task {N.feature/T-xxx}`：
 
    | 退出码 | 含义 | 动作 |
