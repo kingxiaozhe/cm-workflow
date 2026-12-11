@@ -805,7 +805,7 @@ review.json 含 `{model, disabledSkills, preflight}`，另有可选 `timeoutMs`�
 1800000，受保护 CLI 模式为其 `timeoutMs`）与「reviewer 预算 + 60000 毫秒」中较大者；该计时同样不写入 journal。
 因此预算可以超过 30 分钟，由 reviewer 自己的超时先触发、带进程退出记录，而不是被运行器在 30 分钟截断并耗掉唯一重派。
 
-单任务和批次驾驶员的 PLAN 可给 `checks` 每项设置 `timeoutMs`，也可给 PLAN 设置 `checkTimeoutMs` 作为默认值；均须为 1..3600000 的整数毫秒，每项优先，省略时驱动默认 900000（15 分钟），启动宿主前校验。`host-check` 对其他调用方仍默认 60000。检查命令产生的构建文件应放在代码根外，例如将 `xcodebuild -derivedDataPath` 指向外部目录。若检查自己新增了未跟踪的范围外文件，状态为 `blocked/check_output_out_of_scope`，`reason` 与宿主 stderr 列出最多 20 个相对路径；移走产物后在原 run `advance` 会用新 develop effect id 重做。开发者写出的范围外文件仍按 `unknown/out_of_scope` 处理，检查前后树的比较不会给它恢复权限。
+单任务和批次驾驶员的 PLAN 可给 `checks` 每项设置 `timeoutMs`，也可给 PLAN 设置 `checkTimeoutMs` 作为默认值；均须为 1..3600000 的整数毫秒，每项优先，省略时驱动默认 900000（15 分钟），启动宿主前校验。`host-check` 对其他调用方仍默认 60000。PLAN 可选 `checkConcurrency`（1..8，默认 1）让检查同时跑，每项仍用自己的超时；结果按声明顺序返回、在第一项未通过处截止，截止后还在跑的检查被停掉并记为 `cancelled`；只给互不写同一文件或缓存的检查调大。检查命令产生的构建文件应放在代码根外，例如将 `xcodebuild -derivedDataPath` 指向外部目录。若检查自己新增了未跟踪的范围外文件，状态为 `blocked/check_output_out_of_scope`，`reason` 与宿主 stderr 列出最多 20 个相对路径；移走产物后在原 run `advance` 会用新 develop effect id 重做。开发者写出的范围外文件仍按 `unknown/out_of_scope` 处理，检查前后树的比较不会给它恢复权限。
 
 代码根快照有意缩小检查面：固定跳过 `.DS_Store`、`._*`、`.AppleDouble/`、`Thumbs.db`、`xcuserdata/`、`*.xcuserstate`、`.build/`、`.swiftpm/`、`DerivedData/`；在 Git 工作树内还跳过 Git 报告的忽略路径。任务 scope、任何 AGENTS.md 与规格不受忽略规则豁免。新基线记录最多 10,000 个、序列化最多 1 MiB 的 Git 忽略路径与目录，以及 `core.excludesFile` 的配置值／内容摘要；超限或 Git 不可用时明确记为仅使用固定列表。后续比较将基线和当前的忽略决定取并集并同时应用到两侧，忽略规则或无关 Git 配置变化本身不阻断审查；非忽略文件的真实漂移仍阻断。旧 journal 的无策略及旧版策略继续按各自原规则回放。审查结果已写入 journal、检查点尚未写入就中断时，恢复原运行会从已验证的结果补写检查点；若树此时漂移，状态为 `blocked/review_package_changed` 并保留 verdict 与路径，清理后继续原运行，不再调用 reviewer。
 

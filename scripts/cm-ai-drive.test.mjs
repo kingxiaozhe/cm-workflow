@@ -74,6 +74,29 @@ test('single driver logs every command without arguments or output and keeps one
   assertCheckCommandBatch(f.specsDir,{runId:identity.runId,feature:'1.work',task:identity.taskId,ids:['one','two']});
 });
 
+test('single driver checkConcurrency runs checks at once, keeps their timeouts and logs one batch in order',t=>{
+  const f=fixture(t);prepared(f);
+  // Each check waits for another's mark: they pass only when they really overlap.
+  const dir=fs.mkdtempSync(path.join(f.root,'meet-'));
+  const meet=(dir,mine,other)=>[process.execPath,'-e',`const fs=require('node:fs'),p=require('node:path');`
+    +`fs.writeFileSync(p.join(${JSON.stringify(dir)},${JSON.stringify(mine)}),'x');const until=Date.now()+20000;`
+    +`(function wait(){if(fs.existsSync(p.join(${JSON.stringify(dir)},${JSON.stringify(other)}))){console.log('met');return;}`
+    +`if(Date.now()>until)process.exit(7);setTimeout(wait,20);})()`];
+  const checks=[{id:'one',command:meet(dir,'a','b'),timeoutMs:30000},{id:'two',command:meet(dir,'b','c'),timeoutMs:31000},
+    {id:'three',command:meet(dir,'c','a')}];
+  const run=f.drive(f.plan({checks,checkConcurrency:3}),'start');
+  assert.equal(run.status,0,run.stderr);
+  assert.equal(JSON.parse(run.stdout).result.state,'awaiting_review');
+  for(const id of ['one','two','three'])assert.match(run.stderr,new RegExp(`\\[drive check ${id} stdout\\] met`));
+  assertCheckCommandBatch(f.specsDir,{runId:identity.runId,feature:'1.work',task:identity.taskId,ids:['one','two','three'],anyOrder:true});
+});
+for(const checkConcurrency of [0,9,'2'])
+test(`single driver rejects checkConcurrency ${JSON.stringify(checkConcurrency)} before host launch`,t=>{
+  const f=fixture(t);prepared(f);
+  const run=f.drive(f.plan({checkConcurrency}),'advance');
+  assert.equal(run.status,2);assert.match(run.stderr,/checkConcurrency/);assert.equal(fs.existsSync(f.store),false);
+});
+
 test('check log writer failure diagnoses the write and preserves passed checks and advancement to review',t=>{
   const f=fixture(t);prepared(f);
   const checks=[{id:'one',command:checkCommand},{id:'two',command:checkCommand}];

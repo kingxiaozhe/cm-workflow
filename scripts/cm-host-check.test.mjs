@@ -148,3 +148,59 @@ test('cancelled check dispatches nothing and hung check is unavailable',()=>fixt
   const results=await check({identity},control());assert.equal(results[0].outcome,'unavailable');
   assert.equal(results[0].evidence,'host check: timeout');
 }));
+
+// Parallel checks (concurrency>1): the same rows as one-by-one, in less time.
+const sleeper=(id,ms,code=0)=>command(id,`setTimeout(()=>process.exit(${code}),${ms})`);
+test('parallel checks overlap but return rows in declared order',()=>fixture(async cwd=>{
+  const events=[];
+  const check=createHostCheck({cwd,concurrency:3,onProgress:event=>events.push(event),
+    commands:[sleeper('slow',600),sleeper('mid',300),sleeper('fast',50)]});
+  const started=Date.now(),rows=await check({identity},control()),elapsed=Date.now()-started;
+  assert.deepEqual(rows.map(row=>[row.id,row.outcome]),[['slow','passed'],['mid','passed'],['fast','passed']]);
+  assert(elapsed<900,`three checks overlapped, took ${elapsed}ms`);
+  assert.deepEqual(events.filter(event=>event.phase==='complete').map(event=>event.id),['fast','mid','slow']);
+}));
+
+test('parallel checks keep the sequential cut at the first failure and stop later checks',()=>fixture(async cwd=>{
+  const events=[];
+  const check=createHostCheck({cwd,concurrency:3,onProgress:event=>events.push(event),
+    commands:[sleeper('before',300),sleeper('fail',50,4),hung('after','setInterval(()=>{},1000)')]});
+  const started=Date.now(),rows=await check({identity},control());
+  assert.deepEqual(rows.map(row=>[row.id,row.outcome,row.exitCode]),[['before','passed',0],['fail','failed',4]]);
+  assert(Date.now()-started<5000,'the hung later check was stopped, not waited for');
+  assert.equal(events.find(event=>event.phase==='complete'&&event.id==='after')?.outcome,'cancelled');
+}));
+
+test('parallel checks never start a check past the cut and bound how many run at once',()=>fixture(async cwd=>{
+  const mark=id=>command(id,`require('node:fs').writeFileSync(${JSON.stringify(path.join(cwd,'ran-'))}+${JSON.stringify(id)},'x');setTimeout(()=>{},150)`);
+  const events=[];
+  const check=createHostCheck({cwd,concurrency:2,onProgress:event=>events.push(event),
+    commands:[sleeper('fail',20,1),sleeper('slow',400),mark('third')]});
+  const rows=await check({identity},control());
+  assert.deepEqual(rows.map(row=>row.id),['fail']);
+  assert.equal(fs.existsSync(path.join(cwd,'ran-third')),false);
+  assert.deepEqual(events.filter(event=>event.phase==='start').map(event=>event.id).sort(),['fail','slow']);
+}));
+
+test('parallel checks use each check own timeout and reuse rows only after a pass',()=>fixture(async cwd=>{
+  const check=createHostCheck({cwd,concurrency:2,reuseDeclared:true,timeoutMs:60000,commands:[
+    {...command('unit','process.exit(0)'),timeoutMs:5000},{...command('unit','process.exit(0)'),id:'unit-again',sameExecutionAs:'unit',timeoutMs:5000},
+    {...hung('hang','setInterval(()=>{},1000)'),timeoutMs:300}]});
+  const started=Date.now(),rows=await check({identity},control());
+  assert(Date.now()-started<10000,'the 300ms per-check limit applied, not the 60s default');
+  assert.deepEqual(rows.map(row=>[row.id,row.outcome]),[['unit','passed'],['unit-again','passed'],['hang','unavailable']]);
+  assert.equal(rows[2].evidence,'host check: timeout');
+  assert.match(rows[1].evidence,/^same execution as unit;/);
+  assert.throws(()=>createHostCheck({cwd,concurrency:2,reuseDeclared:true,commands:[{...command('a','0'),timeoutMs:1000},
+    {...command('a','0'),id:'b',sameExecutionAs:'a',timeoutMs:2000}]}),/check_reuse_binding/);
+  for(const value of [0,9,1.5,'2'])assert.throws(()=>createHostCheck({cwd,concurrency:value,commands:[command('a','0')]}),/invalid_check_config/);
+}));
+
+test('parallel checks honour cancellation and tag output with the check id',()=>fixture(async cwd=>{
+  const chunks=[];
+  const check=createHostCheck({cwd,concurrency:2,onOutput:({id,stream,chunk})=>{chunks.push([id,stream,chunk.toString()]);},
+    commands:[command('say','process.stdout.write("hi")'),hung('hang','setInterval(()=>{},1000)')]});
+  const controller=new AbortController();setTimeout(()=>controller.abort(),300);
+  await assert.rejects(check({identity},{signal:controller.signal}),/cancelled/);
+  assert.deepEqual(chunks,[['say','stdout','hi']]);
+}));
