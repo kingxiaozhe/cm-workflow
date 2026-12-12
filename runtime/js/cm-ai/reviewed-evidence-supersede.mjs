@@ -58,6 +58,18 @@ function directPredecessors({priorRuns,alreadySuperseded}){
   return priorRuns.filter(run=>!alreadySuperseded.has(run.runId)).sort((a,b)=>a.runId.localeCompare(b.runId));
 }
 
+// The review carried into the new run. With a selected predecessor only that run's
+// review counts, even if another direct predecessor carried one; without one, the
+// latest not-yet-superseded run's. Exported so the selection is tested directly:
+// today a dismissed predecessor is an init+cancel journal with nothing to carry, so
+// no end-to-end input tells the two rules apart (backlog: carriedReview mutation guard).
+export function pickCarriedReview(priorRuns,{selectedRunId,alreadySuperseded,previousRunIds}){
+  const previous=new Set(previousRunIds);
+  return priorRuns.filter(run=>(selectedRunId===null?!alreadySuperseded.has(run.runId):run.runId===selectedRunId)&&run.carriedReview
+    &&previous.has(run.carriedReview.previousRunId))
+    .sort((a,b)=>a.runId<b.runId?-1:a.runId>b.runId?1:0).at(-1)?.carriedReview??null;
+}
+
 function canOnlyBePreflight(run){
   // Replay has already validated these records. Only a journal with no event
   // besides init and explicit cancel can be dismissed as having never run.
@@ -237,10 +249,7 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
   }
   // A run that stopped before any handoff or review has nothing to archive; the
   // record still ends the prior runs and carries any accepted code drift.
-  const previous=new Set(previousRunIds);
-  const carriedReview=priorRuns.filter(run=>(selectedRunId===null?!alreadySuperseded.has(run.runId):run.runId===selectedRunId)&&run.carriedReview
-    &&previous.has(run.carriedReview.previousRunId))
-    .sort((a,b)=>a.runId<b.runId?-1:a.runId>b.runId?1:0).at(-1)?.carriedReview??null;
+  const carriedReview=pickCarriedReview(priorRuns,{selectedRunId,alreadySuperseded,previousRunIds});
   const names=evidenceNames(reviewsDir,feature,identity.taskId);
   const files=names.map(name=>{
     const p=path.join(reviewsDir,name),stat=fs.lstatSync(p);

@@ -64,7 +64,7 @@ import {parseHostInputLimit} from '../runtime/js/cm-ai/host-session.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readCloseoutReport} from '../runtime/js/cm-ai/knowledge-closeout.mjs';
 import {readRunnerHistory,attemptBaseline,projectedRunnerStatus,RECHECK_CODES,DOCUMENTATION_SYNC_CODES} from '../runtime/js/cm-ai/durable-runner-state.mjs';
-import {developmentRetryable} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
+import {developmentRetryable,reviewInputTooLong} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout,planCheckConcurrency} from '../runtime/js/cm-ai/drive-core.mjs';
 import {runPlanChecks} from '../runtime/js/cm-ai/drive-checks.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
@@ -151,7 +151,8 @@ export function controlDevelopAttempts(status,operation){
     return {attempts:reviewAfterDevelop?[1,2]:[attempt],reviewFirst:false,reviewAfterDevelop,holdable:true,packageDigest:null};
   if(state==='ready')return {attempts:reviewAfterDevelop?[1,2]:[attempt],reviewFirst:false,reviewAfterDevelop,holdable:true,packageDigest:null};
   if(state==='changes_requested')return {attempts:[attempt],reviewFirst:false,packageDigest:null};
-  if(operation==='advance'&&['awaiting_review','pending_review'].includes(state)&&attempt<2)
+  // A review rejected as too long is a stop, not a redispatch (#361): no round-2 answer to ask for.
+  if(operation==='advance'&&['awaiting_review','pending_review'].includes(state)&&attempt<2&&!reviewInputTooLong(status))
     return {attempts:[attempt+1],reviewFirst:true,reviewAfterDevelop:true,holdable:true,packageDigest:reviewPackage?.packageDigest??null};
   return {attempts:[],reviewFirst:false,packageDigest:null};
 }

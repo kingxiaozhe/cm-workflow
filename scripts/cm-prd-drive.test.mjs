@@ -382,8 +382,14 @@ test('the driver sends only the fields the host accepts for each operation',asyn
   assert.deepEqual(prdRequestFields('review_findings',{packageDigest:'p'}),['stage','feature','packageDigest','decisions','artifacts']);
   // One table: the host must not keep its own copy of the per-operation field lists.
   const host=fs.readFileSync(path.join(root,'scripts/cm-prd-host.mjs'),'utf8');
-  for(const line of host.split('\n').filter(l=>l.includes('requestShape(request,[')))
-    assert.match(line,/prdRequestFields\(request\.operation,request\)/,line.trim());
+  // Every call, however it is written, not only lines spelled requestShape(request,[ (#360 review nit).
+  const calls=[...host.matchAll(/\brequestShape\s*\(/g)].map(m=>m.index)
+    .filter(at=>!/function\s+$/.test(host.slice(Math.max(0,at-12),at)));
+  assert.ok(calls.length>=4,`expected the host's requestShape calls, found ${calls.length}`);
+  for(const at of calls){
+    const call=host.slice(at,host.indexOf(';',at));
+    assert.match(call.replace(/\s+/g,''),/prdRequestFields\(request\.operation,request\)/,call);
+  }
 });
 // Review minor 1: pin the whole table, so dropping one operation's field cannot pass silently.
 test('the per-operation field table is pinned operation by operation',async()=>{

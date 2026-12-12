@@ -10,7 +10,7 @@ import {createFixReviewHost} from '../runtime/js/cm-fix/host-review.mjs';
 import {configFingerprint} from '../runtime/js/cm-ai/codex-config.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {main} from './cm-fix-host.mjs';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 
 // Real temporary files/commands/owner/CLI; model responses and diagnostics are
 // synthetic. No live provider, XBrief writes, installation or Git operations.

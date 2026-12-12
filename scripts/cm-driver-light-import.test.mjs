@@ -30,3 +30,17 @@ test('R1 B1 legacy formatter exports reuse the exact lightweight formatting func
   assert.equal(typeof light.completionLines,'function');assert.equal(typeof light.deliveryLines,'function');
   assert.equal(completion.completionLines,light.completionLines);assert.equal(delivery.deliveryLines,light.deliveryLines);
 });
+
+// drive-checks loads host-check, so only the cm-ai drivers may import it; a lighter
+// driver that copied it would fail to load (drive-checks.mjs comment, review nit).
+test('only the cm-ai drivers import drive-checks, and no copied driver file does',()=>{
+  const importers=[];
+  const walk=dir=>{for(const entry of fs.readdirSync(path.join(root,dir),{withFileTypes:true})){
+    const rel=path.join(dir,entry.name);
+    if(entry.isDirectory()){if(!['node_modules','.git'].includes(entry.name))walk(rel);continue;}
+    if(!entry.name.endsWith('.mjs')||entry.name.endsWith('.test.mjs'))continue;
+    if(/from\s+['"][^'"]*drive-checks\.mjs['"]/.test(fs.readFileSync(path.join(root,rel),'utf8')))importers.push(rel.split(path.sep).join('/'));}};
+  for(const dir of ['scripts','runtime','skills','experiments','templates'])if(fs.existsSync(path.join(root,dir)))walk(dir);
+  assert.deepEqual(importers.sort(),['scripts/cm-ai-batch-drive.mjs','scripts/cm-ai-drive.mjs']);
+  for(const file of CHECK_DRIVE_COPIED_FILES)assert.doesNotMatch(file,/drive-checks|host-check/,file);
+});

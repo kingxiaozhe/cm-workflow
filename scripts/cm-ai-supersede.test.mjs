@@ -1394,3 +1394,19 @@ test('#22 carried review grammar is strict and bound to a previous run',()=>{
     {...carried,summary:'x'.repeat(13*1024)},{...carried,findings:[{id:'F1',severity:'P9',path:'a',message:'m',evidence:'e'}]}])
     assert.throws(()=>readEvidenceSupersession({...base,carriedReview:bad}),error=>error.code==='supersede_record_invalid');
 });
+
+// Backlog (control-v2 supersede review): taking the carried review from every direct
+// predecessor instead of the selected one went unnoticed, since a dismissed
+// predecessor has nothing to carry today. Pin the selection rule itself.
+test('the carried review comes only from the selected predecessor',async()=>{
+  const {pickCarriedReview}=await import('../runtime/js/cm-ai/reviewed-evidence-supersede.mjs');
+  const review=(id,from)=>({id,previousRunId:from});
+  const priorRuns=[{runId:'run-a',carriedReview:review('a','run-0')},{runId:'run-b',carriedReview:review('b','run-0')},
+    {runId:'run-c',carriedReview:null}];
+  const base={alreadySuperseded:new Set(),previousRunIds:['run-0','run-a','run-b','run-c']};
+  assert.equal(pickCarriedReview(priorRuns,{...base,selectedRunId:'run-a'})?.id,'a');
+  assert.equal(pickCarriedReview(priorRuns,{...base,selectedRunId:'run-c'}),null);
+  assert.equal(pickCarriedReview(priorRuns,{...base,selectedRunId:null})?.id,'b');
+  assert.equal(pickCarriedReview(priorRuns,{...base,selectedRunId:null,alreadySuperseded:new Set(['run-b'])})?.id,'a');
+  assert.equal(pickCarriedReview(priorRuns,{...base,selectedRunId:'run-a',previousRunIds:['run-a']}),null);
+});

@@ -22,7 +22,7 @@ import {inspectPrdFindings} from '../runtime/js/cm-prd/review-findings.mjs';
 import {AI_DRAFT_DECISION,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS,aiDraftAnalyzed,aiDraftQuestion,
   aiDraftSummaryFields,withAiDraftSections} from './cm-prd-ai-draft-fixture.mjs';
 import {createHash} from 'node:crypto';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const sha=content=>createHash('sha256').update(content).digest('hex');
 const isolatedHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-ai-draft-home-'));

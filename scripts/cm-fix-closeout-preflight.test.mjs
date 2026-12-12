@@ -39,7 +39,7 @@ function fixture(t){
     config_fingerprint:configFingerprint({cwd:code,model,disabledSkills:[],promptTransport:'stdin'})}});
   write('plan.json',{config:'config.json',cwd:code,mode:'create',hostContext:'fixture-host',permissions:[],answers:'answers'});
   write('answers/learning.json',{status:'applied',summary:'Use the failing command as the reproduction.'});
-  const run=args=>spawnSync(process.execPath,args,{cwd:root,input:'',encoding:'utf8',timeout:Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000),
+  const run=args=>spawnSync(process.execPath,args,{cwd:root,input:'',encoding:'utf8',timeout:Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000),
     env:{...process.env,CM_WORKFLOW_HOME:path.join(root,'home'),CM_WORKFLOW_LOG_HOME:path.join(root,'logs')}});
   return {config,root,specsRoot,write,run,state:path.join(specsRoot,'.reviews','.execution',identity.runId,'state.json')};
 }

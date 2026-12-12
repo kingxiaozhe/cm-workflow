@@ -116,6 +116,11 @@ test('v2 policy determines both rounds independently of legacy grant flags',()=>
   assert.deepEqual(controlDevelopAttempts({state:'ready',attempt:1},'advance').attempts,[1,2]);
   assert.deepEqual(controlDevelopAttempts({state:'awaiting_review',attempt:1},'advance').attempts,[2]);
   assert.deepEqual(controlDevelopAttempts({state:'changes_requested',attempt:2},'advance').attempts,[2]);
+  // #361 review minor: a review rejected as too long stops; advance asks for no round-2 answer.
+  const tooLong={state:'pending_review',code:'review_provider_failed',attempt:1,reviewInvocation:{result:{inspection:
+    {kind:'cm-provider-review-failure',category:'provider',failure:'reviewer_prompt_too_long'}}}};
+  assert.deepEqual(controlDevelopAttempts(tooLong,'advance').attempts,[]);
+  assert.deepEqual(controlDevelopAttempts({...tooLong,code:'review_transport_timeout'},'advance').attempts,[2]);
   assert.deepEqual(batchDevelopAttempts({state:'ready',attempt:1},key,[],policy),[1,2]);
   assert.deepEqual(batchDevelopAttempts({state:'ready',attempt:1},key,[],{...policy,development:'provider'}),[]);
   assert.match(inspectDriverBootstrap({advance:true,definition:{},permissions:['--bootstrap-config','unused.json'],controlPolicy:policy}).gap,

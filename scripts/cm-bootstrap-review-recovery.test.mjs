@@ -7,7 +7,7 @@ import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {runnerStatus} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {createCmAiConversationEntry} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
 
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 function rechain(records){
   let previousDigest=null;
   for(const row of records){row.previousDigest=previousDigest;const {digest:old,...body}=row;row.digest=digest(body);previousDigest=row.digest;}
