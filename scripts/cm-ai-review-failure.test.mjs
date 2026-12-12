@@ -202,7 +202,7 @@ test(`#8 ${error==='authentication_failed'?'real Claude CLI':'in-process Claude 
     assert.equal((await runner.executeEffect(f.effect('develop'))).state,'awaiting_review');
     const failed=await runner.executeEffect(f.effect('review'));
     assert.equal(failed.state,'pending_review');assert.equal(failed.code,'review_provider_failed');
-    assert.equal(reviewRetryable(failed),true);assert.match(failed.reason,new RegExp(`^${failure}: `));
+    assert.equal(reviewRetryable(failed),failure!=='reviewer_prompt_too_long');assert.match(failed.reason,new RegExp(`^${failure}: `));
     const result=f.records().findLast(row=>row.payload.type==='review-invocation-result').payload;
     assert.equal(result.outcome,'failed');assert.equal(result.reconciliationRequired,false);
     assert.equal(result.inspection.kind,'cm-provider-review-failure');assert.equal(result.inspection.category,'provider');
@@ -240,6 +240,31 @@ test(`#8 ${error==='authentication_failed'?'real Claude CLI':'in-process Claude 
   assert.notEqual(registrations[0].payload.binding.invocationId,registrations[1].payload.binding.invocationId);
   assert.notEqual(registrations[0].payload.binding.requestDigest,registrations[1].payload.binding.requestDigest);
   assert.equal(f.replay().state.state,'approved');assert.equal(f.calls().length,2);
+});
+
+// 2026-12-08 (Wue ideas-T007): a review input the model rejected as too long was
+// offered as "resume" and redispatched unchanged, which failed the same way. The
+// run now stops with no next action; neither decision nor advance redispatches.
+test('#8 a review rejected as too long is not redispatched by decision or advance, and says how to get out',t=>{
+  const f=fixture(t),packageDigest=f.awaitingReview();
+  f.behave({mode:'api_error',error:'invalid_request',status:400,text:'API Error: 400 '+JSON.stringify({type:'error',
+    error:{type:'invalid_request_error',message:'prompt is too long: 1200000 tokens > 1000000 maximum'}})});
+  const failed=f.decide(packageDigest);
+  assert.equal(failed.status,0,failed.stderr);
+  assert.equal(failed.result.state,'pending_review');assert.equal(failed.result.code,'review_provider_failed');
+  assert.equal(failed.result.reviewFailure,'reviewer_prompt_too_long');assert.equal(failed.result.pendingAction,'none');
+  assert.match(failed.result.reason,/^reviewer_prompt_too_long: .*拆小任务/);
+  const before=f.intents(),callsBefore=f.calls().length;assert.deepEqual(before,['develop-1','review-1']);
+  // Even a reviewer that would now answer is never reached: the same package would be resent.
+  f.behave({mode:'ok'});
+  const again=f.decide(packageDigest);
+  assert.equal(again.status,0,again.stderr);assert.equal(again.result.outcome,'reported');
+  assert.equal(again.result.pendingAction,'none');assert.equal(again.result.reviewFailure,'reviewer_prompt_too_long');
+  const advanced=f.drive(f.plan({mode:'resume',permissions:['--review-config','review.json']}),'advance');
+  assert.equal(advanced.status,0,advanced.stderr);assert.equal(advanced.result.state,'pending_review');
+  assert.equal(advanced.result.pendingAction,'none');
+  assert.deepEqual(f.intents(),before);assert.equal(f.calls().length,callsBefore);
+  assert.equal(f.replay().state.state,'pending_review');
 });
 
 // 2026-10-26: a provider rate limit stopped the run although the quota recovered

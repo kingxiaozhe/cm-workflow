@@ -175,7 +175,7 @@ Claude 诊断只做回环请求捕获，`stopped_by_probe` 表示诊断自身终
 绑定本轮材料、登记新的 invocation 后直接重派；每轮的无结论重派见下文「每轮无结论重派」。
 审查 CLI 没调用工具、没给结论就失败且进程已退出时（未登录 `reviewer_auth_failed`、额度 `reviewer_billing_error`、
 限流 `reviewer_rate_limited`、服务端错误或过载 `reviewer_server_error`、模型不存在 `reviewer_model_not_found`、
-模型拒收过长的审查输入 `reviewer_prompt_too_long`（原样重派不会成功，`reason` 给出缩小范围后重开的出路）、其他 API 错误 `reviewer_api_error`、进程报告失败 `reviewer_provider_failed`、没有 init 或无法识别的事件
+模型拒收过长的审查输入 `reviewer_prompt_too_long`（原样重派不会成功：`pendingAction` 为 `none`，`advance`/`decision` 不再重派，`reason` 给出缩小范围后重开的出路）、其他 API 错误 `reviewer_api_error`、进程报告失败 `reviewer_provider_failed`、没有 init 或无法识别的事件
 `reviewer_stream_unrecognized`、没有结论就退出 `reviewer_exited`），记录新的 `failed` 结果并停在
 `pending_review/review_provider_failed`，`reason` 以类别开头并写明先登录还是等待；处理后按超时同样的方式恢复重派。
 结果另带结构化字段 `reviewFailure`（同一类别，如 `reviewer_rate_limited`），驾驶员和提醒按它判断，不解析 `reason` 文字。
