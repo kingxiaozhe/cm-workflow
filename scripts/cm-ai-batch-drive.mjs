@@ -37,7 +37,7 @@ import {validateCmAiAnswer,developFilename,preflightDevelopDeliveries,baselineSc
   readDriverControl,controlDevelopAttempts} from './cm-ai-drive.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {readRunnerHistory,projectedRunnerStatus,RECHECK_CODES,DOCUMENTATION_SYNC_CODES} from '../runtime/js/cm-ai/durable-runner-state.mjs';
-import {developmentRetryable} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
+import {developmentRetryable,reviewInputTooLong} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout,planCheckConcurrency} from '../runtime/js/cm-ai/drive-core.mjs';
 import {runPlanChecks} from '../runtime/js/cm-ai/drive-checks.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
@@ -123,7 +123,8 @@ export function batchDevelopAttempts(state,key,permissions,controlPolicy=null){
   if(developmentRetryable(state))return reviewNext?[1,2]:[state.attempt];
   if(state.state==='ready'&&state.attempt===1)return [1,2];
   if(['ready','changes_requested'].includes(state.state))return [state.attempt];
-  if(['awaiting_review','pending_review'].includes(state.state)&&state.attempt<2)return [state.attempt+1];
+  // A review rejected as too long is a stop, not a redispatch (#361): no round-2 answer to ask for.
+  if(['awaiting_review','pending_review'].includes(state.state)&&state.attempt<2&&!reviewInputTooLong(state))return [state.attempt+1];
   return [];
 }
 function actualCwd(bundle,key,generation=1){

@@ -532,6 +532,24 @@ test('batch ordinary advance preflights reachable revision answers without revie
   assert.deepEqual(batchDevelopAttempts({state:'blocked',code:'develop_checks_not_passed',attempt:1},key,[]),[1,2]);
   assert.deepEqual(batchDevelopAttempts({state:'blocked',code:'check_answer_missing',attempt:1},key,[]),[2]);
   assert.deepEqual(batchDevelopAttempts({state:'changes_requested',attempt:2},key,[]),[2]);
+  // #361 review minor: a review rejected as too long is not redispatched, so no round-2 answer is asked for.
+  const tooLong={state:'pending_review',code:'review_provider_failed',attempt:1,reviewInvocation:{result:{inspection:
+    {kind:'cm-provider-review-failure',category:'provider',failure:'reviewer_prompt_too_long'}}}};
+  assert.deepEqual(batchDevelopAttempts(tooLong,key,[]),[]);
+  assert.deepEqual(batchDevelopAttempts(tooLong,key,[],{development:'session'}),[]);
+  assert.deepEqual(batchDevelopAttempts({...tooLong,reviewInvocation:{result:{inspection:
+    {kind:'cm-provider-review-failure',category:'provider',failure:'reviewer_rate_limited'}}}},key,[]),[2]);
+});
+// #361 review nit: a batch member whose review was rejected as too long stops the batch
+// (the member is unresolved) instead of waiting for a redispatch that would fail the same way.
+test('a batch member stopped on a too-long review is a stop, a rate-limited one still waits',async()=>{
+  const {memberRunStopped}=await import('./cm-ai-batch-run.mjs');
+  const failure=failure=>({state:'pending_review',code:'review_provider_failed',attempt:1,reviewInvocation:{result:{inspection:
+    {kind:'cm-provider-review-failure',category:'provider',failure}}}});
+  assert.equal(memberRunStopped(failure('reviewer_prompt_too_long')),true);
+  assert.equal(memberRunStopped(failure('reviewer_rate_limited')),false);
+  assert.equal(memberRunStopped({state:'pending_review',code:'review_transport_timeout',attempt:1}),false);
+  assert.equal(memberRunStopped({state:'awaiting_review',code:null,attempt:1}),false);
 });
 test('batch driver rejects removed review grant before starting a batch',t=>{
   const f=fixture(t);prepared(f);

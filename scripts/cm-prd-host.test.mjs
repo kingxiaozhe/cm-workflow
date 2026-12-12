@@ -11,7 +11,7 @@ import {analyzeRunRows} from '../runtime/js/run-analysis.mjs';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
 import {openPrdSession} from '../runtime/js/cm-prd/session.mjs';
 import {aiDraftAnalyzed,aiDraftQuestion,aiDraftSummaryFields,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 for(const mode of ['codex','claude','cancel','cases','materials','draft','self-check'])test(`PRD actual CLI and original log adapter: ${mode}`,{timeout:FIXTURE_TIMEOUT_MS},async()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-host-')));

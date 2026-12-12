@@ -1,7 +1,7 @@
 // Presentation only. Native pendingAction decides the available path; guidance
 // never grants permission, changes retryability, or writes execution history.
 // dogfood 2026-12-10（wue 14.ideas-pond）：7 次只补范围的改规格按分级都是 1 级，却因提示只写 cm-prd --change 全部等用户批准。
-const SPEC_AMEND_ROUTE='先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级（如只给未完成任务补范围、新任务引用已有 AC）按 N1「执行中补正分级」经独立审查后 apply 换绑，不等用户回复，生效后下一条消息告诉用户改了什么；2 级才用 cm-prd --change 改规格并重新批准';
+const SPEC_AMEND_ROUTE='先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级（如只给未完成任务补范围、新任务引用已有 AC）按 N1「执行中补正分级」经独立审查后 apply 换绑，不等用户回复，生效后下一条消息告诉用户改了什么；2 级才用 cm-prd --change 改规格并重新批准；批次成员不能换绑，先取消本批次，改用单任务运行处理';
 const deliveryMessages={
   develop_checks_not_passed:['开发检查未通过，尚未进入独立审查。','根据 reason 中的检查编号和证据修复代码或环境'],
   develop_package_too_large:['审查材料或运行存档记录超过大小限制，交付暂时受阻。',`缩小 reason 指出的文件或材料；若要改变任务范围，${SPEC_AMEND_ROUTE}`],

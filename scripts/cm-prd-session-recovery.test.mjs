@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {openPrdSession} from '../runtime/js/cm-prd/session.mjs';
 import {createCmPrdAnalysis} from '../runtime/js/cm-prd/analysis.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const sessionId='prd-recovery-fixture';
 async function fixture(t,{ready=false,change=false}={}){

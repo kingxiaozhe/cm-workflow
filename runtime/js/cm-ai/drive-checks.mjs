@@ -1,5 +1,6 @@
 // cm-ai drivers only: runs PLAN.checks through host-check. Kept out of drive-core,
-// which lighter drivers (cm-check, cm-fix, ...) copy and load without host-check.
+// which the lighter drivers copy and load without host-check
+// (guarded by scripts/cm-driver-light-import.test.mjs).
 import {createHostCheck,reportHostCheckProgress} from './host-check.mjs';
 import {planCheckTimeout,planCheckConcurrency} from './drive-core.mjs';
 

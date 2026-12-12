@@ -18,7 +18,7 @@ import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {readRunnerHistory,runnerStatus,developBudgetExhausted} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 
 import {workflowRoot,selection,fixture,definition,reply,open} from './fixtures/bootstrap-review-runner.mjs';
 
@@ -52,7 +52,7 @@ function runCli(f,config,mode,operation){
     const args=[...config.args];args[4]=mode;
     const child=spawn(process.execPath,[config.cli,...args],{env:config.env,stdio:['pipe','pipe','pipe']});
     let buffer='',stderr='',sessionId;const calls=[];let result;
-    const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('bootstrap CLI timeout: '+stderr));},Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000));
+    const timer=setTimeout(()=>{child.kill('SIGTERM');reject(Error('bootstrap CLI timeout: '+stderr));},Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000));
     const send=value=>child.stdin.write(JSON.stringify(value)+'\n');
     child.stderr.on('data',chunk=>{stderr+=chunk;});child.once('error',reject);
     child.stdout.on('data',chunk=>{

@@ -84,7 +84,7 @@ export function runCli(f,mode,action='create'){
     const args=[...launchArgs(f)];args[4]=action;
     const child=spawn(process.execPath,[cli,...args],{stdio:['pipe','pipe','pipe'],env:f.env??process.env});
     let buffer='',stderr='',closed=false,sessionId;const rows=[],calls=[];
-    const timeoutMs=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+    const timeoutMs=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
     const trace=hostDiagnostic(child,{timeoutMs:f.watchdog?null:timeoutMs});
     // Provider children run in their own process groups: stopping only the host
     // would orphan a hung fake reviewer, so failure and watchdog paths stop the

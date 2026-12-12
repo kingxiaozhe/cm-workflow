@@ -11,6 +11,12 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {openControlRun,validateRunDefinition,assertCreatableScope} from './cm-ai-run.mjs';
 import {developmentRetryable,completionRetryable,reviewRetryable} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
+// A member run that no batch advance can move on: a blocked or failed run with no
+// redo path, or a review stop that will not be redispatched (such as a review
+// rejected as too long, #361). Exported so that classification is tested directly.
+export const memberRunStopped=status=>['blocked','failed','unknown'].includes(status.state)
+  &&!developmentRetryable(status)&&!completionRetryable(status)
+  ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status);
 import {batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
@@ -941,9 +947,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       const status=result.value;if(!status)return {kind:'none'};
       // Retryable validation, review transport and completed-task QA stay on
       // their existing recovery path; a new run must not bypass those gates.
-      const terminal=['blocked','failed','unknown'].includes(status.state)
-        &&!developmentRetryable(status)&&!completionRetryable(status)
-        ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status);
+      const terminal=memberRunStopped(status);
       const key=pending[index];
       // The safety net (batch-plan.mjs keeps tasks that could trigger QA out of one-member
       // groups): a one-member group whose own QA really failed has no QA repair path in a

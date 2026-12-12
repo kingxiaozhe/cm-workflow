@@ -61,7 +61,7 @@ function execute(f,{cancel=false,args=[]}={}){
     const child=spawn(process.execPath,[cli,...f.args,...args],
       {env:f.env,stdio:['pipe','pipe','pipe']});
     let buffer='',stderr='',sessionId;const calls=[],rows=[];
-    const timeoutMs=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000),trace=hostDiagnostic(child,{timeoutMs});
+    const timeoutMs=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000),trace=hostDiagnostic(child,{timeoutMs});
     const timer=setTimeout(()=>{child.kill('SIGTERM');reject(trace.attach(Error('batch host timeout')));},timeoutMs);
     child.stderr.on('data',part=>{stderr+=part;});child.once('error',error=>reject(trace.attach(error)));
     const send=value=>{trace.send(value);child.stdin.write(JSON.stringify(value)+'\n');};

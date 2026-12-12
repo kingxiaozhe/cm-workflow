@@ -33,6 +33,11 @@ test('every pointer to a spec change runs the amendment tiers before asking the 
     describeSpecificationDrift({approved:false})]){
     assert.match(text,/cm-spec-amend\.mjs inspect[^；]*0\/1 级[\s\S]*不等用户回复[\s\S]*2 级才[^；]*cm-prd --change/,text);
   }
+  // Backlog (#352 review minor): a batch member cannot rebind the spec (batch_spec_rebind_unavailable),
+  // so every apply-rebind route also names the batch exit instead of a resume that will hit spec_drift.
+  for(const text of [explain('blocked','develop_package_too_large','resume').nextStep,
+    explain('blocked','develop_out_of_scope','resume').nextStep,card.exits.find(e=>e.id==='spec_change').description])
+    assert.match(text,/批次成员不能换绑，先取消本批次，改用单任务运行/,text);
   // Reason texts written elsewhere in cm-ai must not fall back to a bare "走规格变更".
   const dir=new URL('../runtime/js/cm-ai/',import.meta.url);
   for(const name of fs.readdirSync(dir).filter(n=>n.endsWith('.mjs'))){

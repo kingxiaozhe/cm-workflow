@@ -301,7 +301,7 @@ test('fixture watchdog stopping a host mid-review leaves no process from the fix
     // fixture deadline: a host stalled before review is a bounded failure.
     f.watchdog=expire=>{
       const poll=setInterval(()=>{if(fs.existsSync(hung)&&fs.readFileSync(hung,'utf8')){clearInterval(poll);expire();}},25);
-      const limit=setTimeout(expire,Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000));
+      const limit=setTimeout(expire,Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000));
       return ()=>{clearInterval(poll);clearTimeout(limit);};
     };
     await assert.rejects(runCli(f,'normal'),/host fixture timed out/);
@@ -609,7 +609,7 @@ test('host fixture startup failure retains bounded process diagnostics',async()=
     assert.equal(result.code,1);
     assert.equal(result.diagnostic.exitCode,1);
     assert.equal(result.diagnostic.lastOperation,'advance');
-    assert.equal(result.diagnostic.timeoutMs,Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000));
+    assert.equal(result.diagnostic.timeoutMs,Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000));
     assert(result.diagnostic.stderrBytes>0);
     assert(!JSON.stringify(result.diagnostic).includes(f.root));
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}

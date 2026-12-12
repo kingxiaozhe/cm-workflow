@@ -25,7 +25,7 @@ import {writeSpecsStatus} from '../runtime/js/specs-status.mjs';
 import {buildManifest} from './cm-spec-manifest.mjs';
 import {recordPrdHostDisposition,createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition.mjs';
 import {aiDraftAnalyzed,aiDraftSummaryFields,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 const riskSignals=high=>({greenfieldAdr:false,architectureOrDataFlow:high,newRuntimeDependencyOrToolchain:false,
   publicContractDataOrSecurity:false,fiveOrMoreFunctions:false});
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');

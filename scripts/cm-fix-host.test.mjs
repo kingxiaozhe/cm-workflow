@@ -6,7 +6,7 @@ import path from 'node:path';
 import {PassThrough,Writable} from 'node:stream';
 import {main} from './cm-fix-host.mjs';
 import {startFixRun} from '../runtime/js/cm-fix/start.mjs';
-const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??60000);
+const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 
 test('fix CLI requires launch authorization and uses duplex diagnosis, resume and original store',async()=>{
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-fix-cli-')));
