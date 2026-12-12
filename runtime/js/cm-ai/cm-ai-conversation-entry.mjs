@@ -27,8 +27,13 @@ const boundStatus=(status,identity)=>{validIdentity(status?.identity);
 // A no-result timeout, an explicit abandonment, a reviewer failure with no
 // verdict and a verdict that broke the written contract share one redispatch
 // per attempt. Exported for the batch driver, like developmentRetryable.
+// Except a reviewer that rejected the review input as too long: the redispatch
+// would send the same package and fail the same way (Wue ideas-T007), so the run
+// stops there with no next action instead of spending the round's redispatches.
 export const reviewRetryable=status=>status.state==='pending_review'
-  &&['review_transport_timeout','review_abandoned','review_provider_failed','review_verdict_invalid'].includes(status.code);
+  &&['review_transport_timeout','review_abandoned','review_provider_failed','review_verdict_invalid'].includes(status.code)
+  &&!reviewInputTooLong(status);
+export const reviewInputTooLong=status=>reviewFailureClass(status)==='reviewer_prompt_too_long';
 const retryReview=reviewRetryable;
 // Both mean the delivery itself must be redone: an invalid developer result, or
 // one that does not satisfy the task's own written verification. Exported so the
@@ -55,6 +60,7 @@ const pendingAction=status=>status.state==='awaiting_spec_approval'?'spec_approv
   // V5: the round's second no-result redispatch needs the operator's stop confirmation.
   status.reviewRedispatchStopRequired===true?'abandon_review':
   status.reviewReconciliation?.available?'reconcile_review':
+  reviewInputTooLong(status)?'none':
   status.state==='changes_requested'||retryDeveloper(status)||retryReview(status)?'resume':
   status.state==='awaiting_review'?'decision':status.state==='unknown'
     ?(status.pendingEffectKind?'abandon_effect':

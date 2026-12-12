@@ -362,6 +362,9 @@ export function noticeAction(fields={}){
   if(/_(retry|redo|recheck)_limit$/.test(code))return `自动重试次数已用完：${go}，决定要不要重开这项任务`;
   // The classifier saw a question or decision only the person can answer.
   if(fields.ask===true||code==='confirm_reask_decision_required'||USER_STAGES.has(stage))return `${go}，回答它的问题或做决定`;
+  // Resending the same review input fails the same way: name the real exit, not 继续.
+  if(fields.reviewFailure==='reviewer_prompt_too_long'&&REVIEW_REDISPATCH.has(code))
+    return `审查材料超出审查模型的输入上限，重派不会成功：${go}，把大文件移出任务范围或拆小任务后新建运行重做`;
   if(REVIEW_REDISPATCH.has(code))return `${REVIEWER_WAIT[fields.reviewFailure]??''}${go}说「继续」，让它重派审查`;
   // A stop at qa_triggered normally means no QA executor is attached (policy
   // qa:"disabled" or no qa in the workflow configuration): "继续" cannot run QA. Same

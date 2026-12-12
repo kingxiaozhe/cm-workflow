@@ -832,6 +832,9 @@ test('compact layout adds a 你要做 line: mapped actions, rate limit, fallback
   assert.equal(line({code:'review_provider_failed'}),'你要做：回到会话「分析 skills 库」说「继续」，让它重派审查');
   assert.equal(line({code:'review_provider_failed',reviewFailure:'reviewer_rate_limited'}),
     '你要做：审查被限流：过一刻钟后回到会话「分析 skills 库」说「继续」，让它重派审查');
+  // Too long for the reviewer: resending the same input fails the same way, so never 继续.
+  assert.equal(line({code:'review_provider_failed',reviewFailure:'reviewer_prompt_too_long',pendingAction:'none'}),
+    '你要做：审查材料超出审查模型的输入上限，重派不会成功：回到会话「分析 skills 库」，把大文件移出任务范围或拆小任务后新建运行重做');
   // "继续即可" only while the real exit is still the original run's redispatch.
   assert.equal(line({code:'review_provider_failed',reviewFailure:'reviewer_rate_limited',pendingAction:'resume',rateLimitRetries:2}),
     '你要做：审查被限流，已自动重试 2 次仍失败；过半小时后回到会话「分析 skills 库」说「继续」即可');
