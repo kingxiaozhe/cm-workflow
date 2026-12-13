@@ -34,7 +34,7 @@ macOS/Linux 的历史 `/cm:*` 别名包装。
 
 - cm-fix Claude 隔离验证：新运行可选 `reviewVerification`，`node scripts/cm-fix-review-preflight.mjs --config {运行定义.json} --model {Claude模型}` 生成诊断；限定 macOS 自包含命令，不迁移旧运行。详见 `skills/cm-fix/references/isolated-review.md`。
 
-- cm-fix 原运行更正：命令配置发现使用 `scripts/cm-fix-command-correction.mjs` 只读预览，随后独立授权 `prepare_command_correction`；已编写测试的限定回调类型更正使用 `scripts/cm-fix-test-type-correction.mjs` 和 `prepare_test_type_correction`。两者只追加原 owner 历史，原配置、审查次数与失败证据不改；详见 `skills/cm-fix/references/command-correction.md`、`test-type-correction.md`。
+- cm-fix 原运行更正：命令配置发现使用 `scripts/cm-fix-command-correction.mjs` 只读预览，随后独立授权 `prepare_command_correction`；已编写测试的限定回调类型更正使用 `scripts/cm-fix-test-type-correction.mjs` 和 `prepare_test_type_correction`。诊断点名的模块多于走查声明时用 `scripts/cm-fix-walkthrough-module-correction.mjs` 和 `prepare_walkthrough_module_correction`，不必取消重建。三者只追加原 owner 历史，原配置、审查次数与失败证据不改；详见 `skills/cm-fix/references/command-correction.md`、`test-type-correction.md`、`walkthrough-module-correction.md`。
 
 - JS 修复入口: `node scripts/cm-fix-host.mjs --help`；同仓specs可显式配置`protectSpecs:true`，原权限/审查不变，宿主只回文本提案，由固定沙箱写入；QA子配置复用，详见`docs/js-workflow-control.md`
 

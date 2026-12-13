@@ -4,6 +4,7 @@ import {COMMAND_CORRECTION,correctionRow,inspectCommandCorrection,inspectCommand
 import {applyCommandCorrection,assertCorrectionConfigCurrent,correctionFiles} from './jest-command-correction.mjs';
 import {SOURCE_INTENT,SOURCE_RESULT,sourceIntent,sourceResult,sourceRevision,sourceRecoveryTarget,inspectSourceIntent,inspectSourceResult,successorPackage,previewSourceCorrection,sourceCorrectionReviewBaseline} from './source-correction-recovery.mjs';
 import {createTypeImportCorrection,applyTypeImportCorrection,readTypeImportCorrectionFile} from './type-import-correction.mjs';
+import {WALKTHROUGH_MODULE_CORRECTION,walkthroughCorrectionRow,walkthroughModuleCorrectionTarget,readWalkthroughModuleCorrection,applyWalkthroughModuleCorrection} from './walkthrough-module-correction.mjs';
 import {verificationFailureCode,splitVerificationResult,verificationCallbackFailure,inspectResultWithFailureDiagnostic} from './review-verification-diagnostic.mjs';
 import {VERIFICATION_RECOVERY,recoveryPreparation,recoveryFor,verificationRecoveryTarget,inspectRecoveryPreparation} from './review-verification-recovery.mjs';
 import * as verificationRuntime from './review-verification.mjs';
@@ -194,6 +195,7 @@ const CONTINUATION_HISTORY=Symbol('fix-continuation-history');
 export function inspectFixTestTypeCorrection(options){return readFixHistory(options,owner=>owner.inspectTestTypeCorrection({declaration:options.declaration}));}
 export function inspectFixCommandCorrection(options){return readFixHistory(options,owner=>owner.inspectCommandCorrection({declaration:options.declaration}));}
 export function inspectFixDiagnosisModuleCorrection(options){return readFixHistory(options,owner=>owner.inspectDiagnosisModuleCorrection());}
+export function inspectFixWalkthroughModuleCorrection(options){return readFixHistory(options,owner=>owner.inspectWalkthroughModuleCorrection({declaration:options.declaration}));}
 export function inspectFixVerificationRecovery(options){return readFixHistory(options,owner=>owner.inspectVerificationRecovery({sourceCorrection:options.sourceCorrection}));}
 export function inspectFixExecutionHistory({specsRoot,identity}){
   return readFixHistory({specsRoot,identity},owner=>owner.status());
@@ -378,11 +380,17 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   const causePackage=options=>createFixCausePackage({...options,...priorDefectContext});
   let active=null,closed=false,lastPinned={};
   const currentTypeCorrection=()=>typeCorrection(store.snapshot().records);
+  // The walkthrough-module correction can only precede the red test, so it is the base
+  // every command correction was previewed against and is applied first.
+  const baseConfig=()=>{
+    const corrected=walkthroughCorrectionRow(store.snapshot().records);
+    return corrected?applyWalkthroughModuleCorrection(configuration,corrected.payload):configuration;
+  };
   const currentConfig=()=>{
-    const correction=correctionRow(store.snapshot().records);
-    if(!correction)return configuration;
-    if(!durableHistory)assertCorrectionConfigCurrent(configuration,correction.payload);
-    return applyCommandCorrection(configuration,correction.payload);
+    const base=baseConfig(),correction=correctionRow(store.snapshot().records);
+    if(!correction)return base;
+    if(!durableHistory)assertCorrectionConfigCurrent(base,correction.payload);
+    return applyCommandCorrection(base,correction.payload);
   };
   const retryCount=base=>{
     const records=store.snapshot().records;
@@ -640,7 +648,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   function project(snapshot=store.snapshot()){
     need(snapshot.records.length>0,'fix_history_invalid');
     const [first,...records]=snapshot.records;
-    let checkConfiguration=configuration,testTypingIntent=null,testTyping=null;
+    let checkConfiguration=configuration,baseConfiguration=configuration,walkthroughModuleCorrection=null,testTypingIntent=null,testTyping=null;
     let diagnosisModuleCorrection=null,originalDiagnosis=null;
     // Older runs could advance a recovered single-layer diagnosis without cause review.
     // Replay their existing evidence, but never treat that omission as current approval.
@@ -697,6 +705,12 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     for(const storedRecord of records){
       if(/^fix-review-(receipt|reconciled)-/.test(storedRecord.id))continue;
       let record=reviewLedger.overlays.has(storedRecord.id)?{...storedRecord,payload:reviewLedger.overlays.get(storedRecord.id)}:storedRecord;
+      if(record.id===WALKTHROUGH_MODULE_CORRECTION){
+        need(record.kind==='result'&&pending===null&&!walkthroughModuleCorrection&&!diagnosisModuleCorrection
+          &&['cause_review_required','red_test_required'].includes(stage),'fix_walkthrough_module_correction_unavailable');
+        walkthroughModuleCorrection=readWalkthroughModuleCorrection(record.payload,{configuration,identity,records:snapshot.records.slice(0,record.seq-1)});
+        baseConfiguration=checkConfiguration=applyWalkthroughModuleCorrection(configuration,walkthroughModuleCorrection);continue;
+      }
       if(record.id===DIAGNOSIS_MODULE_CORRECTION){
         need(record.kind==='result'&&pending===null&&!diagnosisModuleCorrection
           &&['cause_review_required','red_test_required'].includes(stage),'fix_diagnosis_module_correction_unavailable');
@@ -785,8 +799,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       }
       if(record.id===COMMAND_CORRECTION){
         need(record.kind==='result'&&stage==='red_test_not_confirmed','fix_command_correction_unavailable');
-        inspectCommandCorrection(record.payload,{configuration,records:snapshot.records.slice(0,record.seq-1),red});
-        checkConfiguration=applyCommandCorrection(configuration,record.payload);
+        inspectCommandCorrection(record.payload,{configuration:baseConfiguration,records:snapshot.records.slice(0,record.seq-1),red});
+        checkConfiguration=applyCommandCorrection(baseConfiguration,record.payload);
         red=null;redFiles=null;stage=redStage();
         retryCounts.set('fix-red-test',(retryCounts.get('fix-red-test')??0)+1);continue;
       }
@@ -1648,7 +1662,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       ...priorDefectContext,
       ...(diagnosisModuleCorrection?{originalDiagnosis,diagnosisModuleCorrection}:{}),
       ...(testTypingIntent?{testTypeCorrection:{target:testTypingIntent.target,applied:Boolean(testTyping)}}:{}),
-      ...(correctionRow(snapshot.records)?{commandCorrection:correctionRow(snapshot.records).payload}:{}),executionActive:active!==null,reproduction,diagnosis:diagnosed,learning,causeReview:causeResult,
+      ...(correctionRow(snapshot.records)?{commandCorrection:correctionRow(snapshot.records).payload}:{}),
+      ...(walkthroughModuleCorrection?{walkthroughModuleCorrection}:{}),executionActive:active!==null,reproduction,diagnosis:diagnosed,learning,causeReview:causeResult,
       ...(reviewAbandonable&&(!sourceCorrectionIntent||snapshot.records.some(r=>r.id===`${VERIFICATION_RECOVERY}-registered`))?{reviewAbandonable}:{}),
       ...(sourceCorrectionIntent?{sourceCorrection:{target:sourceCorrectionIntent.target,checksUsed:sourceCheckCount,failed:snapshot.records.some(r=>r.id===`${VERIFICATION_RECOVERY}-source-failed`),applied:sourceCorrectionResult!==null}}:{}),
       ...(sourceCorrectionResult?{sourceRevision:sourceRevision(sourceCorrectionIntent.target)}:{}),
@@ -1792,16 +1807,44 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     // Qualification only reads bound files and history; it never executes a command or provider.
     inspectCommandCorrection({declaration}={}){
       need(!closed&&active===null,'fix_busy');
-      return inspectCommandCorrectionTarget({configuration,records:store.snapshot().records,status:project(),specsRoot:evidenceSpecsRoot,declaration});
+      return inspectCommandCorrectionTarget({configuration:baseConfig(),records:store.snapshot().records,status:project(),specsRoot:evidenceSpecsRoot,declaration});
     },
     prepareCommandCorrection({authorized=false,expected,declaration,previousInvocationStopped=false,reason}={}){
       need(!closed&&active===null,'fix_busy');need(authorized===true,'fix_command_correction_authorization_required');
-      const target=inspectCommandCorrectionTarget({configuration,records:store.snapshot().records,status:project(),specsRoot:evidenceSpecsRoot,declaration});
+      const target=inspectCommandCorrectionTarget({configuration:baseConfig(),records:store.snapshot().records,status:project(),specsRoot:evidenceSpecsRoot,declaration});
       need(digest(target)===digest(expected),'fix_command_correction_stale');
-      const payload=inspectCommandCorrection({target,reason,previousInvocationStopped},{configuration,records:store.snapshot().records,red:project().redTest});
+      const payload=inspectCommandCorrection({target,reason,previousInvocationStopped},{configuration:baseConfig(),records:store.snapshot().records,red:project().redTest});
       const snapshot=store.snapshot(),candidate={version:1,seq:snapshot.records.length+1,id:COMMAND_CORRECTION,kind:'result',payload,previousDigest:snapshot.records.at(-1).digest};
       project({...snapshot,records:[...snapshot.records,{...candidate,digest:digest(candidate)}]});
       append(COMMAND_CORRECTION,'result',payload);return project();
+    },
+    // Qualification only reads the immutable history; no command, provider or writer.
+    inspectWalkthroughModuleCorrection({declaration}={}){
+      need(!closed&&active===null,'fix_busy');
+      const status=project(),records=store.snapshot().records;
+      need(status.stage==='walkthrough_configuration_mismatch'&&status.pending===null,'fix_walkthrough_module_correction_unavailable');
+      return walkthroughModuleCorrectionTarget({configuration,identity,records,declaration});
+    },
+    prepareWalkthroughModuleCorrection({authorized=false,expected,declaration,previousInvocationStopped=false,reason}={}){
+      need(!closed&&active===null,'fix_busy');
+      need(authorized===true,'fix_walkthrough_module_correction_authorization_required');
+      const snapshot=store.snapshot(),prior=walkthroughCorrectionRow(snapshot.records);
+      if(prior){
+        // An identical immediate retry is idempotent; any later record spends it.
+        need(digest(prior.payload.target)===digest(expected)&&digest(prior.payload.target.declaration)===digest(declaration)
+          &&reason===prior.payload.reason&&previousInvocationStopped===true,'fix_walkthrough_module_correction_stale');
+        need(snapshot.records.at(-1).id===WALKTHROUGH_MODULE_CORRECTION&&project().pending===null,'fix_walkthrough_module_correction_unavailable');
+        return project();
+      }
+      const target=this.inspectWalkthroughModuleCorrection({declaration});
+      need(digest(target)===digest(expected),'fix_walkthrough_module_correction_stale');
+      const payload=readWalkthroughModuleCorrection({target,reason,previousInvocationStopped},{configuration,identity,records:snapshot.records});
+      const candidate={version:1,seq:snapshot.records.length+1,id:WALKTHROUGH_MODULE_CORRECTION,kind:'result',payload,
+        previousDigest:snapshot.records.at(-1).digest};
+      // Replay the complete candidate history before the only write.
+      project({...snapshot,records:[...snapshot.records,{...candidate,digest:digest(candidate)}]});
+      need(store.snapshot().revision===snapshot.revision,'fix_walkthrough_module_correction_stale');
+      append(WALKTHROUGH_MODULE_CORRECTION,'result',payload);return project();
     },
     inspectDiagnosisModuleCorrection(){
       need(!closed&&active===null,'fix_busy');
