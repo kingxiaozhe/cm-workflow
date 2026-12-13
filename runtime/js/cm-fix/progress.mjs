@@ -51,9 +51,9 @@ export function fixProgress(status,config={},authorization={}){
     const missing=named.filter(module=>!covered.includes(module)),extra=covered.filter(module=>!named.includes(module));
     return {...result,current:'诊断模块与走查声明对不上',blocker:stage,requiresUser:true,
       nextAction:missing.length&&!extra.length
-        ?`诊断点名的模块 ${missing.join('、')} 不在走查声明里：原 run 可用 prepare_walkthrough_module_correction（--allow-walkthrough-module-correction）把它们补进一个已有走查流程，不必取消重建；步骤见 references/walkthrough-module-correction.md。`
+        ?`诊断点名的模块 ${missing.join('、')} 不在走查声明里：首次诊断刚完成时，原 run 可用 prepare_walkthrough_module_correction（--allow-walkthrough-module-correction）把它们补进一个已有走查流程，不必取消重建；先跑只读预览确认资格，步骤见 references/walkthrough-module-correction.md。`
         :extra.length&&!missing.length
-          ?`走查声明的模块 ${extra.join('、')} 没有出现在诊断里：原 run 可用 prepare_diagnosis_module_correction（--allow-diagnosis-module-correction）把诊断模块补齐到走查声明，不必取消重建；步骤见 references/js-host.md。`
+          ?`走查声明的模块 ${extra.join('、')} 没有出现在诊断里：首次诊断刚完成时，原 run 可用 prepare_diagnosis_module_correction（--allow-diagnosis-module-correction）把诊断模块补齐到走查声明，不必取消重建；先跑只读预览确认资格，步骤见 references/js-host.md。`
           :'诊断模块与走查声明互有出入，原 run 内没有更正入口：核对诊断后取消本运行，用改好的走查配置新建运行。'};
   }
   if(status.executionActive===true)return {...result,current:'当前操作正在执行',nextAction:'等待当前操作结果，不重发或申请续审。'};

@@ -140,6 +140,7 @@ export function publishFixDossier({specsRoot,configuration,status,registeredAt,f
     +(status.testTypeCorrection?section('测试纯类型更正（原红灯保持历史版本）',status.testTypeCorrection):'')
     +section('修前基线、修后及审后回归',{baseline:status.baseline,regression:status.regression,postReviewRegression:status.postReviewRegression})
     +(status.walkthrough?section('按声明波及面进行的关键流程走查',status.walkthrough):'')
+    +(status.walkthroughModuleCorrection?section('走查模块补正（原配置保持不变）',status.walkthroughModuleCorrection):'')
     +section('Learning',{application:status.learning,retrospective:status.retrospective,writeback:status.learningWriteback??null})
     +section('独立审查与原N5门禁',{handoff:status.handoff,finalReview:status.finalReview,n5:status.n5,
       ...(status.finalReviewRecovery?{finalReviewRecovery:status.finalReviewRecovery}:{})})

@@ -229,7 +229,8 @@ test('walkthrough module correction: the corrected run takes a later command cor
  const corrected=applyWalkthroughModuleCorrection(f.options.configuration,f.owner.status().walkthroughModuleCorrection).walkthrough;
  const ran={...corrected,flows:corrected.flows.map(flow=>({...flow,command:[...flow.command,'--config','app/package.json']}))};
  assert.equal(f.state().records.find(row=>row.id==='fix-walkthrough-intent').payload.configurationDigest,digest(ran));
- f.owner.publishDossier();
+ const archived=f.owner.publishDossier(),dossier=fs.readFileSync(path.isAbsolute(archived.dossier.path)?archived.dossier.path:path.join(f.specsRoot,archived.dossier.path),'utf8');
+ assert.match(dossier,/走查模块补正（原配置保持不变）/,'the closeout dossier records why the walked modules differ from the stored configuration');assert(dossier.includes(REASON));
  const finished=f.owner.finish({authorized:true});assert.equal(finished.stage,'completed');assert.equal(finished.completionEligible,true);
  assert.equal(f.reopen().status().stage,'completed');assert.equal(f.owner.completionEvidence().identity.runId,f.options.identity.runId);
  assert.deepEqual(f.state().records.slice(0,before.records.length),before.records);assert.deepEqual(f.state().fingerprints,before.fingerprints);

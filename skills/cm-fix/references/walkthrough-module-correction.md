@@ -60,7 +60,7 @@
 
 4. 移除本次准备字段和 `--allow-walkthrough-module-correction`，按当前阶段继续原流程。后续走查、交接证据、
    档案和收尾都读补正后的走查声明；之后若需要 [Jest 配置发现更正](command-correction.md)，它以补正后的配置为基准。
-   `status.walkthroughModuleCorrection` 保留本次补正的完整记录。
+   `status.walkthroughModuleCorrection` 保留本次补正的完整记录，收尾档案里也有同名小节。
 
 ## 停止条件
 
