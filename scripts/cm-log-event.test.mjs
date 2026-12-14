@@ -248,3 +248,32 @@ test('diagnostic rows keep the pointer and default run routing unchanged',()=>{
       write('cm-prd','spec_approval',{runId:'prd-old-run',data:{diagnostic:false}})])assert.equal(refused.status,2);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+// 回归点：PATH 上第一个 node 是版本管理垫片（volta、asdf）时，垫片再起一层真 node，
+// 写日志的进程不再是 python 适配器的直接子进程，每次写入都报「require the platform lock adapter」（MGT 2026-12 反馈）。
+test('regression: a node shim on PATH that starts the real node as its child no longer breaks log writes',{skip:process.platform==='win32'},()=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-log-shim-')));
+  try{
+    const project=path.join(root,'project'),specs=path.join(root,'specs'),bin=path.join(root,'bin');
+    for(const dir of [project,specs,bin])fs.mkdirSync(dir);
+    // Not `exec`: the real node becomes the shim's child, as volta does.
+    fs.writeFileSync(path.join(bin,'node'),`#!/bin/sh\n"${process.execPath}" "$@"\nexit $?\n`,{mode:0o755});
+    const base={...process.env,CM_WORKFLOW_LOG_HOME:path.join(root,'logs'),PATH:bin+path.delimiter+process.env.PATH};
+    delete base.CM_NODE_BIN;
+    const args=event=>[pythonWriter,'--workflow','cm-fix','--event',event,'--runtime','codex','--project-root',project,'--specs-dir',specs,'--detail',event];
+    const run=(event,env)=>spawnSync(process.env.CM_PYTHON_BIN||'python3',args(event),{encoding:'utf8',env});
+    const written=run('run_start',base);
+    assert.equal(written.status,0,written.stderr);
+    assert.equal(fs.readFileSync(path.join(specs,'运行日志.jsonl'),'utf8').trim().split('\n').length,1);
+    const status=spawnSync(process.env.CM_PYTHON_BIN||'python3',[pythonWriter,'--status-only','--specs-dir',specs,'--status-json',
+      JSON.stringify({claim:true})],{encoding:'utf8',env:base});
+    assert.doesNotMatch(status.stderr,/status_lock_required/,'the status projection shares the same parent check');
+    // An explicit CM_NODE_BIN is used as given; pointing it at the shim reproduces the failure and the message says why.
+    const refused=run('progress',{...base,CM_NODE_BIN:path.join(bin,'node')});
+    assert.notEqual(refused.status,0);
+    assert.match(refused.stderr,/require the platform lock adapter/);
+    assert.match(refused.stderr,/shim/);assert.ok(refused.stderr.includes(process.execPath),refused.stderr);
+    assert.match(refused.stderr,/CM_NODE_BIN/);
+    assert.equal(fs.readFileSync(path.join(specs,'运行日志.jsonl'),'utf8').trim().split('\n').length,1,'the refused write appended nothing');
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
