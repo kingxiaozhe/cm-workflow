@@ -111,6 +111,10 @@ export const REVIEWER_PROVIDER_FAILURES=Object.freeze({
   reviewer_model_not_found:'reviewer_model_not_found',reviewer_prompt_too_long:'reviewer_prompt_too_long',
   reviewer_api_error:'reviewer_api_error',
   provider_failed:'reviewer_provider_failed',incomplete_result:'reviewer_exited',
+  // The CLI exited with an error code before any review content (worker-claude.mjs,
+  // worker-codex.mjs). Older records of the same situation keep the code they
+  // were written with (incomplete_result, unexpected_event, ...).
+  process_failed_on_start:'reviewer_process_failed_on_start',
   missing_init:'reviewer_stream_unrecognized',unexpected_event:'reviewer_stream_unrecognized',
   invalid_event:'reviewer_stream_unrecognized'});
 // Reviewer boundary exits (unexpected_tool_or_content). The Claude worker appends
@@ -162,6 +166,41 @@ export function reviewerGoneWithoutResult(observation){
   let stream;try{stream=eventStream(observation.events,new Set());}catch{return false;}
   if(r.code==='spawn_failed')return observation.events.length===0;
   return stream.close!==null&&stream.close.timed_out===false&&(r.code==='invalid_output_json'||!stream.hasResult);
+}
+// External-model and execution-policy reviews. Their worker always runs under a
+// reconciliation control (review-reconciliation.mjs): it reports process_closed
+// only after it awaited its owned process group, and process_cleanup_unknown
+// otherwise. So a journaled close that was not a timeout is the same local stop
+// evidence a receipt carries, and with no final message there is no conclusion a
+// receipt could still deliver. Nothing a person says enters this decision.
+// Stays unknown, as before: timeouts, any final message, a boundary exit that may
+// have run a tool (or a record too old to tell), cleanup uncertainty, an invalid
+// observation, and every code outside the classes ordinary reviews already
+// redispatch or abandon. spawn_failed counts only with no event at all.
+const GONE_CLOSED=new Set(['prompt_write_failed','output_limit','invalid_output_json','thread_mismatch','cli_diagnostic']);
+export function externalReviewerGoneWithoutResult(observation,provider){
+  const r=observation?.result;
+  if(r?.status!=='failed'||typeof r.code!=='string')return false;
+  if(r.code==='spawn_failed')return Array.isArray(observation.events)&&observation.events.length===0;
+  let stream;try{stream=eventStream(observation.events,new Set());}catch{return false;}
+  if(stream.close===null||stream.close.timed_out!==false||stream.hasResult||stream.terminal==='turn.completed')return false;
+  if(Object.hasOwn(REVIEWER_PROVIDER_FAILURES,r.code)||GONE_CLOSED.has(r.code))return true;
+  const exit=reviewerBoundaryExit(r.code);
+  return provider==='claude'&&exit!==null&&exit.check!==null&&ABANDONABLE_CHECKS.has(exit.check)&&stream.terminal===null;
+}
+// The shape of a reviewer that failed while starting: only startup events, then
+// the process exited by itself with an error code. Presentation only (it words
+// the reason for records written before process_failed_on_start existed).
+const START_FAILURE_CODES=new Set(['process_failed_on_start','incomplete_result','unexpected_event','invalid_event','missing_init']);
+export function reviewerStartFailure(observation){
+  const r=observation?.result;
+  if(r?.status!=='failed'||!START_FAILURE_CODES.has(r.code)||!Array.isArray(observation.events))return null;
+  let stream;try{stream=eventStream(observation.events,new Set());}catch{return null;}
+  const close=stream.close;
+  if(close===null||close.timed_out!==false||stream.hasResult||stream.terminal!==null)return null;
+  if(!Number.isInteger(close.exit_code)||close.exit_code===0||close.signal!==null)return null;
+  if(!observation.events.every(e=>['thread.started','turn.started','process_closed'].includes(e?.event)))return null;
+  return {exitCode:close.exit_code,started:stream.thread!==null};
 }
 // A complete answer that breaks the written verdict contract can never become a
 // receipt. It is retried under the same budget and its exact code is kept.

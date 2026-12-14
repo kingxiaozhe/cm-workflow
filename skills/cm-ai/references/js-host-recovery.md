@@ -176,7 +176,8 @@ Claude 诊断只做回环请求捕获，`stopped_by_probe` 表示诊断自身终
 审查 CLI 没调用工具、没给结论就失败且进程已退出时（未登录 `reviewer_auth_failed`、额度 `reviewer_billing_error`、
 限流 `reviewer_rate_limited`、服务端错误或过载 `reviewer_server_error`、模型不存在 `reviewer_model_not_found`、
 模型拒收过长的审查输入 `reviewer_prompt_too_long`（原样重派不会成功：`pendingAction` 为 `none`，`advance`/`decision` 不再重派，`reason` 给出缩小范围后重开的出路）、其他 API 错误 `reviewer_api_error`、进程报告失败 `reviewer_provider_failed`、没有 init 或无法识别的事件
-`reviewer_stream_unrecognized`、没有结论就退出 `reviewer_exited`），记录新的 `failed` 结果并停在
+`reviewer_stream_unrecognized`、没有结论就退出 `reviewer_exited`、只有启动事件或一个事件都没有就自己以非 0 退出码退出
+`reviewer_process_failed_on_start`（常见原因：模型名、登录或网关、启动参数）），记录新的 `failed` 结果并停在
 `pending_review/review_provider_failed`，`reason` 以类别开头并写明先登录还是等待；处理后按超时同样的方式恢复重派。
 结果另带结构化字段 `reviewFailure`（同一类别，如 `reviewer_rate_limited`），驾驶员和提醒按它判断，不解析 `reason` 文字。
 Codex 审查返回 429／Too Many Requests／rate limit 时同样记为 `reviewer_rate_limited`（只记类别，不存原始报错）。
@@ -229,7 +230,7 @@ Codex 审查返回 429／Too Many Requests／rate limit 时同样记为 `reviewe
 
 ### 每轮无结论重派
 
-**v2：**自动可重试结束仍在原 attempt 普通 `advance`；状态要求 `abandon_review` 时先核对旧进程已停，带固定 wire target 显式发送，然后 `advance` 自动派发新绑定的 fresh Review。共用本节预算，不传旧审查/放弃旗标。外部模型/执行策略需对账的状态只用已支持的 version 2 `reconcile_review` 与目标；无可用回执时保留 unknown，不能把它当未调用。预算用尽后的 supersede 在 v2 未开放。
+**v2：**自动可重试结束仍在原 attempt 普通 `advance`；状态要求 `abandon_review` 时先核对旧进程已停，带固定 wire target 显式发送，然后 `advance` 自动派发新绑定的 fresh Review。共用本节预算，不传旧审查/放弃旗标。外部模型/执行策略需对账的状态只用已支持的 version 2 `reconcile_review` 与目标；无可用回执时，只有审查进程已证明退出且没有最终消息的结束可以 `abandon_review`（见本节末），其余保留 unknown，不能把它当未调用。预算用尽后的 supersede 在 v2 未开放。
 
 一轮审查（attempt）最多无结论重派 **2 次**，单独计数，不算两轮审查轮次，也不占调用与 effect 名额；重派只在本轮没有接收任何结论时发生，所以不会出现第三份结论。三种来源共用这 2 次：
 
@@ -255,7 +256,12 @@ worker 已证明审查进程退出、又没有结论的中断，`pendingAction` 
 不读进程表、不执行任何外部程序。判不明时各调用方按原来的错误码记：审查进程为 `process_cleanup_unknown`，
 provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup_failed`。开发进程与检查/QA 命令在这一步之前已记下的失败原因（如超时、限流）优先保留；审查进程不同：清理判不明时一律记 `process_cleanup_unknown`，覆盖此前的限流等原因，因为写入方是否已停没有证据时不能按限流去自动重派。
 
-外部模型与执行策略的审查不走以上出口：流里有回执就先 `reconcile_review` 对账采纳；没有回执宿主无法证明旧调用已停，`abandon_review`／`abandon_effect` 拒绝为 `external_review_reconciliation_required`，按 status 的 `reviewReconciliation.reason` 向原宿主或 provider 核对。
+外部模型与执行策略的审查不走以上出口，只有两条：
+
+- 运行存档里有这次调用的回执：`pendingAction: reconcile_review`，对账采纳。
+- 结果记录里有非超时的 `process_closed`、没有最终消息、存档里没有回执：这类 worker 总是等到自己的进程组关闭才报告 `process_closed`，宿主已有旧调用停止的证据，也没有结论可对账。`pendingAction: abandon_review`，`reason` 以 `review_process_exited:` 开头；确认审查 CLI 能正常回答后显式 `abandon_review`（留痕，原调用保留为 `abandoned`），再 `advance` 重派，与本节共用每轮 2 次。适用的失败码与普通审查放行的一致（上文的可重试类别、`output_limit`、`prompt_write_failed`、`thread_mismatch`、`cli_diagnostic`、无最终消息的 `invalid_output_json`、带摘要且不可能执行过工具的 Claude 越界退出、没有任何事件的 `spawn_failed`）。
+
+其余情况（超时结束、没有观测到进程关闭、`process_cleanup_unknown`、已收到最终消息、可能执行过工具或旧记录分不清原因的越界退出、事件流不合法、在途审查、2 次已用完）仍为 `unknown`，`abandon_review`／`abandon_effect` 拒绝为 `external_review_reconciliation_required`（2 次用完为 `review_abandon_budget_exhausted`）。此时 `reason` 不再指向做不了的操作，直接写「交维护者」和要附的信息（runId、attempt、invocationId、providerThreadId、status 输出、存档里这次审查的记录）。审查没有被接收的结论时，status 另带 `reviewStderrTail`（审查 CLI stderr 末尾，已截断、脱敏）。同一代码根上被它挡住的新运行报 `external_prior_attempt_unresolved`，`reason` 写明是哪个运行、怎么解；完整说明见 [外部模型](../../../docs/external-models.md) 的「中断与兼容边界」。
 
 ### 已批准规格材料（第 24 步）
 

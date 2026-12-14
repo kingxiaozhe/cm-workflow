@@ -7,6 +7,7 @@ import {readFileSync} from 'node:fs';
 import {createClaudeReviewStream} from './claude-review-stream.mjs';
 import {ownedProcessCleanup} from './owned-process-cleanup.mjs';
 import {reviewResultSchemaPath} from './review-accounting-schema.mjs';
+import {createStderrTail} from './review-stderr-tail.mjs';
 
 export function claudeBaseArgs(model,effort=null) {
   if (typeof model !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(model)) throw new Error('invalid_model');
@@ -62,7 +63,7 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
   const args=claudeReviewArgs(model,effort,verification,verificationTransport,reviewAccounting);
   if (!Number.isSafeInteger(timeoutMs)||timeoutMs<1) throw new Error('invalid_timeout');
   let used=false;
-  return async (request,{signal,onEvent,onTerminal})=>{
+  return async (request,{signal,onEvent,onTerminal,onStderrTail})=>{
     if (process.platform==='win32') return {status:'blocked',code:'unsupported_process_cleanup'};
     if (used) return {status:'blocked',code:'worker_dispatch_limit'};
     if (!claudePreflightMatches(preflight,{cwd,model,cli,effort,verification,reviewAccounting})) {
@@ -80,6 +81,9 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
       catch { usage.complete();resolve({status:'failed',code:'spawn_failed'});return; }
       let buffer='', bytes=0, failure=null, settled=false, timedOut=false, killTimer, pendingClose;
       let providerThread=null,providerTerminal=false,failedTerminal=false,receiptInvalid=false,failureDetail=null,diagnosticReported=false;
+      // Whether the CLI got past its startup: any assistant, user, tool or result message.
+      let reviewContent=false;
+      const stderrTail=createStderrTail();
       // Optional, body-free diagnostics are separate from the strict observation
       // receipt. Neither a callback nor its failure can change provider outcome.
       const reportDiagnostic=error=>{
@@ -92,6 +96,11 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
       const withDetail=code=>code==='unexpected_tool_or_content'&&failureDetail!==null
         ?`${code}:${JSON.stringify(failureDetail)}`:code;
       const cleanupGroup=ownedProcessCleanup(child,{killProcess});
+      // Diagnostic only; neither the callback nor its failure changes the result.
+      const reportStderrTail=()=>{
+        if(typeof onStderrTail!=='function')return;
+        try{const tail=stderrTail.finish();if(tail!==null)onStderrTail(tail);}catch{}
+      };
       const providerFailure=()=>['provider_failed','reviewer_auth_failed','reviewer_billing_error',
         'reviewer_rate_limited','reviewer_server_error','reviewer_model_not_found','reviewer_prompt_too_long','reviewer_api_error'].includes(failure);
       const mayRead=()=>failure===null||['cancelled','timeout'].includes(failure)
@@ -123,6 +132,7 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
         if (!mayRead() || !line.trim()) return;
         try {
           const message=JSON.parse(line);
+          if(['assistant','user','result','tool_progress'].includes(message?.type))reviewContent=true;
           if(failedTerminal){stop('unexpected_event');return;}
           // A synthetic assistant error is not a provider terminal. Only the
           // original session's actual CLI result can attest a failed turn.
@@ -149,7 +159,8 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
       };
       signal.addEventListener('abort',abort,{once:true});
       if (signal.aborted) abort();
-      child.stderr.resume(); // Do not persist provider diagnostics or authentication material.
+      // Only a bounded, redacted tail is kept, and only for a failed result (review-stderr-tail.mjs).
+      child.stderr.on('data',chunk=>{try{stderrTail.push(chunk);}catch{}});
       child.stdout.setEncoding('utf8');
       child.stdout.on('data',chunk=>{
         if (settled || !mayRead()) return;
@@ -170,17 +181,23 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
         if(verification||typeof onTerminal==='function')try{await cleanupGroup();}catch{failure='process_cleanup_unknown';}
         usage.complete();
         onEvent({event:'process_closed',exit_code:code,signal:exitSignal,timed_out:timedOut});
-        if(failure==='process_cleanup_unknown'){resolve({status:'failed',code:failure});return;}
+        if(failure==='process_cleanup_unknown'){reportStderrTail();resolve({status:'failed',code:failure});return;}
         if(!receiptInvalid&&typeof onTerminal==='function'&&(failure===null||['cancelled','timeout'].includes(failure))){
           try{onTerminal(stream.finish());}catch{}
         }
         else if(!receiptInvalid&&typeof onTerminal==='function'&&failedTerminal&&providerFailure())onTerminal({status:'failed',code:'provider_failed'});
         if (signal.aborted) {resolve({status:'cancelled',code:'cancelled'});return;}
         if (failure || code!==0 || exitSignal!==null) {
-          resolve({status:'failed',code:withDetail(failure??'incomplete_result')});return;
+          reportStderrTail();
+          // The CLI exited by itself with an error code before any review content:
+          // a startup failure (model, login or gateway, arguments), not an
+          // unrecognized stream. Killed, timed out or later failures keep their code.
+          const startFailed=!timedOut&&Number.isInteger(code)&&code!==0&&exitSignal===null&&!reviewContent
+            &&(failure===null||['unexpected_event','invalid_event','missing_init'].includes(failure));
+          resolve({status:'failed',code:startFailed?'process_failed_on_start':withDetail(failure??'incomplete_result')});return;
         }
         try {resolve(stream.finish());}
-        catch(error){reportDiagnostic(error);resolve({status:'failed',code:error.code??'incomplete_result'});}
+        catch(error){reportDiagnostic(error);reportStderrTail();resolve({status:'failed',code:error.code??'incomplete_result'});}
         };
         // Leader close does not prove group cleanup: redirected descendant pipes may close early.
         if (!killTimer) pendingClose();

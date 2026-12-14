@@ -27,7 +27,7 @@ import { reviewResult,reviewReceipt,boundReviewText,reviewPaths } from './review
 import { checkCompletion } from './gate-bridge.mjs';
 import { runnerPayload,runnerPayloadV3,readRunnerHistory,attemptBaseline,boundRunnerRecord,
   MAX_AI_JOINED_HOSTS,controlledState,stageAllowed,effectSlotFree,reviewTimeoutTransition,validateTaskLearningReviewPackage,
-  reviewRetrySpent,abandonableReviewResult,developBudget,developBudgetExhausted,verificationBlockCount,developmentReworkBinding,applyDevelopmentRework,
+  reviewRetrySpent,abandonableReviewResult,externalAbandonableReviewOutcome,developBudget,developBudgetExhausted,verificationBlockCount,developmentReworkBinding,applyDevelopmentRework,
   MAX_REVIEW_REDISPATCHES,REVIEW_RETRY_CODES,reviewRedispatchCount,reviewRedispatchable,reviewRedispatchExhausted,REVIEW_REDISPATCH_LIMIT_CODE,reviewRedispatchLimitReason,reviewRedispatchStopReason,reviewAbandonRefusal,
   completionBlockCount,completionRetriesExhausted,completionReworkBinding,applyCompletionRework,supersededReviewPayload,bootstrapReviewRecoverable,protectedDevelopScope,protectedScopeBlockReason,
   developTimeoutBasis,developTimeoutEffect,developTimeoutState,DEVELOP_CALL_TIMEOUT_REASON,
@@ -49,7 +49,8 @@ import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revi
 import {readProcessStartTime,inspectWorkerGroup} from './worker-process-identity.mjs';
 import {recoverRunnerCommitImage} from './task-commit.mjs';
 import {commitRunnerFixture} from './task-commit.mjs';
-import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure} from './provider-review-observation.mjs';
+import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure,reviewerStartFailure} from './provider-review-observation.mjs';
+import {validStderrTail} from './review-stderr-tail.mjs';
 import {attachCmAiTaskLearningApplicationEvidence,attachCmAiTaskLearningEvidence,
   readCmAiTaskLearningApplication} from './cm-ai-context-refresh.mjs';
 import {readCmAiProjectLearningWriteback,writeCmAiProjectLearning} from './cm-ai-learning-writer.mjs';
@@ -136,6 +137,7 @@ const REVIEW_FAILURE_HINTS=Object.freeze({
   reviewer_provider_failed:'审查进程报告失败且没有结论；核对审查 CLI 后恢复原 run 重派本轮审查',
   reviewer_exited:'审查进程没有给出结论就退出；核对审查 CLI 能否正常运行后恢复原 run 重派本轮审查',
   reviewer_stream_unrecognized:'审查 CLI 输出了无法识别的事件（常见于 CLI 升级）；核对 CLI 版本后恢复原 run 重派本轮审查',
+  reviewer_process_failed_on_start:'审查进程启动后没有产生任何审查内容就以非 0 退出码退出（启动失败）。常见原因：审查模型名在当前登录或网关下不可用、审查 CLI 未登录或没有走网关、启动参数不被当前 CLI 版本接受；用审查的同一环境手工跑一次审查 CLI 确认能正常回答后，恢复原 run 重派本轮审查',
   contradictory_verdict:'审查结论与 finding 等级矛盾：approved 不能带 P0–P2，changes_requested 至少要有一条 P0–P2；本轮结论作废并重派',
   invalid_finding_path:'审查 finding 的 path 不在 examinedPaths 或 handoff 路径内；本轮结论作废并重派',
   missing_material:'审查没有原样复制 examinedPaths；本轮结论作废并重派',
@@ -443,11 +445,41 @@ export function createTaskRunner(options) {
   const laterOptions=(evidence=null)=>({deliveries:laterDeliveries,after:reviewedAt(),fixTime:fixTime(evidence)});
   let publication;
   let pendingReconciliation=null;
+  const strictRun=Boolean(metadata.externalModels||metadata.executionPolicy);
   // Replay decides; this only reports an exit abandonReview would accept.
   function reviewResultAbandonable(){
-    return !(metadata.externalModels||metadata.executionPolicy)&&invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&!restored?.pending
-      &&abandonableReviewResult({state,attempt,cache:[...cache.values()],calls,reviewInvocation},reviewers[0].contexts[attempt-1],reviewRedispatchRecords());
+    if(!(invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&!restored?.pending))return false;
+    // External-model and execution-policy runs: replay alone decides (a reviewer
+    // process proven gone with no final message, and no receipt journaled for it).
+    if(strictRun)return externalAbandonableReviewOutcome(reviewInvocation?.result)
+      &&readRunnerHistory(journal,metadata,3).reviewResultAbandon!==null;
+    return abandonableReviewResult({state,attempt,cache:[...cache.values()],calls,reviewInvocation},reviewers[0].contexts[attempt-1],reviewRedispatchRecords());
   }
+  // The proven-gone end of an external review whose round has no redispatch left.
+  const externalReviewExitSpent=()=>Boolean(strictRun&&invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&!restored?.pending
+    &&externalAbandonableReviewOutcome(reviewInvocation?.result)&&[...cache.values()].at(-1)?.effect.kind==='review'
+    &&reviewRedispatchCount([...cache.values()],calls,attempt,reviewers[0].contexts[attempt-1],reviewRedispatchRecords())>=MAX_REVIEW_REDISPATCHES);
+  // What to hand a maintainer when this run has no operation left.
+  const maintainerHandoff=()=>{
+    const binding=reviewInvocation?.registration?.binding;
+    return `交维护者处理，并附上：runId ${config.identity.runId}、attempt ${attempt}`
+      +(binding?`、invocationId ${binding.invocationId}`:'')+(reviewInvocation?.started?`、providerThreadId ${reviewInvocation.started}`:'')
+      +'、本次 status 输出，以及运行存档 state.json 里这次审查的 review-invocation-registered／started／result 记录。保留本 run 和 journal，不要删存档、换 runId 或重派。';
+  };
+  function externalReviewExitReason(){
+    const observation=reviewInvocation.result.observation,close=observation.events.find(event=>event?.event==='process_closed');
+    const start=reviewerStartFailure(observation),original=String(observation.result.code).split(':')[0];
+    const used=reviewRedispatchCount([...cache.values()],calls,attempt,reviewers[0].contexts[attempt-1],reviewRedispatchRecords());
+    return 'review_process_exited: 审查进程已经退出（'+(close?`退出码 ${close.exit_code??'无'}${close.signal?`、信号 ${close.signal}`:''}，不是超时`:'进程没有启动')
+      +`；原结果 ${original}），没有最终消息，也没有可对账的回执；`
+      +(close?'审查 worker 已确认它的进程组关闭，所以不需要对账。':'没有审查进程在运行，所以不需要对账。')
+      +(start?'只有启动事件就以非 0 退出码退出，多半是启动失败，常见原因：审查模型名在当前登录或网关下不可用、审查 CLI 未登录或没有走网关、启动参数不被当前 CLI 版本接受。':'')
+      +(typeof reviewInvocation.result.stderrTail==='string'?'审查 CLI 的 stderr 末尾（已截断、脱敏）见 reviewStderrTail。':'')
+      +`出口：先用审查的同一环境手工跑一次审查 CLI，确认能正常回答；再发送 abandon_review（单行 reason）留痕放弃这次调用，然后 advance 重派本轮审查。`
+      +`本轮无结论重派最多 ${MAX_REVIEW_REDISPATCHES} 次，已用 ${used} 次；用完后本运行没有其他可执行的操作。`;
+  }
+  const externalReviewExitSpentReason=()=>`review_abandon_budget_exhausted: 本轮独立审查已无结论重派 ${MAX_REVIEW_REDISPATCHES} 次，不能再放弃重派；`
+    +`外部模型或执行策略运行没有作废旧证据后新建运行的入口，当前没有可执行的恢复操作。${maintainerHandoff()}`;
   // V5 (A34): review-redispatch records of this round (written by abandon_review).
   function reviewRedispatchRecords(){
     return journal?.filter(row=>row.payload.type==='review-redispatch'&&row.payload.attempt===attempt).length??0;
@@ -723,10 +755,14 @@ export function createTaskRunner(options) {
     if((metadata.externalModels||metadata.executionPolicy)&&!busy&&!poisoned&&invocationMode&&store&&reviewInvocation?.registration
       &&(available||current.state==='unknown'&&reviewInvocation.result?.reconciliationRequired!==false)){
       const binding=reviewInvocation.registration.binding;
+      // Only exits that exist are named: reconcile a saved receipt, abandon a
+      // reviewer process proven gone, or (nothing left) hand over to a maintainer.
       current=freeze({...current,reviewReconciliation:{invocationId:binding.invocationId,requestDigest:binding.requestDigest,
         provider:reviewers[0].provider,providerThreadId:reviewInvocation.started,available},
         reason:available?'原调用的终态与本地清理收据已保存；使用 reconcile_review 接纳证据，此操作不派发模型。'
-          :'缺少原调用的可信终态或本地清理证据。保留本 run、attempt、journal 和快照；按 invocationId / providerThreadId 向原宿主或 provider 核对结果及终止状态，并确认本地后代已退出。当前适配器没有远端状态查询入口，人工说明、PID 消失或重启均不能解锁；不要删 journal、换 runId 或重派。'});
+          :current.abandonableReviewResult===true?externalReviewExitReason()
+          :externalReviewExitSpent()?externalReviewExitSpentReason()
+          :`缺少原调用的可信终态或本地清理证据：宿主不能证明原审查调用已停止，人工说明、PID 消失或重启均不能解锁。当前没有可执行的恢复操作（适配器也没有远端状态查询入口）。${maintainerHandoff()}`});
     }
     if(!busy&&!poisoned)try{publishRegisteredReview(true);}
     catch{return freeze({...current,code:'review_publication_required',
@@ -1113,6 +1149,11 @@ export function createTaskRunner(options) {
     const expectation={request,developerThreadId:invocationConfig.developerThreadId,
       excludedThreadIds:reviewExclusions(liveInvocation(),calls,developer.contextId)};
     const events=[];let started=null,sealed=false,invalid=false,invalidReject;
+    // Diagnostic only: the worker's bounded, redacted stderr tail for a result
+    // with no accepted verdict. It never changes the outcome or the next step.
+    let stderrTail=null;
+    const onStderrTail=value=>{try{if(!sealed&&stderrTail===null&&validStderrTail(value))stderrTail=value;}catch{}};
+    const tail=()=>stderrTail===null?{}:{stderrTail};
     let capturedReceipt=null,receiptConflict=false,captureOpen=true,adapterDone;
     const adapterFinished=new Promise(resolve=>{adapterDone=resolve;});
     const onReconciliation=raw=>{
@@ -1167,7 +1208,7 @@ export function createTaskRunner(options) {
           new Promise((resolve,reject)=>queueMicrotask(()=>{
             try{
               need(!localController.signal.aborted,'cancelled');
-              const returned=adapter.run(request,{signal:localController.signal,onEvent,...((metadata.externalModels||metadata.executionPolicy)?{onReconciliation}:{})});
+              const returned=adapter.run(request,{signal:localController.signal,onEvent,onStderrTail,...((metadata.externalModels||metadata.executionPolicy)?{onReconciliation}:{})});
               if(types.isPromise(returned)){
                 const supported=Object.getPrototypeOf(returned)===promisePrototype&&!Object.hasOwn(returned,'constructor');
                 const observed=observePromise(returned,supported?value=>{adapterDone();resolve(value);}:ignorePromiseResult,
@@ -1190,13 +1231,13 @@ export function createTaskRunner(options) {
           const recorded=observation({status:'failed',code:'timeout'});
           fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'timed_out',
             observation:recorded,inspection:inspectProviderReview(JSON.stringify(recorded),JSON.stringify(expectation)),
-            reconciliationRequired:Boolean((metadata.externalModels||metadata.executionPolicy))||hasProviderReviewResult(recorded.events)};
+            reconciliationRequired:Boolean((metadata.externalModels||metadata.executionPolicy))||hasProviderReviewResult(recorded.events),...tail()};
         }
         else if(state==='cancelled'){fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'cancelled',
           observation:observation({status:'cancelled',code:'cancelled'}),inspection:null,reconciliationRequired:true};}
         else {
           const recorded=observation({status:'failed',code:failureCode(error)}),inspection=inspectProviderReview(JSON.stringify(recorded),JSON.stringify(expectation));
-          fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'unknown',observation:recorded,inspection,reconciliationRequired:true};
+          fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'unknown',observation:recorded,inspection,reconciliationRequired:true,...tail()};
         }
         persist('review-invocation-result',fields);const result=resultView(fields);
         const retry=reviewTimeoutTransition(result,[...cache.values()],attempt,calls.slice(0,-1),contextId);
@@ -1220,7 +1261,7 @@ export function createTaskRunner(options) {
           text(providerResult.code);need(providerResult.code.length<=256);}
       }catch(error){
         const recorded=observation({status:'failed',code:failureCode(error)}),inspection=inspectProviderReview(JSON.stringify(recorded),JSON.stringify(expectation));
-        const fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'unknown',observation:recorded,inspection,reconciliationRequired:true};
+        const fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'unknown',observation:recorded,inspection,reconciliationRequired:true,...tail()};
         persist('review-invocation-result',fields);const result=resultView(fields);
         Object.assign(call,{terminal:'unknown',resultDigest:digest(result)});reviewInvocation=json({registration,started,result});
         halt('unknown',inspection.code??'reconciliation_required');return;
@@ -1229,7 +1270,7 @@ export function createTaskRunner(options) {
       // the verdict contract, ends in a new explicit retryable result.
       const reviewerFailed=(recorded,failure)=>{
         const fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:'failed',observation:recorded,
-          inspection:failure,reconciliationRequired:Boolean((metadata.externalModels||metadata.executionPolicy))};
+          inspection:failure,reconciliationRequired:Boolean((metadata.externalModels||metadata.executionPolicy)),...tail()};
         persist('review-invocation-result',fields);const result=resultView(fields);
         const retry=reviewTimeoutTransition(result,[...cache.values()],attempt,calls.slice(0,-1),contextId);
         Object.assign(call,{terminal:retry?'failed':'unknown',resultDigest:digest(result)});reviewInvocation=json({registration,started,result});
@@ -1260,7 +1301,8 @@ export function createTaskRunner(options) {
       if(failure){reviewerFailed(recorded,failure);return;}
       const fields={effectId,invocationId:request.invocationId,dispatchAt,outcome:observed?'observed':inspection.code==='transport_timeout'?'timed_out':'unknown',
         observation:recorded,inspection,reconciliationRequired:!observed
-          &&(Boolean((metadata.externalModels||metadata.executionPolicy))||inspection.code!=='transport_timeout'||hasProviderReviewResult(recorded.events))};
+          &&(Boolean((metadata.externalModels||metadata.executionPolicy))||inspection.code!=='transport_timeout'||hasProviderReviewResult(recorded.events)),
+        ...(observed?{}:tail())};
       persist('review-invocation-result',fields);const result=resultView(fields);
       const retry=reviewTimeoutTransition(result,[...cache.values()],attempt,calls.slice(0,-1),contextId);
       Object.assign(call,{terminal:observed?'succeeded':retry?'failed':'unknown',resultDigest:digest(observed?inspection.review:result)});
@@ -2122,7 +2164,13 @@ export function createTaskRunner(options) {
   };
   const abandonReview=raw=>{
     try{
-      need(!(metadata.externalModels||metadata.executionPolicy),'external_review_reconciliation_required');
+      // External-model and execution-policy runs: the only abandonable review is
+      // the checkpointed end of a reviewer process proven gone (see status).
+      if(strictRun&&!reviewResultAbandonable()){
+        if(externalReviewExitSpent())throw Object.assign(new Error('review_abandon_budget_exhausted'),
+          {code:'review_abandon_budget_exhausted',reason:externalReviewExitSpentReason().slice('review_abandon_budget_exhausted: '.length)});
+        need(false,'external_review_reconciliation_required');
+      }
       // V5 (A34): the operator confirms the spent block's reviewer stopped; this
       // journals the round's second no-result redispatch (no dispatch here).
       if(state==='blocked'&&reviewRedispatchLive()){
@@ -2182,7 +2230,7 @@ export function createTaskRunner(options) {
       ({state,code,sequence,reviewInvocation}=recovered);calls.push(...recovered.calls.slice(calls.length));
       publication=privateStatus();return status();
     }catch(error){return freeze({outcome:'rejected',code:error.code??'review_abandon_unavailable',
-      ...(error.code==='review_abandon_budget_exhausted'?{reason:`本轮独立审查已无结论重派 ${MAX_REVIEW_REDISPATCHES} 次，不能再放弃重派；在途审查可用 abandon_effect 作废本运行后 --supersede-reviewed-evidence 新建运行。`}
+      ...(error.code==='review_abandon_budget_exhausted'&&!strictRun?{reason:`本轮独立审查已无结论重派 ${MAX_REVIEW_REDISPATCHES} 次，不能再放弃重派；在途审查可用 abandon_effect 作废本运行后 --supersede-reviewed-evidence 新建运行。`}
         :typeof error.reason==='string'?{reason:error.reason}:{})});}
   };
   const reconcileReview=raw=>{
