@@ -263,6 +263,8 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 其余情况（超时结束、没有观测到进程关闭、`process_cleanup_unknown`、已收到最终消息、可能执行过工具或旧记录分不清原因的越界退出、事件流不合法、在途审查、2 次已用完）仍为 `unknown`，`abandon_review`／`abandon_effect` 拒绝为 `external_review_reconciliation_required`（2 次用完为 `review_abandon_budget_exhausted`）。此时 `reason` 不再指向做不了的操作，直接写「交维护者」和要附的信息（runId、attempt、invocationId、providerThreadId、status 输出、存档里这次审查的记录）。审查没有被接收的结论时，status 另带 `reviewStderrTail`（审查 CLI stderr 末尾，已截断、脱敏）。同一代码根上被它挡住的新运行报 `external_prior_attempt_unresolved`，`reason` 写明是哪个运行、怎么解；完整说明见 [外部模型](../../../docs/external-models.md) 的「中断与兼容边界」。
 
+例外：宿主中途退出、结果没进存档的**在途 Claude 审查**（适配器 `claude-review-adapter`，存档最后一条是本次调用的 registered／started，没有结果与收据），宿主读进程表确认没有任何带 CM 审查参数的 Claude 进程后，`abandon_review` 放行（v2 带此前 status 的 `controlTarget` 作 `expectedControl`、单行 `reason`）；放弃记录带 `processProof`，随后 `advance` 重派一轮新审查，占每轮 2 次无结论重派的一次。还有这类进程报 `review_process_alive`，读不了进程表报 `review_process_unverified`，存档不变。
+
 ### 已批准规格材料（第 24 步）
 
 **v2：**只读 specification 和原批准清单仍绑定同一任务。恢复只能使用本节前述已批准材料换绑入口，不因 control policy 替换 scope、任务身份或当前冻结材料。

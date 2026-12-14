@@ -1,4 +1,5 @@
 import {reviewAccountingEnabled,reviewAccountingPayload,reviewResponseRetryable,validateReviewResponses,checkReviewResponseEvidence} from './review-accounting.mjs';
+import {CLAUDE_REVIEW_SIGNATURE} from './review-process-scan.mjs';
 import {reviewPackageVersion} from './symlink-material.mjs';
 import {packageMaterialEligible,resolveCheckpointPackage} from './checkpoint-package-material.mjs';
 import {validateIntegrationRecord} from './reviewed-integration.mjs';
@@ -1435,6 +1436,15 @@ function fullEnvelope(r,index,previousDigest){
   need(r.version===1&&r.seq===index+1&&r.previousDigest===previousDigest,'runner_chain');
   const {digest:recordDigest,...body}=r;need(recordDigest===digest(body),'runner_chain');
 }
+// 在途 Claude 审查放弃记录里的进程表核对证明（见 review-process-scan.mjs）。
+function validProcessProof(value){
+  try{
+    shape(value,['version','method','signature','matches','checkedAt']);
+    return value.version===1&&value.method==='process_table'&&value.matches===0
+      &&JSON.stringify(value.signature)===JSON.stringify(CLAUDE_REVIEW_SIGNATURE)
+      &&typeof value.checkedAt==='string'&&Number.isFinite(Date.parse(value.checkedAt))&&new Date(value.checkedAt).toISOString()===value.checkedAt;
+  }catch{return false;}
+}
 export function readRunnerHistory(raw,config,version=1) {
   need([1,2,3].includes(version),'runner_version');
   if(version>=2)config=json(config,LIMIT);
@@ -1827,12 +1837,20 @@ export function readRunnerHistory(raw,config,version=1) {
         result:{outcome:'abandoned',reason:p.reason,at:p.at,recordDigest:r.digest}};
       lastReview=null;
     } else if(version===3&&p.type==='review-invocation-abandoned') {
-      need(!(config.externalModels||config.executionPolicy),'external_review_reconciliation_required');
+      // 严格运行只接受带进程表核对证明的在途 Claude 审查放弃（task-runner#inFlightExternalReviewProof）：
+      // 没有结果记录、没有对账收据、存档最后一条就是本次调用的 registered/started。
+      const proven=Object.hasOwn(p,'processProof');
+      need(!(config.externalModels||config.executionPolicy)?!proven
+        :proven&&validProcessProof(p.processProof)&&!Object.hasOwn(p,'resultDigest')
+          &&registrationRecord?.payload?.binding?.adapterId==='claude-review-adapter'
+          &&['review-invocation-registered','review-invocation-started'].includes(records[index-1]?.payload?.type),
+      'external_review_reconciliation_required');
       // A38: a pending review whose no-verdict result reached the journal right
       // before the host died (no checkpoint) is abandoned like a pending one,
       // bound to that result record, which must be the record just before.
       const withResult=Object.hasOwn(p,'resultDigest');
-      shape(p,[...common,'effectId','invocationId','registeredDigest','startedDigest',...(withResult?['resultDigest']:[]),'reason','at']);
+      shape(p,[...common,'effectId','invocationId','registeredDigest','startedDigest',...(withResult?['resultDigest']:[]),'reason','at',
+        ...(proven?['processProof']:[])]);
       need(r.kind==='result'&&pending?.kind==='review'&&invocation.registration
         &&(withResult?pendingResultAbandonable()&&records[index-1]===resultRecord&&p.resultDigest===resultRecord.digest:!invocation.result)
         &&!controls.cancelled&&!controls.workflowError
