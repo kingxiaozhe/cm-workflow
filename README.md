@@ -17,6 +17,13 @@
 
 ## 最近更新
 
+**0.27.4**
+
+- **用 volta、asdf 这类 node 版本管理工具时，运行日志不再写不进去**：以前每次报 `role_log_failed`，开发卡住。现在先找到真正的 node 再启动，也可用环境变量 `CM_NODE_BIN` 指定 node 的绝对路径；任务完成门禁同样适用。
+- **Node 版本不够时，报错写明找到的是哪个 node**：附上需要的系统和 Node.js 版本、当前找到的版本和文件位置。
+- **`/cm-prd` 审查回包格式不对时，说清是哪个字段，而且不白费这次审查**：文档写全了原审查回包的格式，驾驶员启动宿主前先检查，报错写明字段、期望值和实际值，改好后重跑同一命令即可。
+- 其余改动见 [CHANGELOG](CHANGELOG.md)。
+
 **0.27.3**
 
 - **外部模型审查的进程一启动就退出时，运行不再卡死**：流程已看到审查进程退出（不是超时）、没有结论、也没有可对账的回执时，任务开发流程给出 `abandon_review`，修 bug 流程给出 `abandon_review` 或 `recover_final_review`，放弃留有记录，之后可重新审查；已卡住的旧运行升级后同样能解。启动失败单独归类为 `reviewer_process_failed_on_start`，并保留审查 CLI 报错输出的最后一小段（密钥、令牌已隐去）。被旧运行挡住的新任务，报错会写明是哪个运行、怎么解。
@@ -355,7 +362,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.3 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.4 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
