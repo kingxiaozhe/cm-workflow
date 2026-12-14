@@ -133,3 +133,51 @@ test('blocked review with no findings cannot suggest no-findings disposition',t=
   assert.equal(result.next,'keep_blocked_and_request_human_review');
   assert.equal(result.completionAuthorized,false);
 });
+
+// 回归点（MGT 2026-12 反馈）：审查方按「设计阶段窄审轮次」的 finding 格式回 r1，宿主只报 invalid_finding_shape，
+// 看不出是哪个字段、该是什么格式。现在报错带 field / expected / actual，且 actual 不带 finding 正文。
+test('regression: a refused r1 result names the field, the expected format and what was sent',t=>{
+  const {response,claim,publish,prepared}=fixture(t);claim();
+  const refused=(mutate,code,check)=>{
+    const saved=JSON.stringify(response);mutate(response);
+    assert.throws(publish,error=>{assert.equal(error.code,code);check(error.reason);return true;});
+    Object.assign(response,JSON.parse(saved));
+  };
+  const narrow={id:'N-1',severity:'blocker',path:'1.guide/design.md',message:'FINDING-BODY-TEXT',scenario:'x',
+    security:false,dataLoss:false,silentFailure:false,violatesWrittenRule:true};
+  refused(r=>{r.result.verdict='changes_requested';r.result.findings=[narrow];},'invalid_finding_shape',reason=>{
+    assert.equal(reason.field,'response.result.findings[0]');
+    assert.match(reason.expected,/P0\|P1\|P2\|P3/);assert.match(reason.expected,/narrow-review/);
+    assert.ok(reason.actual.keys.includes('scenario'));assert.equal(reason.actual.severity,'blocker');
+    assert.doesNotMatch(JSON.stringify(reason),/FINDING-BODY-TEXT/);
+  });
+  const valid={id:'F-1',severity:'P1',path:'1.guide/design.md',message:'m',evidence:'e'};
+  refused(r=>{r.result.verdict='changes_requested';r.result.findings=[valid,{...valid,id:'F-2',severity:'major'}];},
+    'invalid_finding_severity',reason=>{assert.equal(reason.field,'response.result.findings[1]');assert.equal(reason.actual.severity,'major');});
+  refused(r=>{r.result.verdict='changes_requested';r.result.findings=[{...valid,path:'1.guide/other.md'}];},
+    'invalid_finding_path',reason=>{assert.equal(reason.field,'response.result.findings[0]');assert.equal(reason.actual.path,'1.guide/other.md');});
+  // 审查 r1 意见：id 格式不合规时也要指到真正被拒的那一条，不能指到后面另一条。
+  refused(r=>{r.result.verdict='changes_requested';r.result.findings=[{...valid,id:'问题1'},{...valid,id:'F-2',severity:'major'}];},
+    'invalid_finding_id',reason=>{assert.equal(reason.field,'response.result.findings[0]');assert.equal(reason.actual.id,'问题1');
+      assert.match(reason.expected,/ASCII letters, digits/);});
+  refused(r=>{r.result.examinedPaths=['1.guide/tasks.md','1.guide/design.md','1.guide/requirements.md'];},'missing_material',reason=>{
+    assert.equal(reason.field,'response.result.examinedPaths');
+    assert.deepEqual(reason.expected,['1.guide/design.md','1.guide/requirements.md','1.guide/tasks.md']);
+    assert.equal(reason.actual[0],'1.guide/tasks.md');
+  });
+  refused(r=>{r.result.packageDigest='b'.repeat(64);},'review_package_mismatch',reason=>{
+    assert.equal(reason.field,'response.result.packageDigest');assert.equal(reason.expected,prepared.packageDigest);
+  });
+  refused(r=>{r.result.findings=[valid];},'contradictory_verdict',reason=>{
+    assert.equal(reason.field,'response.result.verdict');assert.deepEqual(reason.actual,{verdict:'approved',severities:['P1']});
+  });
+  refused(r=>{r.result.status='ok';},'invalid_input',reason=>{
+    assert.equal(reason.field,'response.result');assert.ok(reason.actual.keys.includes('status'));
+  });
+  // 回归点：微秒时间戳被拒时，报错带上实际收到的值。
+  refused(r=>{r.at='2026-12-07T10:14:11.749257Z';},'prd_review_timestamp_invalid',reason=>{
+    assert.equal(reason.field,'response.at');assert.equal(reason.actual,'2026-12-07T10:14:11.749257Z');
+  });
+  assert.equal(fs.existsSync(prepared.paths.evidence),false,'no refused result was published');
+  assert.equal(publish().outcome,'r1_published','the unchanged valid result still publishes');
+});
