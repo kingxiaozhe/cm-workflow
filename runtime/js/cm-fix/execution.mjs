@@ -30,7 +30,7 @@ import {inspectFixLearning} from './learning.mjs';
 import {createFixCausePackage,verifyFixCauseTransition,rediagnosisPackage,readDiagnosisModuleCorrection} from './cause-package.mjs';
 import {FIX_DEFECT_LINKS_VERSION,prepareFixDefectContinuation,probeFixRun,readPriorDefectReviews} from './defect-continuation.mjs';
 import {validateCauseReviewer,inspectCauseRegistration,inspectCauseResult,causeExpectation,fixHostContexts,MAX_FIX_JOINED_HOSTS} from './cause-invocation.mjs';
-import {inspectProviderCauseReview} from '../cm-ai/provider-review-observation.mjs';
+import {inspectProviderCauseReview,externalReviewerGoneWithoutResult} from '../cm-ai/provider-review-observation.mjs';
 import {publishCauseEvidence} from './cause-evidence.mjs';
 import {createFixRedTest,inspectFixRedTest,verifyFixRedEvidence,redTestFiles} from './red-test.mjs';
 import {createFixBaseline,inspectFixBaseline,fixBaselineFiles} from './baseline.mjs';
@@ -677,7 +677,17 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     const redStage=()=>diagnosed?.status==='design_change'?'design_change_required':'red_test_required';
     let repairBaseline=null,repaired=null;
     let regression=null,retrospective=null,retrospectivePackage=null,writeback=null,learningPackage=null,handoff=null;
-    let finalRegistration=null,finalStarted=null,finalResult=null,finalRecovery=null,finalRecoveryCount=0;
+    let finalRegistration=null,finalStarted=null,finalResult=null,finalRecovery=null,finalRecoveryCount=0,finalResultPayload=null;
+    // External-model and execution-policy runs: a review may be abandoned or recovered
+    // only when its journaled result shows the reviewer process gone, not by timeout,
+    // with no final message (see externalReviewerGoneWithoutResult: such a worker reports
+    // process_closed only after its process group closed), and no receipt was journaled
+    // for the call (a receipt is reconciled instead). Nothing a person says enters this.
+    const strictRun=Boolean(configuration.externalModels||configuration.executionPolicy);
+    const reviewProvenGone=(registration,payload,rows)=>registration!==null&&payload!==null&&typeof payload==='object'
+      &&!Object.hasOwn(payload,'reconciliationReceipt')
+      &&externalReviewerGoneWithoutResult(payload.observation,registration.request.provider)
+      &&!rows.some(row=>row.id==='fix-review-receipt-'+digest(registration.request.invocationId).slice(0,24));
     let rediagnosis=null,rediagnosisThread=null;
     let causeOrigin=null,causeResultPayload=null,causeAbandonment=null,revisionFinalResultPayload=null,revisionAbandonment=null;
     let causeAbandonment2=null,revisionAbandonment2=null,verificationRecovery=null,sourceCorrectionIntent=null,sourceCorrectionResult=null,sourceCheckCount=0,sourceCheckPending=false,sourceCorrectionFailed=false;
@@ -845,7 +855,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         verificationRecovery=record.payload;pending=null;
         if(phase==='cause_review'){cause=null;started=null;causeResult=null;causeResultPayload=null;stage='cause_review_required';}
         else if(phase==='revision_final_review'){revisionFinalRegistration=null;revisionFinalStarted=null;revisionFinalResult=null;revisionFinalResultPayload=null;stage='revision_final_review_required';}
-        else{finalRegistration=null;finalStarted=null;finalResult=null;stage='final_review_required';}
+        else{finalRegistration=null;finalStarted=null;finalResult=null;finalResultPayload=null;stage='final_review_required';}
         continue;
       }
       const verificationSuffix=new RegExp(`^${VERIFICATION_RECOVERY}-(registered|started|result)$`).exec(record.id);
@@ -860,7 +870,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       }
       if(/^fix-final-recovery-(?:[1-9]\d*-)?authorized$/.test(record.id)){
         need(!recoveryFor(snapshot.records.slice(0,record.seq),'final_review'),'fix_verification_recovery_used');
-        need(!(configuration.externalModels||configuration.executionPolicy),'external_review_reconciliation_required');
+        need(!strictRun||reviewProvenGone(finalRegistration,finalResultPayload,snapshot.records.slice(0,record.seq-1)),'external_review_reconciliation_required');
         need(record.id===`${recoveryPrefix(finalRecoveryCount+1)}-authorized`,'fix_history_invalid');
         // V5 (F24): a first final review whose worker never opened a thread may
         // also be recovered, bound to providerThreadId null, while fewer than
@@ -874,7 +884,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
           &&value.registrationDigest===digest(finalRegistration)&&value.providerThreadId===finalStarted
           &&value.previousInvocationStopped===true,'fix_review_recovery_mismatch');
         text(value.reason);need(Buffer.byteLength(value.reason,'utf8')<=1000,'invalid_input');
-        finalRecoveryCount++;finalRecovery=value;finalRegistration=null;finalStarted=null;finalResult=null;
+        finalRecoveryCount++;finalRecovery=value;finalRegistration=null;finalStarted=null;finalResult=null;finalResultPayload=null;
         pending=null;stage='final_review_required';continue;
       }
       if(/^fix-final-recovery-(?:[1-9]\d*-)?(registered|started|result)$/.test(record.id)){
@@ -1131,9 +1141,10 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       }
       if(/^(fix-cause|fix-revision-final)-abandoned(-2)?$/.test(record.id)){
         need(!recoveryFor(snapshot.records.slice(0,record.seq),record.id.startsWith('fix-cause')?'cause_review':'revision_final_review'),'fix_verification_recovery_used');
-        need(!(configuration.externalModels||configuration.executionPolicy),'external_review_reconciliation_required');
         const causeKind=record.id.startsWith('fix-cause-'),secondAbandon=record.id.endsWith('-2');
         const registration=causeKind?cause:revisionFinalRegistration,result=causeKind?causeResult:revisionFinalResult;
+        need(!strictRun||reviewProvenGone(registration,causeKind?causeResultPayload:revisionFinalResultPayload,snapshot.records.slice(0,record.seq-1)),
+          'external_review_reconciliation_required');
         const prior=causeKind?[causeAbandonment,causeAbandonment2]:[revisionAbandonment,revisionAbandonment2];
         need(record.kind==='result'&&(secondAbandon?prior[0]!==null&&prior[1]===null:prior[0]===null)&&registration&&stage==='unknown'
           &&(pending===(causeKind?'cause_review':'revision_final_review')&&!result
@@ -1259,6 +1270,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       if(record.id==='fix-final-result'){
         need(pending==='final_review'&&record.kind==='result','fix_history_invalid');
         finalResult=inspectFixFinalResult(record.payload,finalRegistration,fixFinalReviewConfiguration(reviewConfiguration,causeThreads(started)),finalStarted);
+        finalResultPayload=record.payload;
         pending=null;stage=finalResult.observationStatus==='completed'
           ?finalResult.review.verdict==='approved'?'final_review_evidence_required':finalResult.review.verdict==='changes_requested'?'final_review_changes_requested':'final_review_blocked':'unknown';
         continue;
@@ -1655,7 +1667,14 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     const causeNoResult=noReviewResult(cause,causeResult,'cause_review');
     const revisionNoResult=noReviewResult(revisionFinalRegistration,revisionFinalResult,'revision_final_review');
     if(stage==='unknown'&&[...reviewLedger.receipts.values()].some(p=>reviewLedger.applied.has(p.invocationId)&&p.inspection.kind==='cm-provider-review-failure')){stage='review_provider_failed';pending=null;}
-    const reviewAbandonable=!recoveryFor(snapshot.records,'cause_review')&&!(configuration.externalModels||configuration.executionPolicy)&&causeNoResult&&!causeAbandonment2?'cause_review':!recoveryFor(snapshot.records,'revision_final_review')&&!(configuration.externalModels||configuration.executionPolicy)&&revisionNoResult&&!revisionAbandonment2?'revision_final_review':null;
+    const causeGone=!strictRun||reviewProvenGone(cause,causeResultPayload,snapshot.records);
+    const revisionGone=!strictRun||reviewProvenGone(revisionFinalRegistration,revisionFinalResultPayload,snapshot.records);
+    const reviewAbandonable=!recoveryFor(snapshot.records,'cause_review')&&causeGone&&causeNoResult&&!causeAbandonment2?'cause_review':!recoveryFor(snapshot.records,'revision_final_review')&&revisionGone&&revisionNoResult&&!revisionAbandonment2?'revision_final_review':null;
+    // The first final review of a strict run: recover_final_review is open only for the
+    // same proven end (status tells the host so it never names a refused operation).
+    const finalReviewRecoverable=strictRun&&stage==='unknown'&&identity.attempt===1&&!revision&&!recoveryFor(snapshot.records,'final_review')
+      &&finalResult!==null&&finalResult.observationStatus==='unknown'&&reviewProvenGone(finalRegistration,finalResultPayload,snapshot.records)
+      &&(Boolean(finalStarted)||finalRecoveryCount<MAX_FIX_REVIEW_ABANDONS);
     lastPinned=pinned;
     const rerunKind=RERUNNABLE[stage]&&(revision===null)!==RERUNNABLE[stage].startsWith('revision_')?RERUNNABLE[stage]:null;
     const status=json({identity,stage,pending,abandoned,
@@ -1672,7 +1691,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       ...(Object.keys(blockedReruns).length?{blockedReruns}:{}),
       ...(rerunKind?{blockedRerun:{pending:rerunKind,used:blockedReruns[rerunKind]??0,limit:MAX_FIX_BLOCKED_RERUNS}}:{}),
       ...((configuration.externalModels||configuration.executionPolicy)&&stage==='unknown'?{reviewReconciliation:{available:reviewLedger.pending.length===1,invocationId:reviewLedger.pending[0]?.invocationId??null}}:{}),
-      ...(causeNoResult&&causeAbandonment2||revisionNoResult&&revisionAbandonment2?{reviewAbandonBudgetExhausted:true}:{}),
+      ...(finalReviewRecoverable?{finalReviewRecoverable:true}:{}),
+      ...(causeGone&&causeNoResult&&causeAbandonment2||revisionGone&&revisionNoResult&&revisionAbandonment2?{reviewAbandonBudgetExhausted:true}:{}),
       ...(causeAbandonment?{causeReviewAbandonment:causeAbandonment}:{}),
       ...(causeAbandonment2?{causeReviewAbandonment2:causeAbandonment2}:{}),
       ...(revisionAbandonment?{revisionFinalReviewAbandonment:revisionAbandonment}:{}),
@@ -1970,8 +1990,13 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     abandonReview({reason,authorized=false}={}){
       const latestReview=store.snapshot().records.findLast(r=>r.id.endsWith('-registered')&&r.payload.request?.role==='reviewer');
       need(latestReview?.id!==`${VERIFICATION_RECOVERY}-registered`&&(!sourceIntent(store.snapshot().records)||store.snapshot().records.some(r=>r.id===`${VERIFICATION_RECOVERY}-registered`)),'fix_verification_recovery_used');
-      need(!(configuration.externalModels||configuration.executionPolicy),'external_review_reconciliation_required');
-      need(!closed&&active===null,'fix_busy');need(authorized===true,'fix_review_abandon_authorization_required');
+      need(!closed&&active===null,'fix_busy');
+      // External-model and execution-policy runs: only the proven end status names.
+      if(configuration.externalModels||configuration.executionPolicy){
+        const strict=project();
+        need(strict.reviewAbandonable||strict.reviewAbandonBudgetExhausted===true,'external_review_reconciliation_required');
+      }
+      need(authorized===true,'fix_review_abandon_authorization_required');
       need(typeof reason==='string'&&reason.trim().length>0&&Buffer.byteLength(reason,'utf8')<=1000
         &&!/[\r\n\0\u0085\u2028\u2029]/.test(reason),'fix_review_abandon_reason_required');
       const current=project();
@@ -1992,8 +2017,9 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     },
     recoverFinalReview({authorized=false,recoveryInvocationId=null,invocationId,packageDigest,previousInvocationStopped,reason}={}){
       need(!recoveryFor(store.snapshot().records,'final_review'),'fix_verification_recovery_used');
-      need(!(configuration.externalModels||configuration.executionPolicy),'external_review_reconciliation_required');
-      need(!closed&&active===null,'fix_busy');need(authorized===true,'fix_review_recovery_authorization_required');
+      need(!closed&&active===null,'fix_busy');
+      if(configuration.externalModels||configuration.executionPolicy)need(project().finalReviewRecoverable===true,'external_review_reconciliation_required');
+      need(authorized===true,'fix_review_recovery_authorization_required');
       const current=project(),records=store.snapshot().records;
       need(identity.attempt===1&&current.stage==='unknown'&&!current.revision
         &&(!current.finalReview||current.finalReview.observationStatus==='unknown'),'fix_review_recovery_unavailable');

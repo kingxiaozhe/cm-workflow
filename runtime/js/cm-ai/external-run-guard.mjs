@@ -17,10 +17,16 @@ function fixCallsResolved(records,configuration){
   for(const registration of records.filter(r=>/^fix-.*-registered$/.test(r.id))){
     const prefix=registration.id.slice(0,-'-registered'.length),request=registration.payload.request;
     const started=records.find(r=>r.id===prefix+'-started'),result=records.find(r=>r.id===prefix+'-result');
-    if(!started||!result)return false;
+    // Settled on the record: abandoned, or (first final review) recovered. The fix owner's
+    // replay, which ran before this, admits either in a strict run only for a reviewer
+    // process proven gone with no final message and no receipt.
+    const settled=records.some(r=>/^fix-(?:cause(?:-rediagnosis)?|revision-final)-abandoned(?:-2)?$/.test(r.id)&&r.payload.invocationId===request.invocationId
+      ||/^fix-final-recovery-(?:[1-9]\d*-)?authorized$/.test(r.id)&&r.payload.invocationId===request.invocationId);
+    if(!result||!started&&!settled)return false;
     const cause=prefix.includes('cause'),reviewer=configuration.causeReview;
     validateReviewDispatchGrant(registration.payload.grant,{request,reviewerId:cause?reviewer.reviewerId:'fix-final-reviewer',adapterId:cause?reviewer.adapterId:`${reviewer.provider}-review-adapter`,packageDigest:request.payload.reviewPackage.packageDigest,hostContextIds:hosts,authorizationAt:registration.payload.authorizationAt,registeredAt:registration.payload.registeredAt});
     need(result.payload.dispatchAt>=registration.payload.registeredAt&&result.payload.dispatchAt<registration.payload.grant.expiresAt,'external_prior_run_unverifiable');
+    if(settled)continue;
     const proof=ledger.receipts.get(request.invocationId);
     if(proof&&ledger.applied.has(request.invocationId))continue;
     const excluded=[...reviewer.excludedThreadIds,...hosts.slice(1),request.contextId,...records.filter(r=>r.seq<registration.seq&&/-started$/.test(r.id)&&r.payload.providerThreadId).map(r=>r.payload.providerThreadId)];
@@ -54,8 +60,8 @@ function unresolvedPriorAttempt(runId,{taskId=null,state=null,code=null,fix=fals
     +(sameTask?'它是同一任务的上一次运行、还没有了结；':'它有还没有了结的外部模型调用或未知结果；')
     +'外部运行守卫因此不允许在这个代码根上新建运行（防止换一个运行绕过它）。'
     +`解法：用运行 ${name} 的原配置以 --mode resume 只读 status，按它给出的 pendingAction 处理`
-    // cm-fix external reviews have no abandon exit; only reconciliation is named for them.
-    +(fix?'（reconcile_review 对账；其余按原运行的恢复说明）；'
+    // cm-fix names its own operations for a reviewer process proven gone.
+    +(fix?'（reconcile_review 对账；status 给出 reviewAbandonable 时 abandon_review、给出 finalReviewRecoverable 时 recover_final_review，处理已证明退出的审查后重新审查；其余按原运行的恢复说明）；'
       :'（reconcile_review 对账；abandon_review 放弃已证明退出的审查后 advance 重派；其余按原运行的恢复说明）；')
     +'status 没有可用操作时，把它的 reason 和要附的信息交维护者。不要删除或改写那个运行的存档。';
   return Object.assign(new Error('external_prior_attempt_unresolved'),{code:'external_prior_attempt_unresolved',reason,blockingRunId:safeWord(runId)});
