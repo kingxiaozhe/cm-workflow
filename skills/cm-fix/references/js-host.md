@@ -280,7 +280,7 @@ QA-fix 子宿主用 `--allow-qa-fix-abandon-review`，`fix_action` 带 `fixOpera
 同样可恢复，`fix-final-recovery*-authorized` 记 `providerThreadId:null`；这类无线程恢复全运行最多 2 次，用满后拒绝为 `fix_review_recovery_limit`（reason 与 status 的 `progress.blocker` 相同，指引是查清审查 CLI 为何起不来，cancel 本运行后用新 runId 重新发起修复）。
 外部模型与执行策略的审查只有两条出口。存档里有这次调用的回执时凭回执 `reconcile_review`。没有回执时，只有「审查进程已证明退出」的结束才放开原有操作：结果记录里有非超时的 `process_closed`、没有最终消息（这类 worker 等到自己的进程组关闭才报告 `process_closed`），失败码属于 cm-ai 同一出口放行的类别（见 [外部模型](../../../docs/external-models.md)「中断与兼容边界」）。此时原因审查与第二轮最终审查的 status 带 `reviewAbandonable`，用 `abandon_review`；首轮最终审查的 status 带 `finalReviewRecoverable: true`，用 `recover_final_review`；次数沿用上文各自的上限，`progress.nextAction` 写明该用哪个操作。其余情况（超时结束、没有观测到进程关闭、`process_cleanup_unknown`、已收到最终消息、在途中断、已有回执）两个操作都拒绝为 `external_review_reconciliation_required`，`progress.nextAction` 直接写「交维护者」和要附的信息。判断只看运行存档；已经卡在这种状态的旧运行升级后同样适用。
 
-三种审查没有结论时，结果记录带 `stderrTail`：审查 CLI stderr 的末尾，最多 600 个字符、单行，密钥和令牌等已隐去（与 cm-ai 共用 `runtime/js/cm-ai/review-stderr-tail.mjs`）。`stage: unknown` 时 status 带 `reviewStderrTail`，方便看出是模型名、登录或网关、参数哪一类失败；它只供人排查，不作为任何判断依据，审查给出结论时不记录。旧记录没有该字段，照原样回放。
+三种审查没有结论、但写下了结果记录时（最终审查超时、取消或中途中断不写这段），结果记录带 `stderrTail`：审查 CLI stderr 的末尾，最多 600 个字符、单行，密钥和令牌等已隐去（与 cm-ai 共用 `runtime/js/cm-ai/review-stderr-tail.mjs`）。`stage: unknown` 时 status 带 `reviewStderrTail`，方便看出是模型名、登录或网关、参数哪一类失败；它只供人排查，不作为任何判断依据，审查给出结论时不记录。旧记录没有该字段，照原样回放。
 
 审查等待使用审查配置 `--review-config` 的 `timeoutMs`（1–3600000 毫秒，省略为 900000），同时交给审查 worker；
 不再使用 `reproduction.timeoutMs`。原因审查到时会记下超时结果（`transport_timeout`），不再停在无记录的 unknown。

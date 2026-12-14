@@ -345,4 +345,13 @@ test('fix final review through the real review host: the worker\'s stderr tail r
   assert.equal(JSON.parse(text).records.find(row=>row.id==='fix-final-result').payload.stderrTail,'401 unauthorized');
   assert(!text.includes(key.slice(-12)));
   assert.match(fixProgress(f.status,f.config).nextAction,/reviewStderrTail/);
+  // Replay refuses an unredacted tail written into the final review's result by hand.
+  f.owner().close();
+  rehash(f.statePath,row=>row.id==='fix-final-result'?{...row.payload,stderrTail:`key ${key}`}:row.payload);
+  assert.throws(()=>inspectFixExecutionHistory({specsRoot:path.join(f.cwd,'docs/fixes'),identity:{repositoryId:'fixture',runId:'final-exit'}}),{code:'review_stderr_tail_invalid'});
+});
+test('fix final review that answers keeps no stderr tail even when the worker reported one: an accepted verdict is never dropped for it',async t=>{
+  const f=await finalFixture(t,(onEvent,data,onStderrTail)=>{onStderrTail('debug noise on a successful run');return finishTurn(onEvent,data,'approved');});
+  assert.equal(f.status.finalReview?.observationStatus,'completed',JSON.stringify(f.status.stage));assert.equal(f.status.reviewStderrTail,undefined);
+  assert(!Object.hasOwn(JSON.parse(fs.readFileSync(f.statePath)).records.find(row=>row.id==='fix-final-result').payload,'stderrTail'));
 });
