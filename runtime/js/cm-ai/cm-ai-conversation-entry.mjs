@@ -14,6 +14,7 @@ import {outstandingFeatureQa,describeOutstandingQa} from './project-qa-gate.mjs'
 import {isExternalQaSkip,externalQaTriggers} from './qa-external-policy.mjs';
 import {policySkipVerifierFor} from './qa-external-evidence.mjs';
 import {REVIEWED_HANDOFF_HINT} from './host-handoff.mjs';
+import {validStderrTail} from './review-stderr-tail.mjs';
 import {readHostQaFixHandoff} from './host-qa-fix.mjs';
 import {readCloseoutPolicy,readCloseoutReport,closeoutSummary} from './knowledge-closeout.mjs';
 import {digest,freeze,hex,id,json,need,shape,text,validIdentity} from './effect-contract.mjs';
@@ -89,6 +90,13 @@ export const reviewFailureClass=status=>{
     &&inspection?.kind==='cm-provider-review-failure'&&inspection.category==='provider'
     &&typeof failure==='string'&&/^reviewer_[a-z_]{1,48}$/.test(failure)?failure:null;
 };
+// The reviewer CLI's bounded, redacted stderr tail of a review that ended without
+// an accepted verdict (review-stderr-tail.mjs). Diagnostic only.
+export const reviewStderrTail=status=>{
+  const result=status?.reviewInvocation?.result;
+  return ['unknown','pending_review','blocked'].includes(status?.state)&&result&&result.outcome!=='observed'
+    &&validStderrTail(result.stderrTail)?result.stderrTail:null;
+};
 const reviewInvocationId=status=>{const value=status?.reviewInvocation?.registration?.binding?.invocationId;
   return typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value)?value:null;};
 // The exact stop a timed rate-limit retry may redispatch: same round (identity is
@@ -119,6 +127,7 @@ const summary=(operation,status,outcome)=>freeze({version:1,workflow:'cm-ai',ope
   ...(reviewFailureClass(status)!==null?{reviewFailure:reviewFailureClass(status),
     ...(reviewInvocationId(status)?{reviewInvocationId:reviewInvocationId(status)}:{})}:{}),
   ...(typeof status.reviewAbandonRefusal==='string'?{reviewAbandonRefusal:status.reviewAbandonRefusal}:{}),
+  ...(reviewStderrTail(status)!==null?{reviewStderrTail:reviewStderrTail(status)}:{}),
   ...(typeof status.reason==='string'?{reason:status.reason}:{}),
   ...(status.code==='handoff_exists'?{reason:REVIEWED_HANDOFF_HINT}:{}),
   ...(status.state==='blocked'&&status.calls?.at(-1)?.blockedReason!==undefined

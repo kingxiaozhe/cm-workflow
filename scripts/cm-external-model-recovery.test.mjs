@@ -159,3 +159,168 @@ test('a copied or altered journal cannot vouch for a run under its recorded repo
   fs.writeFileSync(path.join(execution,'strict-run/state.json'),JSON.stringify(state)+'\n',{mode:0o600});
   assert.throws(()=>f.guard(renamed()),{code:'store_corrupt'});
 }));
+
+// 2026-12 user report (0.27.2): an external-model review process exited right
+// after starting, with no output. The run stayed unknown/reconciliation_required
+// with no receipt to reconcile and every abandon refused, and the external run
+// guard then locked the whole code root.
+const closed=(exit=1,extra={})=>({event:'process_closed',exit_code:exit,signal:null,timed_out:false,...extra});
+const exitedOnStart=code=>(request,{onEvent,onStderrTail})=>{
+  start(request,onEvent);onEvent(closed());onStderrTail?.('Error: model fixture is not available');return {status:'failed',code};};
+const approve=(request,{onEvent})=>{
+  start(request,onEvent);onEvent({event:'item.completed',item_type:'agent_message'});onEvent({event:'turn.completed',item_type:null});onEvent(closed(0));
+  return {status:'succeeded',value:{verdict:'approved',packageDigest:request.payload.reviewPackage.packageDigest,
+    examinedPaths:reviewPaths(request.payload.reviewPackage),findings:[],summary:'Controlled review'}};
+};
+// One review behaviour per dispatch, in order.
+const sequence=(...steps)=>{let index=0;return (request,control)=>steps[Math.min(index++,steps.length-1)](request,control);};
+const nextTask={identity:{repositoryId:'fixture',runId:'next-task-run',taskId:'T-002',attempt:1}};
+for(const [label,code,policyOnly] of [['the 0.27.2 record (unexpected_event)','unexpected_event',false],
+  ['a start failure (process_failed_on_start)','process_failed_on_start',false],['an execution-policy run','process_failed_on_start',true]])
+test(`external review process that exited without a final message or receipt, ${label}: abandoned on record, redispatched, code root released`,()=>fixture(async f=>{
+  let runner=f.make();assert.equal((await runner.executeEffect(f.effect('develop'))).state,'awaiting_review');
+  const reviewed=await runner.executeEffect(f.effect('review'));
+  assert.equal(reviewed.state,'unknown',JSON.stringify(reviewed));assert.equal(reviewed.code,'reconciliation_required');
+  assert.equal(reviewed.reviewInvocation.result.reconciliationRequired,true);
+  // The exit status names is the one that works; nothing says "cannot be unlocked".
+  assert.equal(reviewed.abandonableReviewResult,true);assert.equal(reviewed.reviewReconciliation.available,false);
+  assert.match(reviewed.reason,/^review_process_exited: /);assert.match(reviewed.reason,/abandon_review/);assert.match(reviewed.reason,/已用 0 次/);
+  assert.match(reviewed.reason,/启动失败/);assert.doesNotMatch(reviewed.reason,/不能解锁|交维护者/);
+  assert.equal(reviewed.reviewInvocation.result.stderrTail,'Error: model fixture is not available');
+  // A run already stuck in this state before the fix: same journal, reopened.
+  runner=f.reopen();const status=runner.status();
+  assert.equal(status.state,'unknown');assert.equal(status.abandonableReviewResult,true);assert.match(status.reason,/^review_process_exited: /);
+  assert.equal(runner.abandonEffect({allowed:true,reason:'process exited'}).code,'external_review_reconciliation_required');
+  assert.equal(runner.abandonReview({allowed:false,reason:'no'}).code,'review_abandon_authorization_required');
+  const resultRecord=f.records().findLast(row=>row.payload.type==='review-invocation-result'),before=f.records().length;
+  const abandoned=runner.abandonReview({allowed:true,reason:'reviewer exited at start; CLI now answers'});
+  assert.equal(abandoned.state,'pending_review',JSON.stringify(abandoned));assert.equal(abandoned.code,'review_abandoned');
+  // The audit record: bound to the original result, with the operator's reason; the call is kept.
+  const record=f.records().at(-1).payload;assert.equal(f.records().length,before+1);
+  assert.equal(record.type,'review-invocation-abandoned');assert.equal(record.resultDigest,resultRecord.digest);
+  assert.equal(record.reason,'reviewer exited at start; CLI now answers');assert.equal(record.invocationId,resultRecord.payload.invocationId);
+  const first=abandoned.calls.find(call=>call.invocationId===record.invocationId);
+  assert.equal(first.terminal,'abandoned');assert.equal(first.providerThreadId,'actual-review-1');
+  assert.equal(runner.abandonReview({allowed:true,reason:'again'}).outcome,'rejected');
+  // Redispatch inside the round: a new invocation, never a second use of the old one.
+  const second=await runner.executeEffect(f.effect('review',1,'review-retry'));
+  assert.equal(second.state,'approved',JSON.stringify(second));assert.equal(f.calls(),2);
+  const registered=f.records().filter(row=>row.payload.type==='review-invocation-registered');
+  assert.equal(registered.length,2);assert.notEqual(registered[0].payload.binding.invocationId,registered[1].payload.binding.invocationId);
+  assert.equal((await runner.executeEffect(f.effect('complete'))).state,'fixture_completed');
+  // The whole journal replays, and later tasks on the same code root can start again.
+  const init=f.records()[0].payload,history=readRunnerHistory(f.records(),init.config,3);
+  assert.equal(history.state.state,'fixture_completed');assert.equal(history.state.calls.filter(call=>call.terminal==='abandoned').length,1);
+  f.closeStore();f.guard(nextTask).close();
+},sequence(exitedOnStart(code),approve),{policyOnly}));
+test('external review that keeps failing on start: two abandonments per round, then no operation is offered and the reason says to hand over',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));
+  for(const [index,id] of ['review','review-retry','review-retry-2'].entries()){
+    const result=await runner.executeEffect(f.effect('review',1,id));assert.equal(result.state,'unknown',JSON.stringify(result));
+    assert.equal(f.calls(),index+1);
+    if(index<2){
+      assert.equal(result.abandonableReviewResult,true);assert.match(result.reason,new RegExp(`已用 ${index} 次`));
+      assert.equal(runner.abandonReview({allowed:true,reason:'exited again'}).state,'pending_review');continue;
+    }
+    assert.equal(result.abandonableReviewResult,undefined);
+    assert.match(result.reason,/^review_abandon_budget_exhausted: /);assert.match(result.reason,/交维护者/);
+    assert.match(result.reason,/runId strict-run/);assert.match(result.reason,/invocationId /);assert.doesNotMatch(result.reason,/supersede/);
+  }
+  runner=f.reopen();const before=JSON.stringify(f.records());
+  const refused=runner.abandonReview({allowed:true,reason:'third time'});
+  assert.equal(refused.code,'review_abandon_budget_exhausted');assert.match(refused.reason,/交维护者/);assert.doesNotMatch(refused.reason,/supersede|abandon_effect/);
+  assert.equal((await runner.executeEffect(f.effect('review',1,'review-retry-3'))).outcome,'rejected');
+  assert.equal(f.calls(),3);assert.equal(JSON.stringify(f.records()),before);
+  // While it is unresolved the guard still refuses, and says which run blocks and how to settle it.
+  assert.throws(()=>f.guard(nextTask),error=>error.code==='external_prior_attempt_unresolved'
+    &&/运行 strict-run（任务 T-001）停在 unknown\/reconciliation_required/.test(error.reason)&&/abandon_review/.test(error.reason)
+    &&/交维护者/.test(error.reason)&&error.blockingRunId==='strict-run'&&!error.reason.includes(f.specsRoot));
+},exitedOnStart('process_failed_on_start')));
+const finalMessage=(request,{onEvent})=>{start(request,onEvent);onEvent({event:'item.completed',item_type:'agent_message'});onEvent(closed());return {status:'failed',code:'incomplete_result'};};
+// A correctly chained review-invocation-abandoned for the last journaled review result,
+// as someone editing the archive by hand would write it.
+function forgedAbandonment(rows){
+  const result=rows.findLast(row=>row.payload.type==='review-invocation-result');
+  const registration=rows.findLast(row=>row.payload.type==='review-invocation-registered');
+  const startedRow=rows.findLast(row=>row.payload.type==='review-invocation-started');
+  const {version,protocol}=result.payload;
+  const body={version:1,seq:rows.at(-1).seq+1,id:`runner.${String(rows.length+1).padStart(6,'0')}`,kind:'result',payload:{version,protocol,type:'review-invocation-abandoned',
+    effectId:result.payload.effectId,invocationId:result.payload.invocationId,registeredDigest:registration.digest,
+    startedDigest:startedRow?.digest??null,resultDigest:result.digest,reason:'claimed stopped',at:new Date().toISOString()},
+    previousDigest:rows.at(-1).digest};
+  return {...body,digest:digest(body)};
+}
+for(const [label,review] of [
+  ['a timeout close',(request,{onEvent})=>{start(request,onEvent);onEvent(closed(143,{timed_out:true}));return {status:'failed',code:'unexpected_event'};}],
+  ['no observed close',(request,{onEvent})=>{start(request,onEvent);return {status:'failed',code:'unexpected_event'};}],
+  ['unproven process-group cleanup',(request,{onEvent})=>{start(request,onEvent);onEvent(closed());return {status:'failed',code:'process_cleanup_unknown'};}],
+  ['a received final message',finalMessage],
+  ['a tool that ran before the boundary stop',(request,{onEvent})=>{start(request,onEvent);onEvent(closed(null,{signal:'SIGKILL'}));
+    return {status:'failed',code:'unexpected_tool_or_content:{"k":"tool_result_not_error","m":"user","b":"tool_result","t":"Bash","e":false}'};}],
+])test(`external review ended by ${label} stays unknown: no abandon, no redispatch, and the reason names no operation that would be refused`,()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));
+  const reviewed=await runner.executeEffect(f.effect('review'));assert.equal(reviewed.state,'unknown',JSON.stringify(reviewed));
+  assert.equal(reviewed.abandonableReviewResult,undefined);assert.match(reviewed.reason,/交维护者/);assert.match(reviewed.reason,/invocationId /);
+  assert.doesNotMatch(reviewed.reason,/abandon_review|reconcile_review|核对 CLI 版本后恢复/);
+  runner=f.reopen();const before=JSON.stringify(f.records());
+  for(const call of ['abandonReview','abandonEffect'])assert.equal(runner[call]({allowed:true,reason:'claimed stopped'}).code,'external_review_reconciliation_required');
+  assert.equal((await runner.executeEffect(f.effect('review',1,'review-retry'))).outcome,'rejected');
+  assert.equal(f.calls(),1);assert.equal(JSON.stringify(f.records()),before);
+  assert.equal(readRunnerHistory(f.records(),f.records()[0].payload.config,3).reviewResultAbandon,null);
+  assert.throws(()=>f.guard(nextTask),{code:'external_prior_attempt_unresolved'});
+  // A hand-written abandonment of such an end is refused by replay itself.
+  const rows=f.records();
+  assert.throws(()=>readRunnerHistory([...rows,forgedAbandonment(rows)],rows[0].payload.config,3),{code:'external_review_reconciliation_required'});
+},review,{timeoutMs:2000}));
+test('external review with a saved receipt is reconciled, never abandoned, even when its process is proven gone',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));
+  const reviewed=await runner.executeEffect(f.effect('review'));assert.equal(reviewed.state,'unknown',JSON.stringify(reviewed));
+  assert.equal(reviewed.reviewReconciliation.available,true);assert.equal(reviewed.abandonableReviewResult,undefined);
+  assert.match(reviewed.reason,/reconcile_review/);
+  runner=f.reopen();const before=JSON.stringify(f.records());
+  assert.equal(runner.abandonReview({allowed:true,reason:'process exited'}).code,'external_review_reconciliation_required');
+  assert.equal(JSON.stringify(f.records()),before);
+  // Replay itself refuses an abandonment written after a journaled receipt, although the
+  // same end without a receipt would be abandonable (review 2026-12-14: was unguarded).
+  const rows=f.records();assert.equal(rows.at(-1).payload.type,'review-invocation-receipt');
+  assert.equal(readRunnerHistory(rows,rows[0].payload.config,3).reviewResultAbandon,null);
+  assert.throws(()=>readRunnerHistory([...rows,forgedAbandonment(rows)],rows[0].payload.config,3),{code:'external_review_reconciliation_required'});
+  const withoutReceipt=rows.slice(0,-1);
+  assert.equal(readRunnerHistory([...withoutReceipt,forgedAbandonment(withoutReceipt)],rows[0].payload.config,3).state.code,'review_abandoned');
+  const reconciled=runner.reconcileReview({invocationId:reviewed.reviewReconciliation.invocationId});
+  assert.equal(reconciled.state,'pending_review',JSON.stringify(reconciled));assert.equal(reconciled.code,'review_provider_failed');
+},(request,{onEvent,onReconciliation})=>{
+  const events=[{event:'thread.started',provider_thread:'actual-review-1'},{event:'turn.started',item_type:null},{event:'turn.failed',item_type:null},closed()];
+  events.forEach(onEvent);onReconciliation({events,result:{status:'failed',code:'provider_failed'},cleanup:'owned_process_group_closed'});
+  return {status:'failed',code:'provider_failed'};
+}));
+test('a journaled stderr tail is bound to its result: replay refuses an unredacted, oversized or swapped one',()=>fixture(async f=>{
+  const runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));
+  const rows=f.records(),config=rows[0].payload.config,index=rows.findLastIndex(row=>row.payload.type==='review-invocation-result');
+  assert.equal(rows[index].payload.stderrTail,'Error: model fixture is not available');
+  // Re-seal the chain so only the tail's own check can refuse the record.
+  const withTail=value=>{
+    const out=[];
+    for(const [at,row] of rows.entries()){
+      const {digest:old,...body}=row;
+      const next={...body,previousDigest:at===0?body.previousDigest:out[at-1].digest,
+        payload:at===index?{...row.payload,stderrTail:value}:row.payload};
+      out.push({...next,digest:digest(next)});
+    }
+    return out;
+  };
+  // A different tail no longer matches the checkpoint that bound the original result.
+  assert.throws(()=>readRunnerHistory(withTail('Error: another readable line'),config,3),{code:'runner_call'});
+  assert.equal(readRunnerHistory(rows,config,3).state.state,'unknown');
+  for(const bad of ['key '+'sk-ant-'+'api03-'+Array.from({length:16},(_,i)=>'Zx'[i%2]+i%10).join(''),'x'.repeat(601),'two\nlines',''])
+    assert.throws(()=>readRunnerHistory(withTail(bad),config,3),{code:'runner_invocation'});
+},exitedOnStart('process_failed_on_start')));
+test('a review process that fails on start without external models keeps the automatic redispatch (reviewer_process_failed_on_start)',()=>fixture(async f=>{
+  const runner=f.make();await runner.executeEffect(f.effect('develop'));
+  const failed=await runner.executeEffect(f.effect('review'));
+  assert.equal(failed.state,'pending_review',JSON.stringify(failed));assert.equal(failed.code,'review_provider_failed');
+  assert.match(failed.reason,/^reviewer_process_failed_on_start: /);assert.match(failed.reason,/模型名|登录|网关|参数/);
+  assert.equal(failed.reviewInvocation.result.inspection.failure,'reviewer_process_failed_on_start');
+  assert.equal(failed.reviewInvocation.result.stderrTail,'Error: model fixture is not available');
+  assert.equal((await runner.executeEffect(f.effect('review',1,'retry'))).state,'approved');assert.equal(f.calls(),2);
+},sequence(exitedOnStart('process_failed_on_start'),approve),{strict:false}));

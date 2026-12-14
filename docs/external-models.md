@@ -80,7 +80,33 @@ node scripts/cm-model-setup.mjs inspect-run --input {RUN.json}
 未成功观测的外部审查先停为 `unknown`。worker 只在核对原 provider 线程、实际终态、
 独立审查包及拥有的 POSIX 子进程组已关闭后提供收据。宿主把收据绑定到原 run 的
 registered／started／result 记录，再由显式 `reconcile_review` 接纳；调用方只传原 invocationId，
-不能上传收据。仅 process close、错误线程／包、缺终态或清理不确定均不能对账，零重派。
+不能上传收据。仅 process close、错误线程／包、缺终态或清理不确定均不能对账。
+
+**审查进程已证明退出、又没有结论时的出口（cm-ai）**：外部模型与执行策略的审查 worker 总是先等到自己拥有的进程组关闭才报告
+`process_closed`（等不到就报 `process_cleanup_unknown`）。所以结果记录里有非超时的 `process_closed`、没有最终消息、
+运行存档里也没有这次调用的收据时，宿主已经有「旧调用已停」的证据，也没有结论可对账：status 的 `pendingAction` 为
+`abandon_review`，`reason` 以 `review_process_exited:` 开头并写明退出码与出口。操作员先用审查的同一环境手工跑一次审查 CLI
+确认能正常回答，再发送 `abandon_review`（单行 reason；v2 带固定 wire target，legacy 用 `--allow-abandon-review`）。宿主追加带
+`resultDigest` 的 `review-invocation-abandoned`（原调用保留在记录里，终态记为 `abandoned`），之后 `advance` 登记新的
+invocation 重派本轮审查。它与普通审查共用每轮 2 次无结论重派；用完后本运行没有可执行的操作，`reason` 写明交维护者和要附的信息。
+判断只看运行存档，操作员的说明不参与：超时结束、没有观测到进程关闭、清理结果不明、已收到最终消息、工具可能已执行的越界退出
+（或旧记录分不清原因）、事件流不合法，以及普通审查也不放行的其他失败码，仍停在 `unknown`，`abandon_review`／`abandon_effect`
+拒绝为 `external_review_reconciliation_required`。已有收据的调用只走 `reconcile_review`。在途（宿主中途退出、结果未入存档）的审查也不放开。
+旧运行存档里已有这种结果记录的，升级后同样适用，不需要改存档。
+
+**启动失败单独归类**：审查 CLI 只输出了启动事件（或一个事件都没有）就自己以非 0 退出码退出时，结果码为
+`process_failed_on_start`，类别 `reviewer_process_failed_on_start`（不再并进 `reviewer_stream_unrecognized` 或
+`reviewer_exited`），`reason` 写常见原因：审查模型名在当前登录或网关下不可用、审查 CLI 未登录或没有走网关、启动参数不被当前
+CLI 版本接受。没有外部模型的运行按 `review_provider_failed` 自动重派一次，外部模型运行走上面的出口。审查没有被接收的结论时，
+结果记录和 status 另带 `stderrTail`／`reviewStderrTail`：审查 CLI stderr 的末尾，最多 600 个字符、单行，密钥、令牌、
+带凭证的 URL、邮箱和长串不透明字符已隐去；它只供人排查，不进 `reason`、不进提醒，也不作为任何判断依据。
+脱敏按已知的密钥形态处理（清单见 `runtime/js/cm-ai/review-stderr-tail.mjs` 开头），不认识的写法可能遮不住，把这段文字发给别人前请自己再看一眼。
+
+**`external_prior_attempt_unresolved`**：外部运行守卫发现同一代码根上还有运行停在 `unknown`、有未了结的外部调用，
+或同一任务的上一次运行没有了结时，拒绝在这个代码根上新建运行（包括其他任务和其他 feature）。报错的 `reason` 写明是哪个
+运行（runId、任务、当前状态）挡住的以及解法：用那个运行的原配置 `--mode resume` 只读 `status`，按它的 `pendingAction` 处理
+（`reconcile_review` 对账，或上面的 `abandon_review` 后重派）；status 没有可用操作时按它的 `reason` 交维护者。那个运行
+了结后（对账完成，或放弃已留痕），其他任务即可照常新建。不要删除或改写它的存档。
 
 驾驶员原 PLAN 改 `mode` 为 `resume`，增加原 `invocationId`，运行：
 
@@ -94,7 +120,8 @@ batch PLAN 还需原 `taskKey`。QA 子运行沿原 `fix_action`，`fixOperation
 及原 `invocationId`，仍核对父子关联。对账只核对原调用记录，不启动模型或预检。
 可信迟到合法结果恢复原审查状态；cm-ai 可信 provider failure 对账后允许原一次预算内、
 新上下文直接重试。cm-fix 对账失败只进入 `review_provider_failed` 明确阻断，未提供
-重试出口。无可信证据时禁止人工 abandon／recover 与自动重派。合法 `changes_requested`
+重试出口。除上面「审查进程已证明退出」的出口外，无可信证据时禁止人工 abandon／recover 与自动重派；
+cm-fix 的外部审查没有这个出口，仍只能对账。合法 `changes_requested`
 保留原第二轮预算。旧无新快照的 run 保留原恢复合同，未迁移旧 run。
 
 旧六用途设置及 task／project／global 文件只读预览，比较有效开发与审查选择，包括旧部分配置

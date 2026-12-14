@@ -35,6 +35,7 @@ import {createdByRecord,assertResumable,EXECUTOR_REASON_CODES} from '../runtime/
 import {declaredTaskScope,assertDeclaredScope,parseTaskScopes,sessionTaskProblem,sessionTaskReason,taskDependents} from '../runtime/js/task-scope.mjs';
 import {soloWorktreeBlocker,soloQaCounter,soloQaBase,workflowDecidesQa} from '../runtime/js/cm-ai/batch-plan.mjs';
 import {strictPriorAttemptResolved,sameTaskPriorAttemptResolved} from '../runtime/js/cm-ai/external-run-guard.mjs';
+import {validStderrTail} from '../runtime/js/cm-ai/review-stderr-tail.mjs';
 
 const writer=fileURLToPath(new URL('./cm-log-event.py',import.meta.url));
 const MERGE_BEFORE_COMPLETE='merge-before-complete-v1';
@@ -1078,7 +1079,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   // around a member result (drivers and notices act on them, never on reason text).
   const memberDiagnostics=status=>Object.freeze({
     ...(typeof status?.reviewFailure==='string'&&/^reviewer_[a-z_]{1,48}$/.test(status.reviewFailure)?{reviewFailure:status.reviewFailure}:{}),
-    ...(typeof status?.developFailure==='string'&&/^developer_[a-z_]{1,48}$/.test(status.developFailure)?{developFailure:status.developFailure}:{})});
+    ...(typeof status?.developFailure==='string'&&/^developer_[a-z_]{1,48}$/.test(status.developFailure)?{developFailure:status.developFailure}:{}),
+    ...(validStderrTail(status?.reviewStderrTail)?{reviewStderrTail:status.reviewStderrTail}:{})});
   function parallelMemberUnresolved(key,status,raw,history){
     const strict=Boolean(config.externalModels||config.executionPolicy),runId=plans.get(key).identity.runId;
     const supersedable=memberSupersedeAdmitted(config.specsDir,runId,history);

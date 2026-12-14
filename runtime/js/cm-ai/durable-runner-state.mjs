@@ -15,7 +15,8 @@ import {reviewResult,reviewReceipt} from './review-runner.mjs';
 import {checkCompletion} from './gate-bridge.mjs';
 import path from 'node:path';
 import {readCommitIntent,readCommitResult} from './task-commit-codec.mjs';
-import {inspectProviderReview,hasProviderReviewResult,inspectProviderReviewFailure,inspectProviderReviewReconciliation,REVIEWER_PROVIDER_FAILURES,abandonableReviewerExit,reviewerGoneWithoutResult} from './provider-review-observation.mjs';
+import {inspectProviderReview,hasProviderReviewResult,inspectProviderReviewFailure,inspectProviderReviewReconciliation,REVIEWER_PROVIDER_FAILURES,abandonableReviewerExit,reviewerGoneWithoutResult,externalReviewerGoneWithoutResult} from './provider-review-observation.mjs';
+import {validStderrTail} from './review-stderr-tail.mjs';
 import {readReconciliationReceipt} from './review-reconciliation.mjs';
 import {readCmAiProjectLearningWriteback} from './cm-ai-learning-writer.mjs';
 import {readCmAiTaskLearningApplication} from './cm-ai-context-refresh.mjs';
@@ -722,10 +723,17 @@ export const abandonableReviewOutcome=result=>result?.inspection!=null&&result.r
     &&(Object.hasOwn(REVIEWER_PROVIDER_FAILURES,result.observation?.result?.code)
       ||result.inspection.provider==='claude'&&abandonableReviewerExit(result.observation)
       ||reviewerGoneWithoutResult(result.observation)));
-export function abandonableReviewResult(s,contextId,records=0){
+// External-model and execution-policy runs (strict): the only abandonable end is
+// a reviewer process its worker proved gone, not by timeout, with no final
+// message (externalReviewerGoneWithoutResult). Replay also requires that no
+// receipt was journaled for the call: a receipt is reconciled, never abandoned.
+export const externalAbandonableReviewOutcome=result=>result?.inspection!=null&&result.reconciliationRequired===true
+  &&['failed','unknown'].includes(result.outcome)
+  &&externalReviewerGoneWithoutResult(result.observation,result.inspection.provider);
+export function abandonableReviewResult(s,contextId,records=0,strict=false){
   const entry=s.cache.at(-1),result=s.reviewInvocation?.result;
   return s.state==='unknown'&&entry?.effect.kind==='review'&&entry.effect.identity.attempt===s.attempt
-    &&entry.result.state==='unknown'&&abandonableReviewOutcome(result)
+    &&entry.result.state==='unknown'&&(strict?externalAbandonableReviewOutcome:abandonableReviewOutcome)(result)
     &&entry.result.reviewInvocation?.registration?.binding?.invocationId===s.reviewInvocation.registration?.binding?.invocationId
     &&reviewRedispatchCount(s.cache,s.calls,s.attempt,contextId,records)<MAX_REVIEW_REDISPATCHES;
 }
@@ -948,7 +956,12 @@ function readStarted(p,registration,effect,config) {
   need(!excluded.has(p.providerThreadId),'runner_invocation');return p.providerThreadId;
 }
 function readInvocationResult(p,registration,started,effect,config) {
-  const common=['version','protocol','type','effectId','invocationId','dispatchAt','outcome','observation','inspection','reconciliationRequired'];
+  // Optional diagnostic of a result with no accepted verdict (review-stderr-tail.mjs):
+  // a bounded, already redacted stderr tail. Validated for shape only; never read
+  // as evidence. Records without it replay exactly as before.
+  const tail=Object.hasOwn(p,'stderrTail');
+  if(tail)need(['unknown','timed_out','failed'].includes(p.outcome)&&validStderrTail(p.stderrTail),'runner_invocation');
+  const common=['version','protocol','type','effectId','invocationId','dispatchAt','outcome','observation','inspection','reconciliationRequired',...(tail?['stderrTail']:[])];
   need(p.effectId===effect.id&&p.invocationId===registration.request.invocationId,'runner_invocation');
   need(typeof p.reconciliationRequired==='boolean','runner_invocation');
   need(Number.isSafeInteger(p.dispatchAt)&&registration.record.registeredAt===p.dispatchAt,'runner_invocation');
@@ -1787,11 +1800,17 @@ export function readRunnerHistory(raw,config,version=1) {
         &&p.completionBlocks===completionBlockCount(state.cache),'runner_retry_limit');
       state.state='blocked';state.code='completion_retry_limit';state.reason=completionRetryLimitReason(p);lastReview=null;
     } else if(version===3&&p.type==='review-invocation-abandoned'&&Object.hasOwn(p,'resultDigest')&&pending===null) {
-      need(!(config.externalModels||config.executionPolicy),'external_review_reconciliation_required');
       // Abandoning a checkpointed review whose journaled result was never accepted.
+      // External-model and execution-policy runs: only an end whose reviewer process
+      // the worker proved gone with no final message, and only with no receipt
+      // journaled for it. Everything else still needs reconciliation.
+      const strict=Boolean(config.externalModels||config.executionPolicy);
+      need(!strict||lastReview!==null&&!lastReview.reconciliation
+        &&abandonableReviewResult(state,config.reviewers[0].contexts[state.attempt-1],answerGaps.reviewRedispatch[state.attempt],true),
+      'external_review_reconciliation_required');
       shape(p,[...common,'effectId','invocationId','registeredDigest','startedDigest','resultDigest','reason','at']);
       need(r.kind==='result'&&pending===null&&lastReview!==null
-        &&abandonableReviewResult(state,config.reviewers[0].contexts[state.attempt-1],answerGaps.reviewRedispatch[state.attempt]),'runner_abandon');
+        &&abandonableReviewResult(state,config.reviewers[0].contexts[state.attempt-1],answerGaps.reviewRedispatch[state.attempt],strict),'runner_abandon');
       need(p.effectId===lastReview.effect.id&&state.cache.at(-1).effect.id===lastReview.effect.id
         &&p.invocationId===lastReview.request.invocationId&&p.registeredDigest===lastReview.registrationRecord.digest
         &&p.startedDigest===(lastReview.startedRecord?.digest??null)&&p.resultDigest===lastReview.resultRecord.digest,'runner_abandon');
@@ -2037,8 +2056,9 @@ export function readRunnerHistory(raw,config,version=1) {
     &&(pending.kind!=='review'||!invocation.registration&&!joinedForInvocation)
     &&records.slice(records.findLastIndex(row=>row.payload.type==='effect-intent')+1)
       .every(row=>row.payload.type==='control'||pending.kind==='develop'&&row.payload.type==='documentation-sync-started');
-  const reviewResultAbandon=!(config.externalModels||config.executionPolicy)&&version===3&&pending===null&&lastReview!==null
-    &&abandonableReviewResult(state,config.reviewers[0].contexts[state.attempt-1],answerGaps.reviewRedispatch[state.attempt])
+  const strictRun=Boolean(config.externalModels||config.executionPolicy);
+  const reviewResultAbandon=version===3&&pending===null&&lastReview!==null&&(!strictRun||!lastReview.reconciliation)
+    &&abandonableReviewResult(state,config.reviewers[0].contexts[state.attempt-1],answerGaps.reviewRedispatch[state.attempt],strictRun)
     ?{effectId:lastReview.effect.id,invocationId:lastReview.request.invocationId,
       registeredDigest:lastReview.registrationRecord.digest,startedDigest:lastReview.startedRecord?.digest??null,
       resultDigest:lastReview.resultRecord.digest}:null;

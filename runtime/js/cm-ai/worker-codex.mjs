@@ -2,6 +2,7 @@ import {createProviderUsageCapture} from './provider-usage.mjs';
 import { spawn } from 'node:child_process';
 import { commonArgs, cleanEnvironment, configFingerprint } from './codex-config.mjs';
 import {ownedProcessCleanup} from './owned-process-cleanup.mjs';
+import {createStderrTail} from './review-stderr-tail.mjs';
 import {CODEX_RECONNECT_NOTICE_LIMIT,isCodexReconnectNotice} from './codex-reconnect-notice.mjs';
 
 // A preflight receipt is diagnostic evidence, not a human approval token.
@@ -46,7 +47,7 @@ export function codexWorker({ cwd, model, schemaPath, preflight, effort='high',
   promptTransport = 'argument', spawnProcess = spawn, onNotice = null,onUsage=null,onUsageClaim=null }) {
   if (!['argument','stdin'].includes(promptTransport)) throw new Error('invalid prompt transport');
   let used = false;
-  return async (request, { signal, onEvent, onTerminal }) => {
+  return async (request, { signal, onEvent, onTerminal, onStderrTail }) => {
     if (used) return { status: 'blocked', code: 'worker_dispatch_limit' };
     if (!preflightMatches(preflight, { cwd, model, disabledSkills, promptTransport, effort })) return { status: 'blocked', code: 'tool_preflight_missing' };
     if (signal.aborted) return { status: 'cancelled', code: 'cancelled_before_dispatch' };
@@ -59,6 +60,14 @@ export function codexWorker({ cwd, model, schemaPath, preflight, effort='high',
         cwd, env: cleanEnvironment(), stdio: [promptTransport==='stdin'?'pipe':'ignore', 'pipe', 'pipe'],shell:false,detached:process.platform!=='win32',
       });
       const cleanupGroup=ownedProcessCleanup(child);
+      // Diagnostic only (review-stderr-tail.mjs); neither the callback nor its failure changes the result.
+      const stderrTail=createStderrTail();
+      const reportStderrTail=()=>{
+        if(typeof onStderrTail!=='function')return;
+        try{const tail=stderrTail.finish();if(tail!==null)onStderrTail(tail);}catch{}
+      };
+      // Whether the CLI got past its startup: any event after thread.started/turn.started.
+      let reviewContent=false;
       let buffer = '', outputBytes = 0, value, completion = false, failure, settled = false;
       let failureTerminal = false, noticeCount = 0, reconnectNoticeCount = 0, receiptInvalid=false, rateLimited=false;
       // provider_failed stays the internal code; the published one names the class.
@@ -81,13 +90,15 @@ export function codexWorker({ cwd, model, schemaPath, preflight, effort='high',
       signal.addEventListener('abort', onAbort, { once: true });
       // Close the race between the initial signal check and handler registration.
       if (signal.aborted) onAbort();
-      child.stderr.resume(); // Never publish provider headers, auth, or raw diagnostics.
+      // Only a bounded, redacted tail is kept, and only for a failed result; never raw provider headers or auth.
+      child.stderr.on('data',chunk=>{try{stderrTail.push(chunk);}catch{}});
       child.stdout.setEncoding('utf8');
       function accept(line) {
         if (!line.trim()) return;
         let message;
         try { message = JSON.parse(line); } catch { stop('invalid_event'); return; }
         if (!validEventShape(message)) { stop('invalid_event'); return; }
+        if (!['thread.started','turn.started'].includes(message.type)) reviewContent = true;
         // While a lone error waits for its turn.failed, only further failure lines count.
         if (failureGrace !== undefined && message.type !== 'turn.failed' && message.type !== 'error') return;
         // Codex emits reconnect notices as errors but may subsequently recover.
@@ -181,10 +192,17 @@ export function codexWorker({ cwd, model, schemaPath, preflight, effort='high',
           if(completion&&providerThread&&value!==undefined)onTerminal({status:'succeeded',value});
           else if(failureTerminal&&providerThread)onTerminal({status:'failed',code:published('provider_failed')});
         }
-        if(failure==='process_cleanup_unknown')resolve({status:'failed',code:failure});
+        if(failure==='process_cleanup_unknown'){reportStderrTail();resolve({status:'failed',code:failure});}
         else if (signal.aborted) resolve({ status: 'cancelled', code: 'cancelled' });
         else if (failure || providerFailed || code !== 0 || !completion || !providerThread || value === undefined) {
-          resolve({ status: 'failed', code: published(failure ?? (providerFailed ? 'provider_failed' : 'incomplete_result')) });
+          reportStderrTail();
+          // The CLI exited by itself with an error code before any review event: a
+          // startup failure (model, login or gateway, arguments). Killed, timed out
+          // or later failures keep their code.
+          const startFailed=!timedOut&&Number.isInteger(code)&&code!==0&&exitSignal===null&&!reviewContent&&!providerFailed
+            &&(failure===undefined||failure==='invalid_event');
+          resolve({ status: 'failed', code: startFailed ? 'process_failed_on_start'
+            : published(failure ?? (providerFailed ? 'provider_failed' : 'incomplete_result')) });
         } else resolve({ status: 'succeeded', value });
       });
       if(promptTransport==='stdin'){

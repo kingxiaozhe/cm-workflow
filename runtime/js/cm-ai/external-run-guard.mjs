@@ -39,7 +39,26 @@ export function strictPriorAttemptResolved(config,history,records){
     &&history.state.reviewInvocation?.result?.reconciliationRequired!==true
     &&!history.state.calls.some(call=>call.requestedModel!=='current-session'
       &&!['succeeded','not_dispatched'].includes(call.terminal)
-      &&!records.some(row=>row.payload.type==='review-invocation-reconciled'&&row.payload.invocationId===call.invocationId));
+      // Settled on the record: reconciled from its receipt, or abandoned. Replay admits
+      // an abandonment in a strict run only for a reviewer process proven gone with no
+      // final message, so it never stands for a call that may still be running.
+      &&!records.some(row=>row.payload.type==='review-invocation-reconciled'&&row.payload.invocationId===call.invocationId)
+      &&!(call.terminal==='abandoned'&&records.some(row=>row.payload.type==='review-invocation-abandoned'&&row.payload.invocationId===call.invocationId)));
+}
+// external_prior_attempt_unresolved names the run that blocks and how to settle it.
+// Only identifiers and states the journal already holds; no paths, no provider text.
+const safeWord=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value)?value:null;
+function unresolvedPriorAttempt(runId,{taskId=null,state=null,code=null,fix=false,sameTask=false}={}){
+  const name=safeWord(runId)??'（运行名无法显示）',task=safeWord(taskId),where=safeWord(state)?`${state}${safeWord(code)?`/${code}`:''}`:null;
+  const reason=`同一代码根上的${fix?' cm-fix ':''}运行 ${name}${task?`（任务 ${task}）`:''}${where?`停在 ${where}`:''}，`
+    +(sameTask?'它是同一任务的上一次运行、还没有了结；':'它有还没有了结的外部模型调用或未知结果；')
+    +'外部运行守卫因此不允许在这个代码根上新建运行（防止换一个运行绕过它）。'
+    +`解法：用运行 ${name} 的原配置以 --mode resume 只读 status，按它给出的 pendingAction 处理`
+    // cm-fix external reviews have no abandon exit; only reconciliation is named for them.
+    +(fix?'（reconcile_review 对账；其余按原运行的恢复说明）；'
+      :'（reconcile_review 对账；abandon_review 放弃已证明退出的审查后 advance 重派；其余按原运行的恢复说明）；')
+    +'status 没有可用操作时，把它的 reason 和要附的信息交维护者。不要删除或改写那个运行的存档。';
+  return Object.assign(new Error('external_prior_attempt_unresolved'),{code:'external_prior_attempt_unresolved',reason,blockingRunId:safeWord(runId)});
 }
 // A prior run of the same task on the same code root.
 export function sameTaskPriorAttemptResolved(history){
@@ -124,7 +143,7 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
         inspectFixExecutionHistory({specsRoot:specsDir,identity:snapshot.identity});
         // A completed parent may reopen read-only between its original serial child steps.
         if(fix.qaSource&&digest(fix.qaSource.identity)===digest(identity))continue;
-        need(fixCallsResolved(snapshot.records,fix),'external_prior_attempt_unresolved');
+        if(!fixCallsResolved(snapshot.records,fix))throw unresolvedPriorAttempt(entry.name,{fix:true});
         continue;
       }
       // An unfinished initializer has no task identity and cannot safely be ignored.
@@ -133,11 +152,12 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
       if(config.root!==codeProject)continue;
       const history=readRunnerHistory(snapshot.records,config,init.version);
       // Unknown external work belongs to the code root, even across tasks/features.
-      need(strictPriorAttemptResolved(config,history,snapshot.records),'external_prior_attempt_unresolved');
+      const prior={taskId:config.identity?.taskId,state:history.state.state,code:history.state.code};
+      if(!strictPriorAttemptResolved(config,history,snapshot.records))throw unresolvedPriorAttempt(entry.name,prior);
       need(!oldWriterOpen(execution,entry.name),'external_prior_writer_active');
       if(config.identity.taskId!==identity.taskId
         ||config.completion?.owner?.tasksPath!==path.join(specsDir,feature,'tasks.md'))continue;
-      need(sameTaskPriorAttemptResolved(history),'external_prior_attempt_unresolved');
+      if(!sameTaskPriorAttemptResolved(history))throw unresolvedPriorAttempt(entry.name,{...prior,sameTask:true});
       need(!oldWriterOpen(execution,entry.name),'external_prior_writer_active');
     }
     return lease;

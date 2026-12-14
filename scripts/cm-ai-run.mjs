@@ -722,7 +722,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     // Config diagnostics contain field names/reasons, never field values or provider text.
     const code=typeof cause.code==='string'&&(/^[a-z_]+$/.test(cause.code)
       ||cause.code.startsWith('invalid_config: '))?cause.code:'control_failed';
-    const reason=(code==='runner_invocation'||EXECUTOR_REASON_CODES.has(code))&&typeof cause.reason==='string'?cause.reason:null;
+    const reason=(['runner_invocation','external_prior_attempt_unresolved'].includes(code)||EXECUTOR_REASON_CODES.has(code))&&typeof cause.reason==='string'?cause.reason:null;
     error.write(JSON.stringify({error:{code,...(reason?{reason}:{})}})+'\n');return 1;
   }finally{run?.close();}
 }
