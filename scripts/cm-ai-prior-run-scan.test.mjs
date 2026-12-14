@@ -106,3 +106,26 @@ test('第一条记录是数字、或存档是符号链接时，两处都照旧�
   assert.throws(()=>assertNoUnrecordedPriorCode(task));
   assert.throws(()=>guard(task));
 });
+
+// 重开（supersede）找旧运行时同理：2026-12-14 Wue 规格 18 T-006 重开实例，上面那份读不了的
+// cm-fix 存档让 --supersede-reviewed-evidence 的新运行以 limit_exceeded 建不起来。
+// 别的任务、别的功能的存档只看第一条记录就跳过；本任务的旧运行仍整份读取。
+import {prepareReviewedEvidenceSupersession} from '../runtime/js/cm-ai/reviewed-evidence-supersede.mjs';
+const supersede=task=>prepareReviewedEvidenceSupersession({...task,reason:'fixture'});
+
+test('重开：读不了的别家旧存档不挡路，照常报「没有同 feature、task 的旧运行」',t=>{
+  const {task,unreadable}=fixture(t);
+  unreadable('fix-notify-complete-bg3',{workflow:'cm-fix-stages-v1'});
+  unreadable('db-T002',{version:3,config:{identity:{taskId:'T-002'},taskLearning:{feature:FEATURE}}});
+  unreadable('other-feature',{version:3,config:{identity:{taskId:'T-001'},taskLearning:{feature:'17.other'}}});
+  assert.throws(()=>supersede(task),error=>/没有同 feature、task 的旧运行/.test(error.reason));
+});
+
+test('重开：本任务的旧运行、看不出归属的存档读不了时照旧报错',t=>{
+  const {task,unreadable}=fixture(t);
+  unreadable('db-T001-old',{version:3,config:{identity:{taskId:'T-001'},taskLearning:{feature:FEATURE}}});
+  assert.throws(()=>supersede(task),error=>!/没有同 feature、task 的旧运行/.test(error.reason??''));
+  fs.rmSync(path.join(task.specsDir,'.reviews','.execution','db-T001-old'),{recursive:true});
+  unreadable('odd-first',null);
+  assert.throws(()=>supersede(task),error=>!/没有同 feature、task 的旧运行/.test(error.reason??''));
+});

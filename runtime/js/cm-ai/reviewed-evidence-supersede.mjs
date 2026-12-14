@@ -167,7 +167,7 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
   if(fs.existsSync(execution))for(const entry of fs.readdirSync(execution,{withFileTypes:true})){
     if(!entry.isDirectory()||entry.name===identity.runId)continue;
     const stateFile=path.join(execution,entry.name,'state.json');
-    if(!fs.existsSync(stateFile))continue;
+    if(!fs.existsSync(stateFile)||!mayBeSameTask(stateFile,feature,identity.taskId))continue;
     let snapshot;
     try{snapshot=readExecutionSnapshot({specsRoot:specsDir,
       identity:{repositoryId:identity.repositoryId,runId:entry.name}});}
@@ -276,6 +276,21 @@ function mayBeThisTask(file,task){
     if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16*1024*1024)return true;
     const first=JSON.parse(fs.readFileSync(file,'utf8'))?.records?.[0]?.payload;
     return first===null||typeof first!=='object'||sameTaskFirst(first,task);
+  }catch{return true;}
+}
+
+// 重开找旧运行用的预筛：条件与下面完整读取后的「不是本任务就跳过」逐字相同（任务号或功能不同），
+// 只是先凭第一条记录判断，不整份解码。不这样做，同一 specs 下别家一份读不了的存档
+// （2026-12-14 实例：cm-fix 运行里超过 1 MiB 的压缩记录）会让所有重开以 limit_exceeded 失败。
+// 路径/身份不匹配的同任务运行仍要完整读取后报错，所以这里不比代码根与 tasks.md 路径；
+// 拿不准（读不了、不是普通文件、过大、格式不对、第一条不是对象）一律返回真，照旧完整读取。
+function mayBeSameTask(file,feature,taskId){
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16*1024*1024)return true;
+    const first=JSON.parse(fs.readFileSync(file,'utf8'))?.records?.[0]?.payload;
+    if(first===null||typeof first!=='object')return true;
+    return first.config?.identity?.taskId===taskId&&first.config?.taskLearning?.feature===feature;
   }catch{return true;}
 }
 
