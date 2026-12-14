@@ -120,8 +120,11 @@ batch PLAN 还需原 `taskKey`。QA 子运行沿原 `fix_action`，`fixOperation
 及原 `invocationId`，仍核对父子关联。对账只核对原调用记录，不启动模型或预检。
 可信迟到合法结果恢复原审查状态；cm-ai 可信 provider failure 对账后允许原一次预算内、
 新上下文直接重试。cm-fix 对账失败只进入 `review_provider_failed` 明确阻断，未提供
-重试出口。除上面「审查进程已证明退出」的出口外，无可信证据时禁止人工 abandon／recover 与自动重派；
-cm-fix 的外部审查没有这个出口，仍只能对账。合法 `changes_requested`
+重试出口。除上面「审查进程已证明退出」的出口外，无可信证据时禁止人工 abandon／recover 与自动重派。
+cm-fix 的外部审查有同一个出口，条件相同（非超时的 `process_closed`、没有最终消息、存档里没有回执），用它原有的操作：
+原因审查与第二轮最终审查 status 带 `reviewAbandonable`，用 `abandon_review`；首轮最终审查 status 带
+`finalReviewRecoverable: true`，用 `recover_final_review`；次数沿用各自原有上限，放弃或恢复留有记录，了结后同一代码根可新建运行。
+不满足条件时两者仍拒绝为 `external_review_reconciliation_required`，`progress.nextAction` 写「交维护者」。合法 `changes_requested`
 保留原第二轮预算。旧无新快照的 run 保留原恢复合同，未迁移旧 run。
 
 旧六用途设置及 task／project／global 文件只读预览，比较有效开发与审查选择，包括旧部分配置

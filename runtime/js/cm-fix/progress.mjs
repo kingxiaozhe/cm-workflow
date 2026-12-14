@@ -78,6 +78,26 @@ export function fixProgress(status,config={},authorization={}){
     if(recoveryLimit)return {...result,current:'首轮最终审查无线程恢复已用满',blocker:'fix_review_recovery_limit',
       nextAction:'首轮最终审查的 worker 连续没有打开审查线程，无线程恢复已用满 2 次，不再续审。先查清审查 CLI 为何起不来（登录、额度、网络或本机环境）；原运行记录保留，修好后发 cancel 结束本运行，用新的 runId 重新发起修复。',
       requiresUser:true};
+    // External-model and execution-policy runs (status carries reviewReconciliation), when
+    // the unknown result is a review's: name only the operation the owner would accept,
+    // or say that there is none. An interrupted local step keeps the general hint below.
+    const unfinished=value=>Boolean(value)&&value.observationStatus!=='completed';
+    const reviewUnknown=finalPending||['cause_review','final_review','revision_final_review'].includes(status.pending)
+      ||unfinished(status.causeReview)||unfinished(status.revisionFinalReview)||Boolean(status.reviewReconciliation?.available)
+      ||Boolean(status.reviewAbandonable)||status.reviewAbandonBudgetExhausted===true||status.finalReviewRecoverable===true;
+    if(status.reviewReconciliation&&reviewUnknown){
+      const strictNext=status.reviewReconciliation.available
+        ?'原调用的终态与本地清理收据已保存：用 reconcile_review（原 invocationId）接纳，不派发模型。'
+        :status.finalReviewRecoverable?'审查进程已经退出（不是超时）、没有最终消息、也没有可对账的回执：先用审查的同一环境手工跑一次审查 CLI 确认能正常回答，核对当前审查包并取得本次一次续审授权（recover_final_review），再恢复原任务。'
+        :status.reviewAbandonable?'审查进程已经退出（不是超时）、没有最终消息、也没有可对账的回执：先用审查的同一环境手工跑一次审查 CLI 确认能正常回答，再用 abandon_review（--allow-abandon-review，原因审查每轮、第二轮最终审查各最多两次）留痕放弃这次调用，然后重新审查。'
+        :status.reviewAbandonBudgetExhausted?'fix_review_abandon_budget_exhausted: 本轮审查已无结论放弃重派 2 次，不再重派；当前没有可执行的恢复操作，交维护者处理，并附上 runId、本次 status 输出和运行存档里这次审查的 registered／started／result 记录。'
+        :'宿主不能证明原审查调用已停止（超时结束、没有观测到进程关闭、清理结果不明、已收到最终消息或在途中断），也没有可对账的回执；当前没有可执行的恢复操作。交维护者处理，并附上 runId、本次 status 输出和运行存档里这次审查的 registered／started／result 记录；不要删存档、换 runId 或重派。';
+      return {...result,current:finalPending?'独立审查结果未确认':'操作结果未确认',blocker:'result_unconfirmed',nextAction:strictNext,requiresUser:true,
+        ...(finalPending&&status.finalReviewRecoverable?{recovery:{invocationId:invocation.invocationId,packageDigest:invocation.packageDigest,
+          completedRecoveryPreparations:status.finalReviewRecoveryCount??0,
+          needsFreshInvocationBinding:(status.finalReviewRecoveryCount??0)>0,
+          knownThread:Boolean(invocation.providerThreadId),authorizationGranted:false}}:{})};
+    }
     return {...result,current:finalPending?'独立审查结果未确认':'操作结果未确认',blocker:'result_unconfirmed',
       remaining:finalPending?['取得有效独立审查结果','保存审查证据','核对完成条件','审后回归',...(config.walkthrough?['走查']:[]),'完成收尾']:null,
       nextAction:finalPending&&(invocation.providerThreadId||(status.finalReviewRecoveryCount??0)<2)

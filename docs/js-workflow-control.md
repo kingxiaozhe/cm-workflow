@@ -102,6 +102,7 @@ cm-ai 宿主返回的可选 `guidance` 说明当前阻塞与下一步：`summary
 `cause_review`、`final_review`、`revision_final_review`、`learning_writeback`、
 `revision_learning_writeback`、`handoff`、`revision_handoff` 一律拒绝本操作，返回 `fix_abandon_unavailable`。
 第一轮最终审查的既有人工续审仍是其唯一出口；原因审查与第二轮最终审查见下节 `abandon_review`。
+外部模型与执行策略运行里，这两类操作只对「审查进程已证明退出、没有最终消息、没有回执」的结束开放（status 的 `reviewAbandonable`／`finalReviewRecoverable`），其余拒绝为 `external_review_reconciliation_required`，见 [外部模型](external-models.md)。
 
 放弃追加 `fix-abandoned-N` 记录和 `abandon` 日志；记录绑定旧 intent 摘要，`status.abandoned` 显示步骤、原因和时间。
 重做回到原待执行阶段，intent/result 用 `-retry-N-` ID；红灯输出加 `-retry-N.md`，旧记录和输出保留。

@@ -101,6 +101,7 @@
   "cm-fix-drive.test.mjs": 8,
   "cm-fix-escalation.test.mjs": 32,
   "cm-fix-execution.test.mjs": 6,
+  "cm-fix-external-review-exit.test.mjs": 12,
   "cm-fix-final-review.test.mjs": 1,
   "cm-fix-host-review-assembly.test.mjs": 1,
   "cm-fix-host-review.test.mjs": 57,
