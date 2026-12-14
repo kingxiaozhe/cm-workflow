@@ -243,9 +243,47 @@ def task_writer(reviews: Path, tasks: Path, feature: str) -> Iterator[Path]:
             yield lock
 
 
+NODE_COMMAND: str | None = None
+
+
+def node_command() -> str:
+    """Return the node to start, preferring the real binary over a PATH shim.
+
+    mark-done-locked only runs as a direct child of this lock adapter. A
+    version-manager shim (volta, asdf) named `node` on PATH starts the real
+    node as its own child, so the parent check refused every write (same
+    cause as cm-log-event.py, MGT user report 2026-12). CM_NODE_BIN is used
+    as given; otherwise `node` is asked once for its own executable path. An
+    unusable answer keeps the previous `node` lookup.
+    """
+    global NODE_COMMAND
+    if NODE_COMMAND is not None:
+        return NODE_COMMAND
+    declared = os.environ.get("CM_NODE_BIN")
+    if declared:
+        NODE_COMMAND = declared
+        return NODE_COMMAND
+    NODE_COMMAND = "node"
+    try:
+        probe = subprocess.run(
+            ["node", "-e", "process.stdout.write(process.execPath)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=30,
+        )
+        candidate = probe.stdout.decode("utf-8")
+        if probe.returncode == 0 and os.path.isabs(candidate) and os.path.isfile(candidate):
+            NODE_COMMAND = candidate
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        pass
+    return NODE_COMMAND
+
+
 def run_js(arguments: Sequence[str], *, environment: Mapping[str, str] | None = None, capture: bool = False):
     entry = Path(__file__).resolve().with_name("cm-task-gate.mjs")
-    return subprocess.run(["node", str(entry), *arguments], check=False, text=True, encoding="utf-8", capture_output=capture, env=dict(environment) if environment is not None else None)
+    return subprocess.run([node_command(), str(entry), *arguments], check=False, text=True, encoding="utf-8", capture_output=capture, env=dict(environment) if environment is not None else None)
 
 
 def read_js_object(arguments: Sequence[str], *, environment: Mapping[str, str] | None = None) -> dict[str, object]:
