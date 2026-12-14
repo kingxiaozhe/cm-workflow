@@ -61,3 +61,48 @@ test('第一条记录看不出归属（不是对象、整份不是 JSON）时照
   fs.writeFileSync(path.join(dir,'state.json'),'{not json',{mode:0o600});
   assert.throws(()=>assertNoUnrecordedPriorCode(task));
 });
+
+// 外部模型串行守卫（acquireExternalRunGuard）同理：它只管同一代码根，别的代码根的旧运行
+// 只看第一条记录就跳过——不整份解码，也不对已删掉的旧工作区路径取真实路径（以前抛 ENOENT，
+// 只报 host_launch_failed，2026-12-14 Wue 实例：旧运行的工作区 wue-repeat 已删）。
+import {acquireExternalRunGuard} from '../runtime/js/cm-ai/external-run-guard.mjs';
+const fixFirst=cwd=>({workflow:'cm-fix-stages-v1',configuration:{reproduction:{cwd}}});
+const aiFirst=root=>({version:3,config:{root,identity:{taskId:'T-009'}}});
+const guard=task=>acquireExternalRunGuard({specsDir:task.specsDir,codeProject:task.codeProject,identity:task.identity,feature:FEATURE});
+
+test('串行守卫：别的代码根的旧运行读不了、或旧工作区已删，都不挡新运行',t=>{
+  const {task,unreadable}=fixture(t);
+  const other=path.join(path.dirname(task.codeProject),'other');fs.mkdirSync(other);
+  unreadable('fix-deleted-worktree',fixFirst(path.join(path.dirname(task.codeProject),'deleted-worktree')));
+  unreadable('fix-other-root',fixFirst(other));
+  unreadable('ai-other-root',aiFirst(other));
+  const lease=guard(task);lease.close();
+});
+
+test('串行守卫：本代码根的旧运行读不了照旧报错',t=>{
+  const {task,unreadable}=fixture(t);
+  unreadable('fix-same-root',fixFirst(task.codeProject));
+  assert.throws(()=>guard(task));
+});
+
+test('串行守卫：本代码根的 cm-ai 旧运行、看不出代码根的旧运行读不了照旧报错',t=>{
+  const {task,unreadable}=fixture(t);
+  unreadable('ai-same-root',aiFirst(task.codeProject));
+  assert.throws(()=>guard(task));
+  fs.rmSync(path.join(task.specsDir,'.reviews','.execution','ai-same-root'),{recursive:true});
+  unreadable('no-root',{version:3,config:{}});
+  assert.throws(()=>guard(task));
+});
+
+test('第一条记录是数字、或存档是符号链接时，两处都照旧完整读取并报错',t=>{
+  const {task,unreadable}=fixture(t);
+  unreadable('number-first',42);
+  assert.throws(()=>assertNoUnrecordedPriorCode(task));
+  assert.throws(()=>guard(task));
+  fs.rmSync(path.join(task.specsDir,'.reviews','.execution','number-first'),{recursive:true});
+  unreadable('real',{workflow:'cm-fix-stages-v1'});
+  const dir=path.join(task.specsDir,'.reviews','.execution','linked');fs.mkdirSync(dir,{mode:0o700});
+  fs.symlinkSync(path.join(task.specsDir,'.reviews','.execution','real','state.json'),path.join(dir,'state.json'));
+  assert.throws(()=>assertNoUnrecordedPriorCode(task));
+  assert.throws(()=>guard(task));
+});

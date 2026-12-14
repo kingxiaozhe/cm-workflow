@@ -79,6 +79,26 @@ export const externalRunGuardExists=(specsDir,codeProject)=>fs.existsSync(path.j
 // renamed package). Reading them only under the current one threw identity_mismatch
 // and blocked every strict run on any code root. Read such a run under the identity
 // it recorded, then inspect it like any other: skipping it could hide an attempt.
+// 只凭第一条记录（从不压缩，原样即逻辑内容）就能确定「代码根不是本代码根」的旧运行，
+// 不整份解码、也不对它的旧路径取真实路径：串行锁只管同一代码根，下面完整读取后对别的
+// 代码根同样是直接跳过。不这样做，同一 specs 下任何一份读不了的别家存档（2026-12-14 实例：
+// cm-fix 运行里超过 1 MiB 的压缩记录）或已删掉的旧工作区路径（realpath 抛 ENOENT，只报
+// host_launch_failed）都会让所有新运行建不起来。拿不准一律返回真，交给完整读取照旧报错。
+function mayShareCodeRoot(file,codeProject){
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16*1024*1024)return true;
+    const init=JSON.parse(fs.readFileSync(file,'utf8'))?.records?.[0]?.payload;
+    if(init?.workflow==='cm-fix-stages-v1'){
+      const cwd=init.configuration?.reproduction?.cwd;
+      if(typeof cwd!=='string'||!path.isAbsolute(cwd))return true;
+      // 不存在的目录不可能是本代码根（本代码根已核实存在且是真实路径）
+      return fs.existsSync(cwd)&&fs.realpathSync(cwd)===codeProject;
+    }
+    const root=init?.config?.root;
+    return typeof root!=='string'||root===codeProject;
+  }catch{return true;}
+}
 function readPriorSnapshot(specsDir,repositoryId,execution,runId){
   try{return readExecutionSnapshot({specsRoot:specsDir,identity:{repositoryId,runId}});}
   catch(error){
@@ -142,6 +162,7 @@ export function acquireExternalRunGuard(definition,{strictOnly=false}={}){
         continue;
       }
       need(entry.isDirectory()&&!entry.isSymbolicLink(),'external_prior_run_unverifiable');
+      if(!mayShareCodeRoot(path.join(execution,entry.name,'state.json'),codeProject))continue;
       const snapshot=readPriorSnapshot(specsDir,identity.repositoryId,execution,entry.name);
       const init=snapshot.records[0]?.payload,config=init?.config;
       if(init?.workflow==='cm-fix-stages-v1'){
