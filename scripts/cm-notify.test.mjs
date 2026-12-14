@@ -27,7 +27,10 @@ const HOST_SESSION=new URL('../runtime/js/cm-ai/host-session.mjs',import.meta.ur
 // appends its environment message and stdin payload to sent.jsonl.
 function home(t,{exit=0,sleepMs=0,config={}}={}){
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-notify-')));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  // The fake sender is detached and may still append sent.jsonl while the directory is
+  // being removed; a plain recursive rm then fails with ENOTEMPTY and fails the test
+  // (CI main 2026-12-14, 'a busy state lock delays the progress clear'). Retry instead.
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100}));
   const sent=path.join(dir,'sent.jsonl'),script=path.join(dir,'fake-notify.mjs');
   fs.writeFileSync(script,`import fs from 'node:fs';let input='';process.stdin.on('data',c=>input+=c);
 process.stdin.on('end',()=>{setTimeout(()=>{fs.appendFileSync(${JSON.stringify(sent)},JSON.stringify({title:process.env.CM_NOTIFY_TITLE,
