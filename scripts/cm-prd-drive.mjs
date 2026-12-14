@@ -335,11 +335,11 @@ function validate(kind,value,ctx){
     exact(value.result,['verdict','packageDigest','examinedPaths','findings','summary'],'review.json.result');
     check(['approved','changes_requested','blocked'].includes(value.result.verdict)&&hash(value.result.packageDigest)
       &&Array.isArray(value.result.examinedPaths)&&Array.isArray(value.result.findings)&&nonempty(value.result.summary),'review.json.result');
+    let prepared;
     try{const draft=ctx.request.stage==='design'?ctx.state?.checkpoint?.analysis?.designDraft:ctx.state?.checkpoint?.analysis?.draft;
-      const prepared=preparePrdReview({specs:ctx.specs,draft,stage:ctx.request.stage,feature:ctx.request.feature});
-      const paths=(ctx.request.stage==='design'?['requirements.md','design.md']:['requirements.md','design.md','tasks.md'])
-        .map(name=>`${ctx.request.feature}/${name}`).sort();
-      inspectPrdReviewResponse({reviewPackage:prepared.reviewPackage,packageDigest:prepared.packageDigest,authorContextId:ctx.hostContext,response:value});}
+      prepared=preparePrdReview({specs:ctx.specs,draft,stage:ctx.request.stage,feature:ctx.request.feature});}
+    catch(e){fail('review.json 与当前原审查包不匹配',e.code??e.message);}
+    try{inspectPrdReviewResponse({reviewPackage:prepared.reviewPackage,packageDigest:prepared.packageDigest,authorContextId:ctx.hostContext,response:value});}
     catch(e){
       // Same validator as the host, run before the host starts: nothing is claimed or recorded yet,
       // so a format slip costs no review attempt. Say which field, what is expected and what was sent.

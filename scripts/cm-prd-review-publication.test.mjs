@@ -143,19 +143,23 @@ test('regression: a refused r1 result names the field, the expected format and w
     assert.throws(publish,error=>{assert.equal(error.code,code);check(error.reason);return true;});
     Object.assign(response,JSON.parse(saved));
   };
-  const narrow={id:'N-1',severity:'blocker',path:'1.guide/design.md',message:'SECRET-FINDING-TEXT',scenario:'x',
+  const narrow={id:'N-1',severity:'blocker',path:'1.guide/design.md',message:'FINDING-BODY-TEXT',scenario:'x',
     security:false,dataLoss:false,silentFailure:false,violatesWrittenRule:true};
   refused(r=>{r.result.verdict='changes_requested';r.result.findings=[narrow];},'invalid_finding_shape',reason=>{
     assert.equal(reason.field,'response.result.findings[0]');
     assert.match(reason.expected,/P0\|P1\|P2\|P3/);assert.match(reason.expected,/narrow-review/);
     assert.ok(reason.actual.keys.includes('scenario'));assert.equal(reason.actual.severity,'blocker');
-    assert.doesNotMatch(JSON.stringify(reason),/SECRET-FINDING-TEXT/);
+    assert.doesNotMatch(JSON.stringify(reason),/FINDING-BODY-TEXT/);
   });
   const valid={id:'F-1',severity:'P1',path:'1.guide/design.md',message:'m',evidence:'e'};
   refused(r=>{r.result.verdict='changes_requested';r.result.findings=[valid,{...valid,id:'F-2',severity:'major'}];},
     'invalid_finding_severity',reason=>{assert.equal(reason.field,'response.result.findings[1]');assert.equal(reason.actual.severity,'major');});
   refused(r=>{r.result.verdict='changes_requested';r.result.findings=[{...valid,path:'1.guide/other.md'}];},
     'invalid_finding_path',reason=>{assert.equal(reason.field,'response.result.findings[0]');assert.equal(reason.actual.path,'1.guide/other.md');});
+  // 审查 r1 意见：id 格式不合规时也要指到真正被拒的那一条，不能指到后面另一条。
+  refused(r=>{r.result.verdict='changes_requested';r.result.findings=[{...valid,id:'问题1'},{...valid,id:'F-2',severity:'major'}];},
+    'invalid_finding_id',reason=>{assert.equal(reason.field,'response.result.findings[0]');assert.equal(reason.actual.id,'问题1');
+      assert.match(reason.expected,/ASCII letters, digits/);});
   refused(r=>{r.result.examinedPaths=['1.guide/tasks.md','1.guide/design.md','1.guide/requirements.md'];},'missing_material',reason=>{
     assert.equal(reason.field,'response.result.examinedPaths');
     assert.deepEqual(reason.expected,['1.guide/design.md','1.guide/requirements.md','1.guide/tasks.md']);

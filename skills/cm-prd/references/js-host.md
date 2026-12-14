@@ -85,7 +85,7 @@ result必须填真实结果，不留空对象。不同kind的合同见当前请�
 `answers/review.json` 顶层只有 `reviewer`、`contextId`、`independent`、`at`、`result`（self-degraded 另加 `degradedReason`）。`at` 必须是 `new Date().toISOString()` 的写法（毫秒三位加 `Z`）；微秒、不带毫秒、带时区偏移都报 `prd_review_timestamp_invalid`。
 `result` 只有 `verdict`、`packageDigest`、`examinedPaths`、`findings`、`summary` 五个键：`verdict` 取 `approved|changes_requested|blocked`；`packageDigest` 取 `final_review_package` 返回的原值；
 `examinedPaths` 正好是包里的规格文件并按字典序排好（design 阶段 `{feature}/design.md`、`{feature}/requirements.md`，split 阶段再加 `{feature}/tasks.md`）；`summary` 非空。
-每条 finding 只有 `id`、`severity`（`P0|P1|P2|P3`）、`path`（取 `examinedPaths` 之一）、`message`、`evidence` 五个键，`id` 不重复；`approved` 不得含 P0–P2，`changes_requested` 至少一条 P0–P2。
+每条 finding 只有 `id`、`severity`（`P0|P1|P2|P3`）、`path`（取 `examinedPaths` 之一）、`message`、`evidence` 五个键；`id` 不重复，只用英文字母、数字、`.`、`_`、`-`，以字母或数字开头，最长 128 个字符（如 `F-1`，中文 id 报 `invalid_finding_id`）；`approved` 不得含 P0–P2，`changes_requested` 至少一条 P0–P2。
 
 ```json
 {"reviewer":"claude-cli","contextId":"reviewer-1","independent":true,"at":"2026-09-08T00:00:00.000Z",
@@ -110,7 +110,7 @@ JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处
    通过后save_draft保存当前草稿；冲突/unknown保留现场，不覆盖或自动重试。
 2. 含高风险的批次在analysis_ready发送`{requestId,operation:"plan_design",text:"真实设计要求"}`；疑问用advance答复。
    design_ready后先按实际设计复核原9.5，发送`{requestId,operation:"select_design_reviews",draftDigest,risks}`。
-   draftDigest取当前designDraft；risks逐一覆盖全部feature：`{feature,signals,evidence}`，不漏低风险项。
+   draftDigest取当前designDraft；risks逐一覆盖全部feature：`{feature,signals,evidence}`，不漏低风险项；`feature` 取 `designDraft.features[].directory` 原值（如 `1.guide`），条数与 features 相同且不重复，否则报 `prd_design_risk_binding` 或 `prd_design_risk_invalid`。
    signals包含greenfieldAdr、architectureOrDataFlow、newRuntimeDependencyOrToolchain、publicContractDataOrSecurity、
    fiveOrMoreFunctions五个布尔值；evidence是数组至少一项、每项去掉首尾空白后仍非空的字符串，每项一条实际代码/需求/设计核对依据（写成单个字符串时宿主回包为host_request_failed，stderr诊断原码prd_design_risk_invalid，实跑教训2026-11-30）；未知先问，不填写猜测的false。
    每会话只登记一次；登记不授权review或审批，已有design尝试不能改列低风险，不能重启会话重置。

@@ -50,7 +50,8 @@ export function inspectPrdReviewResponse({reviewPackage,packageDigest,authorCont
 // a reviewer answered in the narrow-review finding format and only got `invalid_finding_shape`.)
 const RESULT_KEYS=['verdict','packageDigest','examinedPaths','findings','summary'];
 const FINDING_KEYS=['id','severity','path','message','evidence'];
-const FINDING_EXPECTED='exactly id, severity (P0|P1|P2|P3), path (one of examinedPaths), message, evidence (both non-empty text). '
+const FINDING_ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const FINDING_EXPECTED='exactly id (unique; ASCII letters, digits, dot, underscore, hyphen; starts with a letter or digit; at most 128 characters), severity (P0|P1|P2|P3), path (one of examinedPaths), message, evidence (both non-empty text). '
   +'The narrow-review finding format (severity blocker|major|minor, scenario, security/dataLoss/silentFailure/violatesWrittenRule) is a different contract and is refused here';
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const kind=value=>value===null?'null':Array.isArray(value)?'array':typeof value;
@@ -72,14 +73,14 @@ function prdReviewResultReason(code,result,packageDigest,examinedPaths){
       const index=result.findings.findIndex(item=>{
         const bad=!plain(item)||Object.keys(item).length!==FINDING_KEYS.length||!FINDING_KEYS.every(key=>Object.hasOwn(item,key))
           ||!['P0','P1','P2','P3'].includes(item.severity)||![...examinedPaths].includes(item.path)
-          ||typeof item.id!=='string'||seen.has(item.id)||!['message','evidence'].every(key=>typeof item[key]==='string'&&item[key].trim());
+          ||typeof item.id!=='string'||!FINDING_ID.test(item.id)||seen.has(item.id)||!['message','evidence'].every(key=>typeof item[key]==='string'&&item[key].trim());
         if(plain(item)&&typeof item.id==='string')seen.add(item.id);
         return bad;
       });
       const item=result.findings[index];
       return index<0?{field:'response.result.findings',expected:`each finding: ${FINDING_EXPECTED}; ids unique`,actual:`${result.findings.length} findings`}
         :{field:`response.result.findings[${index}]`,expected:FINDING_EXPECTED,
-          actual:plain(item)?{keys:keysOf(item),severity:short(item.severity),path:short(item.path)}:`(${kind(item)})`};
+          actual:plain(item)?{keys:keysOf(item),id:short(item.id),severity:short(item.severity),path:short(item.path)}:`(${kind(item)})`};
     }
     return {field:'response.result',expected:`exactly ${RESULT_KEYS.join(', ')}; verdict approved|changes_requested|blocked; summary non-empty text`,
       actual:{keys:keysOf(result),verdict:short(result.verdict)}};
