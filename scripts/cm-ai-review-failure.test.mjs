@@ -53,7 +53,10 @@ const marker='<cm-review-data-json>\\n';const data=JSON.parse(prompt.slice(promp
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({mode:b.mode,attempt:data.reviewPackage.identity.attempt,
   verdictRules:prompt.includes('approved requires zero P0, P1 and P2 findings')})+'\\n');
 const session_id=randomUUID(),out=e=>process.stdout.write(JSON.stringify(e)+'\\n');
-if(b.mode==='no_init'){out({type:'system',subtype:'status',session_id});process.exit(1);}
+// no_init: an unrecognized first event, then the process stays alive for the
+// worker's kill. Exiting non-zero by itself here would race that kill and turn
+// into process_failed_on_start under load (covered in cm-review-start-failure.test.mjs).
+if(b.mode==='no_init'){out({type:'system',subtype:'status',session_id});setInterval(()=>{},1000);await new Promise(()=>{});}
 out({type:'system',subtype:'init',cwd:process.cwd(),session_id,tools:['StructuredOutput'],mcp_servers:[],
   model:'fixture',permissionMode:'dontAsk',slash_commands:[],apiKeySource:'ANTHROPIC_API_KEY',
   claude_code_version:'2.1.274',output_style:'default',agents:[],skills:[],plugins:[],uuid:randomUUID()});
