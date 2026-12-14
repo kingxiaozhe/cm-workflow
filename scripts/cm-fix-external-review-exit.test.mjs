@@ -202,11 +202,11 @@ async function finalFixture(t,firstEnd,laterSteps=[]){
   const model='synthetic',review={model,effort:'low',disabledSkills:[],preflight:{passed:true,cli_model:model,prompt_transport:'stdin',
     config_fingerprint:configFingerprint({cwd,model,effort:'low',disabledSkills:[]})}};
   let calls=0,repairs=0;
-  const workerFactory=()=>async({prompt},{onEvent})=>{
+  const workerFactory=()=>async({prompt},{onEvent,onStderrTail})=>{
     calls++;const data=JSON.parse(prompt.split('<cm-review-data-json>\n')[1]);
     start(onEvent,`final-thread-${calls}`);
     const step=[firstEnd,...laterSteps][calls-1];
-    if(step)return step(onEvent,data);
+    if(step)return step(onEvent,data,onStderrTail);
     for(const event of [{event:'item.completed',item_type:'agent_message'},{event:'turn.completed',item_type:null},closed(0)])onEvent(event);
     return {status:'succeeded',value:{verdict:'approved',packageDigest:data.reviewPackage.packageDigest,examinedPaths:data.examinedPaths,findings:[],summary:'Synthetic'}};
   };
@@ -306,4 +306,43 @@ for(const [label,second,eligible] of [
   assert.equal(owner.status().revisionFinalReview?.observationStatus,'completed');assert.equal(f.calls(),3);
   owner.close();
   acquireExternalRunGuard({specsDir:path.join(f.cwd,'docs/fixes'),codeProject:f.cwd,identity:{...f.config.identity,runId:'next-run',taskId:'T-FIX-next'},feature:'fix'}).close();
+});
+
+// The reviewer CLI's stderr tail (bounded and redacted by the shared worker code) is kept
+// with a cm-fix review that ended without a verdict, like cm-ai keeps it.
+const TAIL='Error: model fake is not available';
+const rehash=(file,change)=>{
+  const {revision,...body}=JSON.parse(fs.readFileSync(file,'utf8'));let previous=null;
+  body.records=body.records.map(row=>{const {digest:old,...rest}=row;const next={...rest,previousDigest:previous,payload:change(row)};
+    const sealed={...next,digest:digest(next)};previous=sealed.digest;return sealed;});
+  fs.writeFileSync(file,JSON.stringify({...body,revision:digest(body)})+'\n');
+};
+for(const plain of [false,true])test(`fix cause review that failed on start keeps the reviewer's stderr tail in its result record and status (${plain?'ordinary':'external-model'} run); replay refuses an unredacted one`,()=>causeFixture(async f=>{
+  const result=f.state().records.find(row=>row.id==='fix-cause-result').payload;
+  assert.equal(result.stderrTail,TAIL);assert.equal(f.unknown.reviewStderrTail,TAIL);assert.equal(f.unknown.causeReview.stderrTail,TAIL);
+  if(!plain)assert.match(fixProgress(f.unknown,f.configuration).nextAction,/reviewStderrTail/);
+  f.owner().close();
+  assert.equal(f.history().reviewStderrTail,TAIL);
+  const original=fs.readFileSync(f.file);
+  for(const bad of ['key '+'sk-ant-'+'api03-'+Array.from({length:16},(_,i)=>'Zx'[i%2]+i%10).join(''),'x'.repeat(601),'two\nlines','',7]){
+    rehash(f.file,row=>row.id==='fix-cause-result'?{...row.payload,stderrTail:bad}:row.payload);
+    assert.throws(f.history,{code:'review_stderr_tail_invalid'},String(bad).slice(0,12));
+    fs.writeFileSync(f.file,original);
+  }
+  // After the review is redone and answered, no tail is shown or stored for the answer.
+  const owner=f.reopen();owner.abandonReview({authorized:true,reason:'CLI fixed'});
+  const done=await f.review();assert.equal(done.causeReview.observationStatus,'completed');assert.equal(done.reviewStderrTail,undefined);
+  const records=f.state().records;assert(!Object.hasOwn(records.find(row=>row.id==='fix-cause-retry-result').payload,'stderrTail'));
+},[({emit,thread,control})=>{start(emit,thread);emit(closed());control.onStderrTail?.(TAIL);control.onStderrTail?.('ignored second tail');return {status:'failed',code:'process_failed_on_start'};},
+  ({emit,thread,request,control})=>{control.onStderrTail?.('noise on success');return approve({emit,thread,request});}],{plain}));
+test('fix final review through the real review host: the worker\'s stderr tail reaches the result record and status, and an unredacted value is dropped',async t=>{
+  const key='sk-ant-'+'api03-'+Array.from({length:16},(_,i)=>'Zx'[i%2]+i%10).join('');
+  const f=await finalFixture(t,(onEvent,data,onStderrTail)=>{
+    assert.equal(typeof onStderrTail,'function','the review host passes the diagnostic channel to the worker');
+    onEvent(closed());onStderrTail(`key ${key}`);onStderrTail('401 unauthorized');return {status:'failed',code:'process_failed_on_start'};});
+  assert.equal(f.status.stage,'unknown');assert.equal(f.status.reviewStderrTail,'401 unauthorized');
+  const text=fs.readFileSync(f.statePath,'utf8');
+  assert.equal(JSON.parse(text).records.find(row=>row.id==='fix-final-result').payload.stderrTail,'401 unauthorized');
+  assert(!text.includes(key.slice(-12)));
+  assert.match(fixProgress(f.status,f.config).nextAction,/reviewStderrTail/);
 });
