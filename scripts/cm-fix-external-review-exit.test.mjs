@@ -156,7 +156,8 @@ test('fix cause review with a saved receipt is reconciled, never abandoned, even
 
 // The first final review, through the real fix host and review host with a
 // synthetic worker (no provider process).
-async function finalFixture(t,firstEnd){
+// steps: what the synthetic review worker does on each dispatch, in order (then it approves).
+async function finalFixture(t,firstEnd,laterSteps=[]){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-fix-exit-final-'))),cwd=path.join(root,'code');fs.mkdirSync(cwd);
   const logHome=process.env.CM_WORKFLOW_LOG_HOME;process.env.CM_WORKFLOW_LOG_HOME=path.join(root,'mirror');
   let owner;
@@ -174,11 +175,12 @@ async function finalFixture(t,firstEnd){
   const permissions=['--allow-reproduction','--allow-red-test','--allow-baseline','--allow-repair','--allow-regression','--allow-final-review','--allow-final-review-recovery','--allow-finish'];
   const model='synthetic',review={model,effort:'low',disabledSkills:[],preflight:{passed:true,cli_model:model,prompt_transport:'stdin',
     config_fingerprint:configFingerprint({cwd,model,effort:'low',disabledSkills:[]})}};
-  let calls=0;
+  let calls=0,repairs=0;
   const workerFactory=()=>async({prompt},{onEvent})=>{
     calls++;const data=JSON.parse(prompt.split('<cm-review-data-json>\n')[1]);
     start(onEvent,`final-thread-${calls}`);
-    if(calls===1)return firstEnd(onEvent);
+    const step=[firstEnd,...laterSteps][calls-1];
+    if(step)return step(onEvent,data);
     for(const event of [{event:'item.completed',item_type:'agent_message'},{event:'turn.completed',item_type:null},closed(0)])onEvent(event);
     return {status:'succeeded',value:{verdict:'approved',packageDigest:data.reviewPackage.packageDigest,examinedPaths:data.examinedPaths,findings:[],summary:'Synthetic'}};
   };
@@ -187,7 +189,7 @@ async function finalFixture(t,firstEnd){
   const learning={contextDigest:digest([]),files:[],application:{contextDigest:digest([]),status:'no_relevant_lesson',summary:'No fixture instructions'}};
   const bridge={async call(kind){
     if(kind==='fix_diagnose')return {status:'diagnosed',rootCause:'Wrong value',plan:'Correct value',affectedPaths:['value.mjs'],affectedModules:['value'],crossLayer:false,investigation:{discardedAlternatives:[],boundaryAnalysis:null}};
-    if(kind==='fix_repair'){fs.writeFileSync(path.join(cwd,'value.mjs'),'export const value=2;');return {outcome:'repaired'};}
+    if(kind==='fix_repair'){repairs++;fs.writeFileSync(path.join(cwd,'value.mjs'),'export const value=2;'+(repairs>1?' // revised':''));return {outcome:'repaired'};}
     if(kind==='fix_retrospective')return {status:'no_new_lesson',candidates:[],reason:null};
     throw Error(kind);
   }};
@@ -196,7 +198,7 @@ async function finalFixture(t,firstEnd){
   const host=createFixHost({owner,config,permissions,authority:reviewHost.authority,finalAuthority:reviewHost.finalAuthority});
   let last;
   for(const operation of ['advance','red_test','baseline','repair','regression','retrospective','handoff','final_review'])last=await host.handle({requestId:operation,operation});
-  const status=owner.status();assert.equal(status.stage,'unknown',JSON.stringify(last));assert.equal(calls,1);
+  const status=owner.status();assert.equal(calls,1,JSON.stringify(last));
   const statePath=path.join(cwd,'docs/fixes/.reviews/.execution/final-exit/state.json');
   const registered=JSON.parse(fs.readFileSync(statePath)).records.find(row=>row.id==='fix-final-registered').payload;
   const recovery={invocationId:registered.request.invocationId,packageDigest:registered.request.payload.reviewPackage.packageDigest,
@@ -206,6 +208,7 @@ async function finalFixture(t,firstEnd){
 test('fix first final review whose process exited on start under external models: recover_final_review is offered, recorded, and the review runs again',async t=>{
   const f=await finalFixture(t,onEvent=>{onEvent(closed());return {status:'failed',code:'process_failed_on_start'};});
   const {status,config,cwd,statePath,recovery,host}=f,owner=f.owner();
+  assert.equal(status.stage,'unknown');
   assert.equal(status.reviewReconciliation.available,false);assert.equal(status.finalReviewRecoverable,true);
   const hint=fixProgress(status,config);
   assert.match(hint.nextAction,/recover_final_review/);assert.match(hint.nextAction,/审查进程已经退出/);assert.equal(hint.recovery.invocationId,status.finalReviewInvocation.invocationId);
@@ -228,7 +231,7 @@ for(const [label,firstEnd] of [
   ['a received final message',onEvent=>{onEvent({event:'item.completed',item_type:'agent_message'});onEvent(closed());return {status:'failed',code:'incomplete_result'};}],
 ])test(`fix first final review ended by ${label} under external models stays unknown: recover_final_review is refused and the hint says to hand over`,async t=>{
   const f=await finalFixture(t,firstEnd),owner=f.owner();
-  assert.equal(f.status.finalReviewRecoverable,undefined);assert.equal(f.status.reviewReconciliation.available,false);
+  assert.equal(f.status.stage,'unknown');assert.equal(f.status.finalReviewRecoverable,undefined);assert.equal(f.status.reviewReconciliation.available,false);
   const hint=fixProgress(f.status,f.config);
   assert.match(hint.nextAction,/交维护者/);assert.doesNotMatch(hint.nextAction,/recover_final_review|abandon_review/);assert.equal(hint.recovery,undefined);
   const before=fs.readFileSync(f.statePath,'utf8');
@@ -242,4 +245,39 @@ for(const [label,firstEnd] of [
       providerThreadId:'final-thread-1',previousInvocationStopped:true,reason:'claimed stopped'}};
   body.records.push({...row,digest:digest(row)});fs.writeFileSync(f.statePath,JSON.stringify({...body,revision:digest(body)})+'\n');
   assert.throws(()=>inspectFixExecutionHistory({specsRoot:path.join(f.cwd,'docs/fixes'),identity:{repositoryId:'fixture',runId:'final-exit'}}),{code:'external_review_reconciliation_required'});
+});
+// The second-round final review shares abandon_review with the cause review.
+const finishTurn=(onEvent,data,verdict)=>{
+  for(const event of [{event:'item.completed',item_type:'agent_message'},{event:'turn.completed',item_type:null},closed(0)])onEvent(event);
+  return {status:'succeeded',value:{verdict,packageDigest:data.reviewPackage.packageDigest,examinedPaths:data.examinedPaths,
+    findings:verdict==='changes_requested'?[{id:'F1',severity:'P2',path:'value.mjs',message:'Synthetic issue',evidence:'Fixture'}]:[],summary:'Synthetic'}};
+};
+for(const [label,second,eligible] of [
+  ['exited on start',onEvent=>{onEvent(closed());return {status:'failed',code:'process_failed_on_start'};},true],
+  ['ended by a timeout close',onEvent=>{onEvent(closed(143,{timed_out:true}));return {status:'failed',code:'unexpected_event'};},false],
+])test(`fix second-round final review whose process ${label} under external models: abandon_review is ${eligible?'offered, recorded, and the review runs again':'refused and the hint says to hand over'}`,async t=>{
+  const f=await finalFixture(t,(onEvent,data)=>finishTurn(onEvent,data,'changes_requested'),[second]),owner=f.owner();
+  await f.host.handle({requestId:'publish',operation:'publish_review'});
+  assert.equal(owner.status().stage,'final_review_changes_requested',JSON.stringify(f.status));
+  await owner.prepareRevision({authorized:true});await owner.repair({authorized:true});
+  await owner.runRegression({authorized:true});await owner.retrospect();owner.createHandoff();
+  assert.equal(owner.status().stage,'revision_final_review_required');
+  await f.host.handle({requestId:'revision-final',operation:'final_review'});
+  const status=owner.status();assert.equal(status.stage,'unknown',JSON.stringify(status.revisionFinalReview));assert.equal(f.calls(),2);
+  const hint=fixProgress(status,f.config);
+  if(!eligible){
+    assert.equal(status.reviewAbandonable,undefined);assert.match(hint.nextAction,/交维护者/);assert.doesNotMatch(hint.nextAction,/abandon_review|recover_final_review/);
+    assert.throws(()=>owner.abandonReview({authorized:true,reason:'claimed stopped'}),{code:'external_review_reconciliation_required'});
+    return;
+  }
+  assert.equal(status.reviewAbandonable,'revision_final_review');assert.equal(status.finalReviewRecoverable,undefined);
+  assert.match(hint.nextAction,/abandon_review/);assert.doesNotMatch(hint.nextAction,/recover_final_review|交维护者/);
+  assert.throws(()=>owner.recoverFinalReview({authorized:true,...f.recovery}),{code:'external_review_reconciliation_required'});
+  assert.equal(owner.abandonReview({authorized:true,reason:'review CLI exited at start; it answers again'}).stage,'revision_final_review_required');
+  const record=JSON.parse(fs.readFileSync(f.statePath)).records.at(-1);
+  assert.equal(record.id,'fix-revision-final-abandoned');assert.equal(record.payload.providerThreadId,'final-thread-2');
+  await f.host.handle({requestId:'revision-final-again',operation:'final_review'});
+  assert.equal(owner.status().revisionFinalReview?.observationStatus,'completed');assert.equal(f.calls(),3);
+  owner.close();
+  acquireExternalRunGuard({specsDir:path.join(f.cwd,'docs/fixes'),codeProject:f.cwd,identity:{...f.config.identity,runId:'next-run',taskId:'T-FIX-next'},feature:'fix'}).close();
 });
