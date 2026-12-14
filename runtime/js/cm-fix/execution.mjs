@@ -31,6 +31,7 @@ import {createFixCausePackage,verifyFixCauseTransition,rediagnosisPackage,readDi
 import {FIX_DEFECT_LINKS_VERSION,prepareFixDefectContinuation,probeFixRun,readPriorDefectReviews} from './defect-continuation.mjs';
 import {validateCauseReviewer,inspectCauseRegistration,inspectCauseResult,causeExpectation,fixHostContexts,MAX_FIX_JOINED_HOSTS} from './cause-invocation.mjs';
 import {inspectProviderCauseReview,externalReviewerGoneWithoutResult} from '../cm-ai/provider-review-observation.mjs';
+import {validStderrTail} from '../cm-ai/review-stderr-tail.mjs';
 import {publishCauseEvidence} from './cause-evidence.mjs';
 import {createFixRedTest,inspectFixRedTest,verifyFixRedEvidence,redTestFiles} from './red-test.mjs';
 import {createFixBaseline,inspectFixBaseline,fixBaselineFiles} from './baseline.mjs';
@@ -1692,6 +1693,9 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       ...(rerunKind?{blockedRerun:{pending:rerunKind,used:blockedReruns[rerunKind]??0,limit:MAX_FIX_BLOCKED_RERUNS}}:{}),
       ...((configuration.externalModels||configuration.executionPolicy)&&stage==='unknown'?{reviewReconciliation:{available:reviewLedger.pending.length===1,invocationId:reviewLedger.pending[0]?.invocationId??null}}:{}),
       ...(finalReviewRecoverable?{finalReviewRecoverable:true}:{}),
+      // The reviewer CLI's redacted stderr tail of the review left unknown, when it was recorded.
+      ...(stage==='unknown'&&validStderrTail((causeNoResult?causeResult:revisionNoResult?revisionFinalResult:!revision&&finalResult?.observationStatus==='unknown'?finalResult:null)?.stderrTail)
+        ?{reviewStderrTail:(causeNoResult?causeResult:revisionNoResult?revisionFinalResult:finalResult).stderrTail}:{}),
       ...(causeGone&&causeNoResult&&causeAbandonment2||revisionGone&&revisionNoResult&&revisionAbandonment2?{reviewAbandonBudgetExhausted:true}:{}),
       ...(causeAbandonment?{causeReviewAbandonment:causeAbandonment}:{}),
       ...(causeAbandonment2?{causeReviewAbandonment2:causeAbandonment2}:{}),
@@ -2626,6 +2630,9 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       const request=requestFor({invocationId:`fix-cause.${randomUUID()}`,identity,role:'reviewer',provider:reviewer.provider,
         requestedModel:reviewer.requestedModel,contextId:reviewer.contextId,payload:{reviewPackage:pkg,priorReview:null}});
       const controller=new AbortController();active=controller;let timer,registered=false,capturedReceipt=null,receiptConflict=false;
+      // Diagnostic only: the worker's redacted stderr tail for a result with no verdict.
+      let stderrTail=null,tailSealed=false;
+      const onStderrTail=tail=>{try{if(!tailSealed&&stderrTail===null&&validStderrTail(tail))stderrTail=tail;}catch{}};
       try{
         const authorizationAt=Date.now(),grant=causeReview.authorize(request,{authorizationAt});
         if(types.isPromise(grant)){grant.catch(()=>{});need(false,'cause_authorization_invalid');}
@@ -2673,7 +2680,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         try{
           transport=Promise.resolve().then(()=>{
             need(!controller.signal.aborted,'cause_review_interrupted');
-            return causeReview.run(request,{signal:controller.signal,onEvent,...(configuration.reviewVerification?{onVerification}:{}),...(!configuration.reviewVerification&&(configuration.externalModels||configuration.executionPolicy)?{onReconciliation(raw){try{const receipt=readReconciliationReceipt(raw);if(capturedReceipt&&digest(receipt)!==digest(capturedReceipt))receiptConflict=true;else capturedReceipt=receipt;}catch{receiptConflict=true;}}}:{})});
+            return causeReview.run(request,{signal:controller.signal,onEvent,onStderrTail,...(configuration.reviewVerification?{onVerification}:{}),...(!configuration.reviewVerification&&(configuration.externalModels||configuration.executionPolicy)?{onReconciliation(raw){try{const receipt=readReconciliationReceipt(raw);if(capturedReceipt&&digest(receipt)!==digest(capturedReceipt))receiptConflict=true;else capturedReceipt=receipt;}catch{receiptConflict=true;}}}:{})});
           });
           result=await Promise.race([interrupted,transport]);
         }catch(error){if(verificationInvalid&&!invalid&&!controller.signal.aborted)result=verificationCallbackFailure(verificationError,{request,configuration:configuration.reviewVerification,providerThreadId:started});else{if(!timedOut||invalid)throw error;if((configuration.externalModels||configuration.executionPolicy)){let drain;await Promise.race([transport.catch(()=>{}),new Promise(resolve=>{drain=setTimeout(resolve,2500);})]);clearTimeout(drain);}}}
@@ -2683,7 +2690,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         if(invalid||controller.signal.aborted&&!timedOut||project().stage==='cancelled')return project();
         if(verificationInvalid){result=verificationCallbackFailure(verificationError,{request,configuration:configuration.reviewVerification,providerThreadId:started});verification=undefined;}
         const transportResult=splitVerificationResult(timedOut?{status:'failed',code:'timeout'}:result);
-        let value={dispatchAt,observation:observation(transportResult.result),...(verification===undefined?{}:{verification}),...(transportResult.verificationDiagnostic?{verificationDiagnostic:transportResult.verificationDiagnostic}:{})};
+        tailSealed=true;
+        let value={dispatchAt,observation:observation(transportResult.result),...(stderrTail!==null&&transportResult.result?.status!=='succeeded'?{stderrTail}:{}),...(verification===undefined?{}:{verification}),...(transportResult.verificationDiagnostic?{verificationDiagnostic:transportResult.verificationDiagnostic}:{})};
         try{({value}=inspectResultWithFailureDiagnostic(value,v=>inspectCauseResult(v,registration,reviewConfiguration,started),
           {request,configuration:configuration.reviewVerification,providerThreadId:started}));}
         catch(error){

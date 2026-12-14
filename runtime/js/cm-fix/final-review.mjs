@@ -1,4 +1,5 @@
 import {inspectVerificationDiagnostic,splitVerificationResult,verificationCallbackFailure,inspectResultWithFailureDiagnostic} from './review-verification-diagnostic.mjs';
+import {validStderrTail} from '../cm-ai/review-stderr-tail.mjs';
 import {readReviewVerification,inspectReviewVerificationEvidence} from './review-verification-contract.mjs';
 import {readExecutionPolicy} from '../cm-ai/execution-policy.mjs';
 import {inspectFixReconciledResult} from './review-reconciliation.mjs';
@@ -63,13 +64,21 @@ export function inspectFixFinalRegistration(raw,configuration,options){
   return value;
 }
 export function inspectFixFinalResult(raw,registration,configuration,started){
-  const value=json(raw,1024*1024);shape(value,['dispatchAt','observation',...(Object.hasOwn(value,'reconciliationReceipt')?['reconciliationReceipt']:[]),...(Object.hasOwn(value,'verification')?['verification']:[]),...(Object.hasOwn(value,'verificationDiagnostic')?['verificationDiagnostic']:[])]);
+  const value=json(raw,1024*1024);shape(value,['dispatchAt','observation',...(Object.hasOwn(value,'reconciliationReceipt')?['reconciliationReceipt']:[]),...(Object.hasOwn(value,'verification')?['verification']:[]),...(Object.hasOwn(value,'verificationDiagnostic')?['verificationDiagnostic']:[]),...(Object.hasOwn(value,'stderrTail')?['stderrTail']:[])]);
+  // Optional diagnostic (cm-ai review-stderr-tail.mjs): the reviewer CLI's bounded, already
+  // redacted stderr tail of a result with no verdict. Shape-checked only, never evidence;
+  // records without it read exactly as before.
+  if(Object.hasOwn(value,'stderrTail'))need(validStderrTail(value.stderrTail),'review_stderr_tail_invalid');
   need(Number.isSafeInteger(value.dispatchAt)&&value.dispatchAt>=registration.registeredAt
     &&value.dispatchAt<registration.grant.expiresAt,'final_registration_mismatch');
   need(!value.reconciliationReceipt||(configuration.externalModels||configuration.executionPolicy),'review_reconciliation_unavailable');
   const expected=expectation(registration.request,configuration);
-  const checked=value.reconciliationReceipt?inspectFixReconciledResult(value,expected):inspectProviderReview(JSON.stringify(value.observation),JSON.stringify(expected));
+  let checked=value.reconciliationReceipt?inspectFixReconciledResult(value,expected):inspectProviderReview(JSON.stringify(value.observation),JSON.stringify(expected));
   need(checked.providerThreadId===started,'final_registration_mismatch');
+  if(Object.hasOwn(value,'stderrTail')){
+    need(value.reconciliationReceipt||checked.observationStatus!=='completed','review_stderr_tail_invalid');
+    if(checked.observationStatus!=='completed')checked={...checked,stderrTail:value.stderrTail};
+  }
   if(configuration.reviewVerification){
     readReviewVerification(configuration.reviewVerification);
     need(!value.reconciliationReceipt,'review_verification_invalid');
@@ -166,6 +175,9 @@ export function createFixFinalReview({reviewPackage,configuration,timeoutMs},{au
         events.push(event);return true;
       }catch(error){diagnostic=reviewDiagnostic(eventPhase,error,event);controller.abort();return false;}
     };
+    // Diagnostic only: the worker's redacted stderr tail for a result with no verdict.
+    let stderrTail=null;
+    const onStderrTail=tail=>{try{if(!sealed&&stderrTail===null&&validStderrTail(tail))stderrTail=tail;}catch{}};
     let transport,verification,verificationInvalid=false,verificationError;
     const onVerification=raw=>{
       if(sealed||controller.signal.aborted)return false;
@@ -178,14 +190,14 @@ export function createFixFinalReview({reviewPackage,configuration,timeoutMs},{au
     };
     try{
       timer=setTimeout(()=>{timedOut=true;controller.abort();},timeoutMs);
-      transport=Promise.resolve().then(()=>{need(!controller.signal.aborted,'cancelled');return run(request,{signal:controller.signal,onEvent,...(config.reviewVerification?{onVerification}:{}),...(!config.reviewVerification&&onReconciliation?{onReconciliation}:{})});});
+      transport=Promise.resolve().then(()=>{need(!controller.signal.aborted,'cancelled');return run(request,{signal:controller.signal,onEvent,onStderrTail,...(config.reviewVerification?{onVerification}:{}),...(!config.reviewVerification&&onReconciliation?{onReconciliation}:{})});});
       let result;try{result=await Promise.race([interrupted,transport]);}catch(error){
         if(!verificationInvalid||controller.signal.aborted)throw error;
       }
       need(!controller.signal.aborted,'interrupted');
       if(verificationInvalid){result=verificationCallbackFailure(verificationError,{request,configuration:config.reviewVerification,providerThreadId:started});verification=undefined;}
       const response=splitVerificationResult(result);
-      let value={dispatchAt,observation:observation(response.result),...(verification===undefined?{}:{verification}),
+      let value={dispatchAt,observation:observation(response.result),...(stderrTail!==null&&response.result?.status!=='succeeded'?{stderrTail}:{}),...(verification===undefined?{}:{verification}),
         ...(response.verificationDiagnostic?{verificationDiagnostic:response.verificationDiagnostic}:{})};
       phase='result';
       let inspection;({value,inspection}=inspectResultWithFailureDiagnostic(value,v=>inspectFixFinalResult(v,registration,config,started),

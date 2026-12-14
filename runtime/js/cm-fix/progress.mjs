@@ -92,7 +92,8 @@ export function fixProgress(status,config={},authorization={}){
         :status.reviewAbandonable?'审查进程已经退出（不是超时）、没有最终消息、也没有可对账的回执：先用审查的同一环境手工跑一次审查 CLI 确认能正常回答，再用 abandon_review（--allow-abandon-review，原因审查每轮、第二轮最终审查各最多两次）留痕放弃这次调用，然后重新审查。'
         :status.reviewAbandonBudgetExhausted?'fix_review_abandon_budget_exhausted: 本轮审查已无结论放弃重派 2 次，不再重派；当前没有可执行的恢复操作，交维护者处理，并附上 runId、本次 status 输出和运行存档里这次审查的 registered／started／result 记录。'
         :'宿主不能证明原审查调用已停止（超时结束、没有观测到进程关闭、清理结果不明、已收到最终消息或在途中断），也没有可对账的回执；当前没有可执行的恢复操作。交维护者处理，并附上 runId、本次 status 输出和运行存档里这次审查的 registered／started／result 记录；不要删存档、换 runId 或重派。';
-      return {...result,current:finalPending?'独立审查结果未确认':'操作结果未确认',blocker:'result_unconfirmed',nextAction:strictNext,requiresUser:true,
+      return {...result,current:finalPending?'独立审查结果未确认':'操作结果未确认',blocker:'result_unconfirmed',
+        nextAction:strictNext+(status.reviewStderrTail?'审查 CLI 的报错输出末尾（已截断、脱敏）见 status 的 reviewStderrTail。':''),requiresUser:true,
         ...(finalPending&&status.finalReviewRecoverable?{recovery:{invocationId:invocation.invocationId,packageDigest:invocation.packageDigest,
           completedRecoveryPreparations:status.finalReviewRecoveryCount??0,
           needsFreshInvocationBinding:(status.finalReviewRecoveryCount??0)>0,

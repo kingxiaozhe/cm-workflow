@@ -1,4 +1,5 @@
 import {inspectVerificationDiagnostic} from './review-verification-diagnostic.mjs';
+import {validStderrTail} from '../cm-ai/review-stderr-tail.mjs';
 import {readReviewVerification,inspectReviewVerificationEvidence} from './review-verification-contract.mjs';
 import {inspectFixReconciledResult} from './review-reconciliation.mjs';
 // Shared V3 grant and normalized observation contracts; no completion receipt issuer.
@@ -52,13 +53,21 @@ export function inspectCauseRegistration(raw,configuration){
   return value;
 }
 export function inspectCauseResult(raw,registration,configuration,started){
-  const value=json(raw,1024*1024);shape(value,['dispatchAt','observation',...(Object.hasOwn(value,'reconciliationReceipt')?['reconciliationReceipt']:[]),...(Object.hasOwn(value,'verification')?['verification']:[]),...(Object.hasOwn(value,'verificationDiagnostic')?['verificationDiagnostic']:[])]);
+  const value=json(raw,1024*1024);shape(value,['dispatchAt','observation',...(Object.hasOwn(value,'reconciliationReceipt')?['reconciliationReceipt']:[]),...(Object.hasOwn(value,'verification')?['verification']:[]),...(Object.hasOwn(value,'verificationDiagnostic')?['verificationDiagnostic']:[]),...(Object.hasOwn(value,'stderrTail')?['stderrTail']:[])]);
+  // Optional diagnostic (cm-ai review-stderr-tail.mjs): the reviewer CLI's bounded, already
+  // redacted stderr tail of a result with no verdict. Shape-checked only, never evidence;
+  // records without it read exactly as before.
+  if(Object.hasOwn(value,'stderrTail'))need(validStderrTail(value.stderrTail),'review_stderr_tail_invalid');
   need(Number.isSafeInteger(value.dispatchAt)&&value.dispatchAt>=registration.registeredAt
     &&value.dispatchAt<registration.grant.expiresAt,'cause_registration_mismatch');
   need(!value.reconciliationReceipt||(configuration.externalModels||configuration.executionPolicy),'review_reconciliation_unavailable');
   const expected=causeExpectation(registration.request,configuration);
-  const result=value.reconciliationReceipt?inspectFixReconciledResult(value,expected,true):inspectProviderCauseReview(JSON.stringify(value.observation),JSON.stringify(expected));
+  let result=value.reconciliationReceipt?inspectFixReconciledResult(value,expected,true):inspectProviderCauseReview(JSON.stringify(value.observation),JSON.stringify(expected));
   need(result.providerThreadId===started,'cause_registration_mismatch');
+  if(Object.hasOwn(value,'stderrTail')){
+    need(value.reconciliationReceipt||result.observationStatus!=='completed','review_stderr_tail_invalid');
+    if(result.observationStatus!=='completed')result={...result,stderrTail:value.stderrTail};
+  }
   if(configuration.reviewVerification){
     readReviewVerification(configuration.reviewVerification);
     need(!value.reconciliationReceipt,'review_verification_invalid');
