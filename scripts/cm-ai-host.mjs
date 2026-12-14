@@ -80,7 +80,7 @@ export function readBootstrapConfiguration(file){
 const refuse=(ok,code,reason)=>{if(!ok)throw Object.assign(new Error(code),{code,reason});};
 const REASONED_CODES=['supersede_unavailable','tool_preflight_missing','supersede_code_drift','handoff_exists','browser_capability_required',
   'browser_capability_unavailable','invalid_arguments','fingerprint_mismatch','task_selection_mismatch','review_configuration_required',
-  'spec_rebind_refused','spec_rebind_unavailable','protected_scope','invalid_input','snapshot_changed','runner_invocation','external_prior_attempt_unresolved',...EXECUTOR_REASON_CODES];
+  'spec_rebind_refused','spec_rebind_unavailable','protected_scope','invalid_input','snapshot_changed','runner_invocation','external_prior_attempt_unresolved','unsupported_runner_platform',...EXECUTOR_REASON_CODES];
 const fixLocalPermissions=new Map(['red-test','baseline','regression','learning-writeback','walkthrough','finish','abandon',
   'abandon-review','test-author','repair','cause-review','final-review','rediagnosis','rerun-blocked-step','final-review-recovery']
   .map(name=>[`--allow-qa-fix-${name}`,`--allow-${name}`]));

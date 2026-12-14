@@ -11,6 +11,11 @@
 - For Claude Code on macOS/Linux: Bash 3.2 or newer.
 - For Claude Code on Windows: Windows PowerShell 5.1 or newer, plus Git for
   Windows (Git Bash). WSL users can install and run the Bash entry inside WSL.
+- Node version managers that put a shim named `node` on `PATH` (volta, asdf) are
+  supported for run logging: `scripts/cm-log-event.py` asks `node` for its own
+  executable path and starts that binary directly, because the log writer only
+  accepts writes from a direct child of the lock adapter. Set `CM_NODE_BIN` to
+  an absolute node path to choose the binary yourself; it is used as given.
 
 For macOS Codex, npm installation below does not require a source checkout.
 For source installation, clone the repository somewhere other than `~/plugins/cm-workflow`:

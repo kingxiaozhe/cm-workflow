@@ -568,9 +568,20 @@ function samePhysicalPath(left,right){
   }catch{return false;}
 }
 
+// The adapter did start a writer, but this process is not its direct child. The usual cause is a
+// version-manager shim named `node` on PATH (volta, asdf) that starts the real node as its own child.
+export function lockParentMismatch(expected,{execPath=process.execPath,pid=process.pid,ppid=process.ppid}={}){
+  const adapter=/^[1-9][0-9]{0,9}$/.test(String(expected))?String(expected):'missing or invalid';
+  return 'cm-log-event writes require the platform lock adapter: this node ('+execPath+', pid '+pid+') has parent pid '+ppid
+    +', but the lock adapter is pid '+adapter+'. A node version-manager shim on PATH (volta, asdf) starts the real node as its own child; '
+    +'set CM_NODE_BIN to the absolute path of the real node binary (node -p process.execPath) and retry.';
+}
+
 function requireLockAdapter({specsDir,globalHome},environment){
-  if(environment.CM_LOG_LOCK_ADAPTER!=='1'||Number(environment.CM_LOG_LOCK_PARENT_PID)!==process.ppid)
+  if(environment.CM_LOG_LOCK_ADAPTER!=='1')
     throw new UsageError('cm-log-event writes require the platform lock adapter');
+  if(Number(environment.CM_LOG_LOCK_PARENT_PID)!==process.ppid)
+    throw new UsageError(lockParentMismatch(environment.CM_LOG_LOCK_PARENT_PID));
   if(specsDir&&!samePhysicalPath(environment.CM_LOG_PROJECT_LOCK,path.join(specsDir,'.cm-run.lock')))
     throw new UsageError('project log lock is not held for this specs directory');
   if(environment.CM_LOG_GLOBAL_LOCKED==='1'&&!samePhysicalPath(environment.CM_LOG_GLOBAL_LOCK,path.join(globalHome,'.cm-write.lock')))
