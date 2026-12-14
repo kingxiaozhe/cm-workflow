@@ -91,7 +91,7 @@ registered／started／result 记录，再由显式 `reconcile_review` 接纳；
 invocation 重派本轮审查。它与普通审查共用每轮 2 次无结论重派；用完后本运行没有可执行的操作，`reason` 写明交维护者和要附的信息。
 判断只看运行存档，操作员的说明不参与：超时结束、没有观测到进程关闭、清理结果不明、已收到最终消息、工具可能已执行的越界退出
 （或旧记录分不清原因）、事件流不合法，以及普通审查也不放行的其他失败码，仍停在 `unknown`，`abandon_review`／`abandon_effect`
-拒绝为 `external_review_reconciliation_required`。已有收据的调用只走 `reconcile_review`。在途（宿主中途退出、结果未入存档）的审查也不放开。
+拒绝为 `external_review_reconciliation_required`。已有收据的调用只走 `reconcile_review`。在途（宿主中途退出、结果未入存档）的审查只有一个例外：审查适配器是 Claude（`claude-review-adapter`）、存档最后一条就是本次调用的 registered 或 started、没有结果也没有收据，且宿主读进程表确认一个带 CM 审查专用参数的 Claude 进程都没有（`review-process-scan.mjs`），这时 `abandon_review` 放行，放弃记录带 `processProof`，之后 `advance` 重派一轮新审查，与其他无结论重派共用每轮 2 次。进程表里还有这类进程报 `review_process_alive`，读不了报 `review_process_unverified`，都不改存档；Codex 审查与其余在途情形照旧不放开。审查进程没有记 pid，组长已退、组员残留且命令行不带这些参数的情况看不到；审查命令关闭了全部工具与 MCP，正常不派生子进程。
 旧运行存档里已有这种结果记录的，升级后同样适用，不需要改存档。
 
 **启动失败单独归类**：审查 CLI 只输出了启动事件（或一个事件都没有）就自己以非 0 退出码退出时，结果码为

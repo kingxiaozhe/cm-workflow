@@ -12,7 +12,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {writeHandoff,writeReview} from './fixtures/native-gate-fixture.mjs';
 import {acquireExternalRunGuard} from '../runtime/js/cm-ai/external-run-guard.mjs';
 import {memberSupersedeAdmitted} from './cm-ai-batch-run.mjs';
-async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false}={}){
+async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false,adapter='codex-review-adapter',scan}={}){
   const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-external-recovery-'))),root=path.join(tmp,'code'),specsRoot=path.join(tmp,'specs');
   fs.mkdirSync(root);fs.mkdirSync(specsRoot);fs.mkdirSync(path.join(specsRoot,'feature'));fs.mkdirSync(path.join(specsRoot,'.reviews'));
   const tasksPath=path.join(specsRoot,'feature/tasks.md');fs.writeFileSync(tasksPath,'- [ ] T-001: fixture\n');fs.writeFileSync(path.join(root,'code.js'),'old\n');fs.writeFileSync(path.join(root,'requirements.md'),'fixture\n');
@@ -20,11 +20,13 @@ async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=f
   let store=openTaskExecutionStore(owner),calls=0,developerCalls=0;
   const options={root,identity,scope:['code.js'],requirements:['requirements.md'],excludedContexts:['host'],timeoutMs,
     ...(policyOnly?{executionPolicy:EXECUTION_POLICY_V1}:{}),
-    ...(strict&&!policyOnly?{externalModels:{schemaVersion:1,providers:{codex:{model:'fixture',effort:'low'}}}}:{}),
+    ...(strict&&!policyOnly?{externalModels:{schemaVersion:1,providers:{codex:{model:'fixture',effort:'low'},
+      ...(adapter==='claude-review-adapter'?{claude:{model:'fixture',effort:'low'}}:{})}}}:{}),
+    ...(scan?{reviewProcessScan:scan}:{}),
     developer:{provider:'codex',requestedModel:externalDeveloper?'fixture':'current-session',contextId:'developer',run:request=>{
       developerCalls++;if(externalDeveloper)return new Promise(()=>{});
       fs.writeFileSync(path.join(root,'code.js'),'new '+request.identity.attempt+'\n');writeHandoff(path.join(specsRoot,'.reviews/feature-T-001-a'+request.identity.attempt+'-handoff.json'),root,['code.js'],request.identity.attempt);return {version:1,invocationId:request.invocationId,contextId:request.contextId,provider:'codex',effectiveModel:'unknown',status:'succeeded',accepted:true,result:{outcome:'implemented'}};
-    }},reviewers:[{id:'reviewer',adapterId:'codex-review-adapter',provider:'codex',requestedModel:'fixture',allowed:true,available:true,contexts:['review-1','review-2'],run:(request,control)=>{calls++;const result=review(request,control);if(result?.status==='succeeded')writeReview(path.join(specsRoot,'.reviews/feature-T-001-r'+request.identity.attempt+'.md'),path.join(specsRoot,'.reviews/feature-T-001-a'+request.identity.attempt+'-handoff.json'),request.identity.attempt,result.value.verdict);return result;}}],
+    }},reviewers:[{id:'reviewer',adapterId:adapter,provider:adapter==='claude-review-adapter'?'claude':'codex',requestedModel:'fixture',allowed:true,available:true,contexts:['review-1','review-2'],run:(request,control)=>{calls++;const result=review(request,control);if(result?.status==='succeeded')writeReview(path.join(specsRoot,'.reviews/feature-T-001-r'+request.identity.attempt+'.md'),path.join(specsRoot,'.reviews/feature-T-001-a'+request.identity.attempt+'-handoff.json'),request.identity.attempt,result.value.verdict);return result;}}],
     check:()=>[{id:'check',command:['controlled'],outcome:'passed',exitCode:0,evidence:'fixture'}],
     taskCompletion:{reviewsDir:path.join(specsRoot,'.reviews'),handoffs:[path.join(specsRoot,'.reviews/feature-T-001-a1-handoff.json'),path.join(specsRoot,'.reviews/feature-T-001-a2-handoff.json')]},
     reviewInvocation:{developerThreadId:'developer-thread',excludedThreadIds:['host'],hostContextId:'host'}};
@@ -324,3 +326,63 @@ test('a review process that fails on start without external models keeps the aut
   assert.equal(failed.reviewInvocation.result.stderrTail,'Error: model fixture is not available');
   assert.equal((await runner.executeEffect(f.effect('review',1,'retry'))).state,'approved');assert.equal(f.calls(),2);
 },sequence(exitedOnStart('process_failed_on_start'),approve),{strict:false}));
+
+// 在途外部审查：宿主中途退出，存档只到 registered／started、没有结果。2026-12-14 Wue 规格 18 T-006 实例：
+// 操作员停掉驾驶员时 Claude 审查刚派出，运行永远停在 unknown。只对 Claude 审查适配器、且进程表里
+// 一个 CM 审查进程都没有时放行；放弃后照常 advance 重派一轮新审查，与其他无结论重派共用每轮 2 次。
+const approveOnly=(request,{onEvent})=>approve(request,{onEvent});
+const scanNone=()=>({status:'none',matches:0});
+for(const type of ['review-invocation-registered','review-invocation-started'])
+test(`在途 Claude 审查中断（${type}）：进程表证明已退出才放弃，记录带证明，随后重派一轮新审查`,()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix(type);
+  assert.equal(runner.status().state,'unknown');assert.equal(runner.abandonEffect({allowed:true,reason:'x'}).code,'external_review_reconciliation_required');
+  const before=f.records().length;
+  const abandoned=runner.abandonReview({allowed:true,reason:'host stopped mid-review; no reviewer process left'});
+  assert.equal(abandoned.state,'pending_review',JSON.stringify(abandoned));assert.equal(abandoned.code,'review_abandoned');
+  const record=f.records().at(-1).payload;assert.equal(f.records().length,before+1);
+  assert.equal(record.type,'review-invocation-abandoned');assert.equal(Object.hasOwn(record,'resultDigest'),false);
+  assert.equal(record.processProof.method,'process_table');assert.equal(record.processProof.matches,0);
+  // 审查一轮不省：放弃后不能直接完成，必须重新派一次，新调用编号，结论来自新调用。
+  assert.equal((await runner.executeEffect(f.effect('complete',1,'complete-early'))).outcome,'rejected');
+  const second=await runner.executeEffect(f.effect('review',1,'review-retry'));
+  assert.equal(second.state,'approved',JSON.stringify(second));assert.equal(f.calls(),2);
+  const registered=f.records().filter(row=>row.payload.type==='review-invocation-registered');
+  assert.equal(registered.length,2);assert.notEqual(registered[0].payload.binding.invocationId,registered[1].payload.binding.invocationId);
+  assert.equal((await runner.executeEffect(f.effect('complete'))).state,'fixture_completed');
+  const init=f.records()[0].payload;assert.equal(readRunnerHistory(f.records(),init.config,3).state.state,'fixture_completed');
+},sequence(noClose,approveOnly),{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300}));
+
+for(const [label,scan,code] of [['进程表里还有 CM 审查进程',()=>({status:'present',matches:1}),'review_process_alive'],
+  ['读不了进程表',()=>({status:'unknown',matches:0}),'review_process_unverified']])
+test(`在途 Claude 审查中断但${label}：不放弃、不改存档`,()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix('review-invocation-started');
+  const before=JSON.stringify(f.records());
+  assert.equal(runner.abandonReview({allowed:true,reason:'claimed stopped'}).code,code);
+  assert.equal(JSON.stringify(f.records()),before);assert.throws(f.guard,{code:'external_prior_attempt_unresolved'});
+},noClose,{adapter:'claude-review-adapter',scan,timeoutMs:300}));
+
+test('在途审查放弃只限 Claude 审查适配器：Codex 审查即使进程表干净也照旧拒绝',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix('review-invocation-started');
+  const before=JSON.stringify(f.records());
+  assert.equal(runner.abandonReview({allowed:true,reason:'claimed stopped'}).code,'external_review_reconciliation_required');
+  assert.equal(JSON.stringify(f.records()),before);
+},noClose,{scan:scanNone,timeoutMs:300}));
+
+test('已有结果记录的 Claude 审查不走在途出口：进程表干净也照旧拒绝',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix('review-invocation-result');
+  const before=JSON.stringify(f.records());
+  assert.equal(runner.abandonReview({allowed:true,reason:'claimed stopped'}).code,'external_review_reconciliation_required');
+  assert.equal(JSON.stringify(f.records()),before);
+},noTerminal,{adapter:'claude-review-adapter',scan:scanNone}));
+
+test('回放：严格运行里没有进程证明、或证明不成立的在途放弃记录一律拒绝',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix('review-invocation-started');
+  runner.abandonReview({allowed:true,reason:'stopped'});
+  const rows=f.records(),init=rows[0].payload;
+  assert.equal(readRunnerHistory(rows,init.config,3).state.state,'pending_review');
+  const tamper=change=>{const copy=JSON.parse(JSON.stringify(rows)),last=copy.at(-1);change(last.payload);
+    const {digest:_,...body}=last;copy[copy.length-1]={...body,digest:digest(body)};return copy;};
+  for(const change of [p=>{delete p.processProof;},p=>{p.processProof.matches=1;},p=>{p.processProof.method='claim';},
+    p=>{p.processProof.signature=['--print'];}])
+    assert.throws(()=>readRunnerHistory(tamper(change),init.config,3),/external_review_reconciliation_required/);
+},noClose,{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300}));

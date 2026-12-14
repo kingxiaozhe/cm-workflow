@@ -167,7 +167,7 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
   if(fs.existsSync(execution))for(const entry of fs.readdirSync(execution,{withFileTypes:true})){
     if(!entry.isDirectory()||entry.name===identity.runId)continue;
     const stateFile=path.join(execution,entry.name,'state.json');
-    if(!fs.existsSync(stateFile))continue;
+    if(!fs.existsSync(stateFile)||!mayBeSameTask(stateFile,feature,identity.taskId))continue;
     let snapshot;
     try{snapshot=readExecutionSnapshot({specsRoot:specsDir,
       identity:{repositoryId:identity.repositoryId,runId:entry.name}});}
@@ -261,6 +261,39 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
     ...(drift.length?{acceptedCodeDrift:drift}:{}),...(carriedReview?{carriedReview}:{})});
 }
 
+const sameTaskFirst=(first,{codeProject,feature,identity,tasksPath})=>first?.version===3
+  &&first.config?.identity?.taskId===identity.taskId&&first.config?.taskLearning?.feature===feature
+  &&first.config.root===codeProject&&first.config.completion?.owner?.tasksPath===tasksPath;
+
+// 只凭第一条记录就能确定「不是本任务的运行」时直接跳过，不整份解码。第一条记录从不压缩
+// （cm-fix 只压缩第 2 条以后的记录），所以原样就是逻辑内容。不这样做，同一 specs 下任何一份
+// 读不了的别家存档（2026-12-14 实例：一份 cm-fix 运行里有两条超过 1 MiB 的压缩记录）
+// 都会让所有新运行在创建时以 limit_exceeded 失败。拿不准（读不了、不是普通文件、过大、
+// 格式不对）一律返回真，交给下面的完整读取照旧报错，不放松对本任务旧运行的核对。
+function mayBeThisTask(file,task){
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16*1024*1024)return true;
+    const first=JSON.parse(fs.readFileSync(file,'utf8'))?.records?.[0]?.payload;
+    return first===null||typeof first!=='object'||sameTaskFirst(first,task);
+  }catch{return true;}
+}
+
+// 重开找旧运行用的预筛：条件与下面完整读取后的「不是本任务就跳过」逐字相同（任务号或功能不同），
+// 只是先凭第一条记录判断，不整份解码。不这样做，同一 specs 下别家一份读不了的存档
+// （2026-12-14 实例：cm-fix 运行里超过 1 MiB 的压缩记录）会让所有重开以 limit_exceeded 失败。
+// 路径/身份不匹配的同任务运行仍要完整读取后报错，所以这里不比代码根与 tasks.md 路径；
+// 拿不准（读不了、不是普通文件、过大、格式不对、第一条不是对象）一律返回真，照旧完整读取。
+function mayBeSameTask(file,feature,taskId){
+  try{
+    const stat=fs.lstatSync(file);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16*1024*1024)return true;
+    const first=JSON.parse(fs.readFileSync(file,'utf8'))?.records?.[0]?.payload;
+    if(first===null||typeof first!=='object')return true;
+    return first.config?.identity?.taskId===taskId&&first.config?.taskLearning?.feature===feature;
+  }catch{return true;}
+}
+
 // A plain create (no supersede) must not silently adopt a previous run's
 // unreviewed edits as its baseline. Same comparison as supersede, over the runs
 // of this task that no later run has superseded; the only way to keep the
@@ -268,10 +301,11 @@ export function prepareReviewedEvidenceSupersession({specsDir,codeProject,featur
 export function assertNoUnrecordedPriorCode({specsDir,codeProject,feature,identity,tasksPath}){
   const execution=path.join(specsDir,'.reviews','.execution');
   if(!fs.existsSync(execution))return;
-  const priorRuns=[],superseded=new Set();
+  const priorRuns=[],superseded=new Set(),task={codeProject,feature,identity,tasksPath};
   for(const entry of fs.readdirSync(execution,{withFileTypes:true})){
     if(!entry.isDirectory()||entry.name===identity.runId)continue;
-    if(!fs.existsSync(path.join(execution,entry.name,'state.json')))continue;
+    const stateFile=path.join(execution,entry.name,'state.json');
+    if(!fs.existsSync(stateFile)||!mayBeThisTask(stateFile,task))continue;
     let snapshot;
     try{snapshot=readExecutionSnapshot({specsRoot:specsDir,
       identity:{repositoryId:identity.repositoryId,runId:entry.name}});}
@@ -279,9 +313,7 @@ export function assertNoUnrecordedPriorCode({specsDir,codeProject,feature,identi
     const first=snapshot.records[0]?.payload;
     // Other tasks, roots and pre-V3 journals are out of this comparison (the
     // latter cannot prove drift, as in supersede).
-    if(first?.version!==3||first.config?.identity?.taskId!==identity.taskId
-      ||first.config?.taskLearning?.feature!==feature||first.config.root!==codeProject
-      ||first.config.completion?.owner?.tasksPath!==tasksPath)continue;
+    if(!sameTaskFirst(first,task))continue;
     const record=snapshot.records[1]?.payload;
     if(record?.type==='evidence-superseded')for(const runId of readEvidenceSupersession(record.record).previousRunIds)
       superseded.add(runId);

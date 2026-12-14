@@ -47,6 +47,7 @@ import {encodeRequirementEvidence} from './requirement-evidence.mjs';
 import {encodeHostReplayEvidence} from './host-replay.mjs';
 import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revision.mjs';
 import {readProcessStartTime,inspectWorkerGroup} from './worker-process-identity.mjs';
+import {scanClaudeReviewProcesses,CLAUDE_REVIEW_SIGNATURE} from './review-process-scan.mjs';
 import {recoverRunnerCommitImage} from './task-commit.mjs';
 import {commitRunnerFixture} from './task-commit.mjs';
 import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure,reviewerStartFailure} from './provider-review-observation.mjs';
@@ -192,7 +193,10 @@ export function createTaskRunner(options) {
   if(Object.hasOwn(options,'reviewAccounting'))optionKeys.push('reviewAccounting');
   if(options && Object.hasOwn(options,'defaultReviewContinuation'))optionKeys.push('defaultReviewContinuation');
   if(invocationMode)optionKeys.push('reviewInvocation');
+  // 只给测试注入进程表核对；宿主不传，用真实的 ps。
+  if(options && Object.hasOwn(options,'reviewProcessScan'))optionKeys.push('reviewProcessScan');
   shape(options,optionKeys);
+  need(options.reviewProcessScan===undefined||typeof options.reviewProcessScan==='function','invalid_input');
   need(options.providerDevelopment===undefined||typeof options.providerDevelopment==='boolean','invalid_input');
   // Transient like providerDevelopment, never journaled: protected current-session
   // development applies proposals in a sandbox, so a stuck develop there may be a
@@ -454,6 +458,26 @@ export function createTaskRunner(options) {
     if(strictRun)return externalAbandonableReviewOutcome(reviewInvocation?.result)
       &&readRunnerHistory(journal,metadata,3).reviewResultAbandon!==null;
     return abandonableReviewResult({state,attempt,cache:[...cache.values()],calls,reviewInvocation},reviewers[0].contexts[attempt-1],reviewRedispatchRecords());
+  }
+  // 严格运行（外部模型、执行策略）里在途审查的唯一放弃出口，范围刻意窄：只认 Claude 审查适配器、
+  // 宿主中途退出（存档最后一条是本次调用的 registered 或 started）、没有结果、也没有对账收据，
+  // 且进程表里一个带 CM 审查参数的 Claude 进程都没有。返回 null 表示不是这种情形（照旧拒绝），
+  // {code,reason} 表示是这种情形但不能放行，{version,...} 是写进存档的核对证明。
+  // 放弃后照常只能 advance 重派一轮新审查，与其他无结论重派共用每轮 2 次。
+  function inFlightExternalReviewProof(){
+    if(!(invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&restored?.pending?.kind==='review'))return null;
+    const history=readRunnerHistory(journal,metadata,3),last=journal.at(-1),invocation=history.state.reviewInvocation;
+    if(history.pending?.id!==restored.pending.id||history.state.code!=='reconciliation_required'
+      ||!['review-invocation-registered','review-invocation-started'].includes(last?.payload?.type)
+      ||last.payload.effectId!==history.pending.id||!invocation?.registration||invocation.result!==null
+      ||history.reviewReconciliation!==null)return null;
+    if(invocation.registration.binding?.adapterId!=='claude-review-adapter')return null;
+    const scan=(options.reviewProcessScan??scanClaudeReviewProcesses)();
+    if(scan?.status==='present')return {code:'review_process_alive',
+      reason:`进程表里还有 ${scan.matches} 个带 CM 审查参数的 Claude 进程，可能是这次审查仍在运行；等它退出或确认后手工结束，再重试 abandon_review。`};
+    if(scan?.status!=='none')return {code:'review_process_unverified',
+      reason:'读不了进程表（或平台不支持），宿主无法证明这次审查进程已退出，不放行。'};
+    return {version:1,method:'process_table',signature:[...CLAUDE_REVIEW_SIGNATURE],matches:0,checkedAt:new Date().toISOString()};
   }
   // The proven-gone end of an external review whose round has no redispatch left.
   const externalReviewExitSpent=()=>Boolean(strictRun&&invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&!restored?.pending
@@ -2166,10 +2190,14 @@ export function createTaskRunner(options) {
     try{
       // External-model and execution-policy runs: the only abandonable review is
       // the checkpointed end of a reviewer process proven gone (see status).
+      let processProof=null;
       if(strictRun&&!reviewResultAbandonable()){
         if(externalReviewExitSpent())throw Object.assign(new Error('review_abandon_budget_exhausted'),
           {code:'review_abandon_budget_exhausted',reason:externalReviewExitSpentReason().slice('review_abandon_budget_exhausted: '.length)});
-        need(false,'external_review_reconciliation_required');
+        // 唯一的例外：宿主中途退出、结果没进存档的在途 Claude 审查，进程表证明审查进程已不在。
+        processProof=inFlightExternalReviewProof();
+        need(processProof!==null,'external_review_reconciliation_required');
+        if(processProof.code)throw Object.assign(new Error(processProof.code),processProof);
       }
       // V5 (A34): the operator confirms the spent block's reviewer stopped; this
       // journals the round's second no-result redispatch (no dispatch here).
@@ -2224,7 +2252,7 @@ export function createTaskRunner(options) {
         invocationId:history.state.reviewInvocation.registration.binding.invocationId,
         registeredDigest:registration.digest,startedDigest:started?.digest??null,
         ...(withResult?{resultDigest:last.digest}:{}),
-        reason:value.reason,at:new Date().toISOString()};
+        reason:value.reason,at:new Date().toISOString(),...(processProof?{processProof}:{})};
       persist('review-invocation-abandoned',fields);
       const recovered=readRunnerHistory(journal,metadata,3).state;
       ({state,code,sequence,reviewInvocation}=recovered);calls.push(...recovered.calls.slice(calls.length));
