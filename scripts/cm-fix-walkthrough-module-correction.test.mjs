@@ -129,6 +129,10 @@ test('walkthrough module correction: only a walkthrough that is a strict subset 
  refused(()=>mixed.owner.inspectWalkthroughModuleCorrection({declaration:mixed.declaration}),'fix_walkthrough_module_correction_unavailable');
  refused(()=>mixed.owner.inspectDiagnosisModuleCorrection(),'fix_diagnosis_module_correction_unavailable');
  mixed.owner.close();
+ // 走查模块更少、但其中有诊断没点名的：补完仍对不上，还会白白用掉唯一一次机会，必须拒绝。
+ const fewer=await fixture(t,{diagnosed:['one','three','four'],declaredModules:['one','two']});assert.equal(fewer.owner.status().stage,'walkthrough_configuration_mismatch');
+ refused(()=>fewer.owner.inspectWalkthroughModuleCorrection({declaration:fewer.declaration}),'fix_walkthrough_module_correction_unavailable');
+ fewer.owner.close();
  // 对得上的运行不在这个阶段，无从更正。
  const aligned=await fixture(t,{diagnosed:['one']});assert.equal(aligned.owner.status().stage,'red_test_required');
  refused(()=>aligned.owner.inspectWalkthroughModuleCorrection({declaration:aligned.declaration}),'fix_walkthrough_module_correction_unavailable');
@@ -156,6 +160,12 @@ test('walkthrough module correction: the status says which correction fits the d
  assert.match(extra,/two/);assert.match(extra,/prepare_diagnosis_module_correction/);assert.doesNotMatch(extra,/prepare_walkthrough_module_correction/);
  const mixed=await next({diagnosed:['one','three'],declaredModules:['one','two']});
  assert.match(mixed,/没有更正入口/);assert.doesNotMatch(mixed,/prepare_/);
+ // 两种模块更正一个运行只能用一次：用过之后再对不上，提示不能再指向已经关闭的入口。
+ const f=await fixture(t,{diagnosed:['one','two','three']}),status=f.owner.status();f.owner.close();
+ for(const used of ['walkthroughModuleCorrection','diagnosisModuleCorrection']){
+  const spent=fixProgress({...status,[used]:{}},f.options.configuration).nextAction;
+  assert.match(spent,/已经用过/);assert.doesNotMatch(spent,/prepare_/);
+ }
 });
 
 function output(){let value='';return {stream:new Writable({write(c,e,cb){value+=c;cb();}}),get value(){return value;}};}

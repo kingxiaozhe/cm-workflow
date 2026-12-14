@@ -50,7 +50,9 @@ export function fixProgress(status,config={},authorization={}){
     const covered=[...new Set((config.walkthrough?.flows??[]).flatMap(flow=>flow.modules??[]))],named=status.diagnosis?.affectedModules??[];
     const missing=named.filter(module=>!covered.includes(module)),extra=covered.filter(module=>!named.includes(module));
     return {...result,current:'诊断模块与走查声明对不上',blocker:stage,requiresUser:true,
-      nextAction:missing.length&&!extra.length
+      nextAction:status.walkthroughModuleCorrection||status.diagnosisModuleCorrection
+        ?'本运行的模块更正已经用过一次，原 run 内不再有更正入口：核对诊断后取消本运行，用改好的走查配置新建运行。'
+        :missing.length&&!extra.length
         ?`诊断点名的模块 ${missing.join('、')} 不在走查声明里：首次诊断刚完成时，原 run 可用 prepare_walkthrough_module_correction（--allow-walkthrough-module-correction）把它们补进一个已有走查流程，不必取消重建；先跑只读预览确认资格，步骤见 references/walkthrough-module-correction.md。`
         :extra.length&&!missing.length
           ?`走查声明的模块 ${extra.join('、')} 没有出现在诊断里：首次诊断刚完成时，原 run 可用 prepare_diagnosis_module_correction（--allow-diagnosis-module-correction）把诊断模块补齐到走查声明，不必取消重建；先跑只读预览确认资格，步骤见 references/js-host.md。`
