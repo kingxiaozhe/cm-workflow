@@ -15,6 +15,9 @@
 单步操作可用随仓库的 `scripts/cm-prd-drive.mjs`：`node "{CM_WORKFLOW_ROOT}/scripts/cm-prd-drive.mjs" --plan PLAN.json <operation>`。
 
 **在 Claude Code 里调用驾驶员：** 按共享路径合同（`runtime/project-context.md`）最终解析并验证的工作流根确为默认 `~/.claude` 时，驾驶员单独一条 Bash 调用，写成 `node ~/.claude/scripts/cm-prd-drive.mjs --plan <PLAN 绝对路径> <操作>`：前面不接 `cd`、变量赋值，也不用 `&&`、`;`、管道和别的命令连在一起；PLAN 与答案文件先用写文件工具写好。这样能匹配本技能声明的放行规则。用户显式提供的 `CM_WORKFLOW_HOME`、自定义 `CLAUDE_HOME`、源码目录或更新器返回的根指向别处时，照原写法用实际根的路径，按正常权限确认处理，不改去调用 `~/.claude` 下的另一份。需要固定工作目录时，先用单独一条 `cd` 切换，不与驾驶员连写。Codex 等其他运行时照原写法。
+PLAN 的写入开关和作者上下文各有固定位置：`permissions` 是顶层字符串数组，`hostContext` 是与它并列的顶层字符串，二者都不放进 `request`，`hostContext` 也不放进 `permissions`。设计审查与处置的 PLAN 形如
+`{"project":"…","specs":"…","session":"prd-…","hostContext":"真实作者上下文ID","permissions":["--allow-spec-write","--allow-review-write","--allow-disposition-write"],"request":{…}}`；
+`--allow-review-write` 必须同时有 `hostContext`，放弃重审另加 `--allow-review-abandon`。这些开关由人在建 PLAN 时写好；项目或用户级 CM 配置里没有预先声明它们的入口。
 PLAN 填 `project`、`specs`、`request`，继续时填状态中的 `runId` 为 `session`；`replace_inputs` 后的新批次另填 `predecessor`（见 `js-change-recovery.md` 第 4 步）；变更模式填 `change`，
 人工内容放 `answers/analyze.json`、`generate.json`、`review.json`、`correct.json` 或 `summary.json`。
 路径相对 PLAN 文件。驾驶员先校验答案、范围、当前会话和恢复绑定，再启动宿主；缺少 PDF/HTML 的真实读取或浏览器执行器时，
@@ -73,9 +76,29 @@ result必须填真实结果，不留空对象。不同kind的合同见当前请�
 | prd_materials | 用已可用、已授权的实际工具处理材料；HTML交互只走Codex内置浏览器，PDF逐页覆盖，不伪造截图/页数/证据。能力不足返回blocked。 |
 | prd_generate | 按payload.phase执行：design只做Step6–9的需求/设计；tasks_after_design默认保留acceptedDesign原feature及正文，每个feature只回tasks.md和适用的test-cases.json，省略的requirements.md/design.md由宿主按原字节补回（64KB只算新回的文档；照旧回全文也须逐字一致）；整稿自检失败时按下文登记同清单修订；full_draft走原Step6–10。保留UI基准与原粒度约束，只回正文不写文件。新会话的技术决策写进design.md标题含「技术决策」的一节，追问只限带类别的产品取舍。 |
 | prd_self_check | 读取spec-self-check.md与相关真实代码/地图/用例，逐项返回有依据的结果；机械通过不等于语义通过，不能用自检冒充独立审查。 |
-| prd_review | 按原9.5或10.6，使用实际授权的新上下文独立审查，核对作者与审查者上下文标识、材料摘要并原样回传。无法独立时只允许预先选定的显式self-degraded；开始后不换模式或补审。 |
+| prd_review | 按原9.5或10.6，使用实际授权的新上下文独立审查，核对作者与审查者上下文标识、材料摘要并原样回传。回包格式见下文「prd_review 回包（原审查 r1）的格式」。无法独立时只允许预先选定的显式self-degraded；开始后不换模式或补审。 |
 | prd_correct | 对原findings提出完整原路径清单与逐项采纳/升级决定；不自行写规格，不新增范围/勾任务/再次review。 |
 | prd_summary | 按原Step11核对交付形态、开放问题（先写requirement-grilling G4的倒推结果）、风险、平台/UI基准及原9.5风险信号；未知明确写待核对，不能推断人工批准。`designRisk[].evidence`同为数组至少一项、每项去掉首尾空白后仍非空的字符串（否则prd_summary_risk_invalid）。新会话另回`productDecisions`与`aiDraftSummary`，展示返回的`decisionCard`，见ai-draft.md。 |
+
+### prd_review 回包（原审查 r1）的格式
+
+`answers/review.json` 顶层只有 `reviewer`、`contextId`、`independent`、`at`、`result`（self-degraded 另加 `degradedReason`）。`at` 必须是 `new Date().toISOString()` 的写法（毫秒三位加 `Z`）；微秒、不带毫秒、带时区偏移都报 `prd_review_timestamp_invalid`。
+`result` 只有 `verdict`、`packageDigest`、`examinedPaths`、`findings`、`summary` 五个键：`verdict` 取 `approved|changes_requested|blocked`；`packageDigest` 取 `final_review_package` 返回的原值；
+`examinedPaths` 正好是包里的规格文件并按字典序排好（design 阶段 `{feature}/design.md`、`{feature}/requirements.md`，split 阶段再加 `{feature}/tasks.md`）；`summary` 非空。
+每条 finding 只有 `id`、`severity`（`P0|P1|P2|P3`）、`path`（取 `examinedPaths` 之一）、`message`、`evidence` 五个键，`id` 不重复；`approved` 不得含 P0–P2，`changes_requested` 至少一条 P0–P2。
+
+```json
+{"reviewer":"claude-cli","contextId":"reviewer-1","independent":true,"at":"2026-09-08T00:00:00.000Z",
+ "result":{"verdict":"changes_requested","packageDigest":"<原包摘要>","examinedPaths":["1.guide/design.md","1.guide/requirements.md"],
+  "findings":[{"id":"F-1","severity":"P1","path":"1.guide/design.md","message":"缺少失败路径","evidence":"design.md 第 3 节只写了成功流程"}],"summary":"一处阻断"}}
+```
+
+这与下文「设计阶段的窄审轮次」是两套格式，不能混用：窄审的 finding 用 `severity` `blocker|major|minor`、阻断项的 `scenario` 和四个是否题，例如
+`{"id":"N-1","severity":"major","path":"1.guide/design.md","message":"…","scenario":"什么输入下出什么错","security":false,"dataLoss":false,"silentFailure":true,"violatesWrittenRule":false}`；
+把它写进 r1 的 `result.findings` 报 `invalid_finding_shape`（实例 2026-12：会话按窄审格式回 r1，审查作废）。
+驾驶员在启动宿主前用宿主同一校验检查 `review.json`：不合规时以退出码 2 停下，stderr 写明 `field`、`expected`、`actual`；此时宿主没有启动、审查没有被认领，改好后重跑同一命令即可。
+绕开驾驶员直接把不合规回包交给宿主时，这次审查已被认领，宿主返回 `review_unknown`，只能按 `js-change-recovery.md`「prd_review 单次审查的放弃与重审」处理；
+启用了 `--execution-optimizations` 的会话里，已记录回包只差时间写法且是同一毫秒时刻的，可用 `repair_review_response` 规范后 `resume`（见与 `js-workflow-control.md` 同目录的 `execution-optimizations.md`；微秒等会丢精度的写法不在其内）。
 
 读取角色Skill不代表配置模型已调用；非当前runtime角色路由被JS阻断时如实报告。
 JS拥有日志、草稿保存、修订写入、自检轮次、审查记录、处置和审批位写入；宿主不再运行

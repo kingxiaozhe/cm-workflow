@@ -7,6 +7,7 @@ import {writeReviewEvidence} from '../cm-ai/review-evidence-file.mjs';
 import {reviewResultForPaths} from '../cm-ai/review-runner.mjs';
 import {need,shape,json,digest,id} from '../cm-ai/effect-contract.mjs';
 import {needPrd} from './validation-reason.mjs';
+import {tagDiagnosticReason,diagnosticReason} from '../cm-ai/diagnostic-reason.mjs';
 import {PRD_INDEPENDENT_REVIEWERS} from './review-channels.mjs';
 
 export function inspectPrdReviewResponse({reviewPackage,packageDigest,authorContextId,response}){
@@ -30,11 +31,59 @@ export function inspectPrdReviewResponse({reviewPackage,packageDigest,authorCont
     'prd_review_independence_invalid');
   needPrd(typeof response.at==='string'&&Number.isFinite(Date.parse(response.at))
     &&new Date(response.at).toISOString()===response.at,'prd_review_timestamp_invalid',
-    {field:'response.at',expected:'new Date().toISOString() form, e.g. 2026-09-08T00:00:00.000Z'});
+    {field:'response.at',expected:'new Date().toISOString() form, e.g. 2026-09-08T00:00:00.000Z',
+      actual:typeof response.at==='string'?response.at.slice(0,64):`(${typeof response.at})`});
   const files=reviewPackage.stage==='design'?['requirements.md','design.md']:['requirements.md','design.md','tasks.md'];
   const examinedPaths=files.map(file=>`${reviewPackage.feature}/${file}`).sort();
-  const result=reviewResultForPaths(response.result,{packageDigest},examinedPaths);
+  let result;
+  try{result=reviewResultForPaths(response.result,{packageDigest},examinedPaths);}
+  catch(error){
+    const reason=diagnosticReason(error)===null?prdReviewResultReason(error.code,response.result,packageDigest,examinedPaths):null;
+    throw reason===null?error:tagDiagnosticReason(error,reason);
+  }
   return {response,result,examinedPaths,degraded};
+}
+
+// Operator guidance for a refused r1 result: which field, what the validator expects, what was sent.
+// The gate itself is reviewResultForPaths above and is not changed. `actual` carries key names,
+// types and short enum-like values only, never finding or summary text. (MGT user report 2026-12:
+// a reviewer answered in the narrow-review finding format and only got `invalid_finding_shape`.)
+const RESULT_KEYS=['verdict','packageDigest','examinedPaths','findings','summary'];
+const FINDING_KEYS=['id','severity','path','message','evidence'];
+const FINDING_EXPECTED='exactly id, severity (P0|P1|P2|P3), path (one of examinedPaths), message, evidence (both non-empty text). '
+  +'The narrow-review finding format (severity blocker|major|minor, scenario, security/dataLoss/silentFailure/violatesWrittenRule) is a different contract and is refused here';
+const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const kind=value=>value===null?'null':Array.isArray(value)?'array':typeof value;
+const keysOf=value=>plain(value)?Object.keys(value).slice(0,16).map(key=>key.slice(0,40)):`(${kind(value)})`;
+const short=value=>typeof value==='string'?value.slice(0,64):`(${kind(value)})`;
+function prdReviewResultReason(code,result,packageDigest,examinedPaths){
+  try{
+    if(!plain(result))return {field:'response.result',expected:`object with exactly ${RESULT_KEYS.join(', ')}`,actual:`(${kind(result)})`};
+    if(code==='review_package_mismatch')return {field:'response.result.packageDigest',expected:packageDigest,actual:short(result.packageDigest)};
+    if(code==='missing_material')return {field:'response.result.examinedPaths',expected:examinedPaths,
+      actual:Array.isArray(result.examinedPaths)?result.examinedPaths.slice(0,8).map(short):`(${kind(result.examinedPaths)})`};
+    if(code==='contradictory_verdict')return {field:'response.result.verdict',
+      expected:'approved with no P0-P2 finding; changes_requested with at least one P0-P2 finding',
+      actual:{verdict:short(result.verdict),severities:Array.isArray(result.findings)?result.findings.slice(0,100).map(item=>short(item?.severity)):`(${kind(result.findings)})`}};
+    if(['invalid_finding_shape','invalid_finding_id','invalid_finding_severity','invalid_finding_path'].includes(code)){
+      if(!Array.isArray(result.findings))return {field:'response.result.findings',expected:'array of at most 100 findings',actual:`(${kind(result.findings)})`};
+      if(result.findings.length>100)return {field:'response.result.findings',expected:'array of at most 100 findings',actual:`${result.findings.length} findings`};
+      const seen=new Set();
+      const index=result.findings.findIndex(item=>{
+        const bad=!plain(item)||Object.keys(item).length!==FINDING_KEYS.length||!FINDING_KEYS.every(key=>Object.hasOwn(item,key))
+          ||!['P0','P1','P2','P3'].includes(item.severity)||![...examinedPaths].includes(item.path)
+          ||typeof item.id!=='string'||seen.has(item.id)||!['message','evidence'].every(key=>typeof item[key]==='string'&&item[key].trim());
+        if(plain(item)&&typeof item.id==='string')seen.add(item.id);
+        return bad;
+      });
+      const item=result.findings[index];
+      return index<0?{field:'response.result.findings',expected:`each finding: ${FINDING_EXPECTED}; ids unique`,actual:`${result.findings.length} findings`}
+        :{field:`response.result.findings[${index}]`,expected:FINDING_EXPECTED,
+          actual:plain(item)?{keys:keysOf(item),severity:short(item.severity),path:short(item.path)}:`(${kind(item)})`};
+    }
+    return {field:'response.result',expected:`exactly ${RESULT_KEYS.join(', ')}; verdict approved|changes_requested|blocked; summary non-empty text`,
+      actual:{keys:keysOf(result),verdict:short(result.verdict)}};
+  }catch{return null;}
 }
 
 export function publishPrdReview({specs,reviewPackage,packageDigest,authorContextId,response,inspectOnly=false,pendingSplit=null,approvedBaseline=null}){

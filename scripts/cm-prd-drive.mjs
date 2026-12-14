@@ -52,6 +52,7 @@ import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
 import {prdAiDraftPolicy,prdAiDraftAskedIds,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
+import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {assertPrdNarrowDispositionReady,narrowCorrectionReview,previewPrdCorrectionProposal} from '../runtime/js/cm-prd/review-correction.mjs';
 import {driverLiveEvidence} from '../runtime/js/cm-ai/live-evidence.mjs';
 
@@ -81,7 +82,7 @@ function checkSuccessorStart(file,{session,project,specs,runtime}){
 }
 function load(){
   if(process.argv.length===3&&['--help','-h'].includes(process.argv[2])){
-    process.stdout.write('用法: cm-prd-drive.mjs --plan PLAN.json <operation>\nPLAN: project, specs, runtime, session, predecessor, change, cases, permissions, answers, request, contextChecks。路径相对 PLAN；session 用于继续同一批次；replace_inputs 的新批次用 start 并填 session=successorSessionId、predecessor=inputs-replaced.json。\n');process.exit(0);
+    process.stdout.write('用法: cm-prd-drive.mjs --plan PLAN.json <operation>\nPLAN: project, specs, runtime, session, predecessor, change, cases, permissions, hostContext, answers, request, contextChecks。路径相对 PLAN；permissions 是顶层字符串数组（如 ["--allow-spec-write","--allow-review-write","--allow-disposition-write"]），hostContext 是与它并列的顶层字符串（真实作者上下文 ID，--allow-review-write 时必填）；session 用于继续同一批次；replace_inputs 的新批次用 start 并填 session=successorSessionId、predecessor=inputs-replaced.json。\n');process.exit(0);
   }
   const {operation,plan,base}=loadPlanFile({name:'cm-prd-drive.mjs',known:KNOWN});
   requireFields(plan,['project','specs']);
@@ -97,10 +98,10 @@ function load(){
   if(admission.status!=='ready'&&!(plan.session&&admission.mode==='change'&&admission.reason==='feature_missing'))
     fail('准入失败',admission.reason??admission.status);
   if(!Array.isArray(plan.permissions??[])||!(plan.permissions??[]).every(p=>['--execution-optimizations','--allow-spec-write','--allow-review-write','--allow-disposition-write','--allow-review-abandon'].includes(p)))
-    stop(2,'permissions 只能包含宿主支持的写入开关');
+    stop(2,'permissions 必须是 PLAN 顶层的字符串数组，只能包含宿主支持的开关：--execution-optimizations、--allow-spec-write、--allow-review-write、--allow-disposition-write、--allow-review-abandon；hostContext 是 PLAN 顶层的独立字段，不放进 permissions');
   if(new Set(plan.permissions??[]).size!==(plan.permissions??[]).length)stop(2,'permissions 不可重复');
   if(plan.predecessor&&!fs.existsSync(resolve(plan.predecessor)))stop(2,`predecessor 文件不存在: ${resolve(plan.predecessor)}`);
-  if(plan.permissions?.includes('--allow-review-write')&&!nonempty(plan.hostContext))stop(2,'--allow-review-write 需要 hostContext');
+  if(plan.permissions?.includes('--allow-review-write')&&!nonempty(plan.hostContext))stop(2,'--allow-review-write 需要 hostContext：在 PLAN 顶层填 "hostContext":"真实作者上下文 ID"（与 permissions 并列，不放进 permissions）');
   if(['save_draft','save_design','publish_summary','resume_correction','correct_findings'].includes(operation)
     &&!plan.permissions?.includes('--allow-spec-write'))stop(2,`${operation} 需要 --allow-spec-write`);
   if(['final_review','repair_review_response','narrow_review','narrow_user_decision'].includes(operation)&&!plan.permissions?.includes('--allow-review-write'))stop(2,`${operation} 需要 --allow-review-write`);
@@ -339,7 +340,13 @@ function validate(kind,value,ctx){
       const paths=(ctx.request.stage==='design'?['requirements.md','design.md']:['requirements.md','design.md','tasks.md'])
         .map(name=>`${ctx.request.feature}/${name}`).sort();
       inspectPrdReviewResponse({reviewPackage:prepared.reviewPackage,packageDigest:prepared.packageDigest,authorContextId:ctx.hostContext,response:value});}
-    catch(e){fail('review.json 与当前原审查包不匹配',e.code??e.message);}
+    catch(e){
+      // Same validator as the host, run before the host starts: nothing is claimed or recorded yet,
+      // so a format slip costs no review attempt. Say which field, what is expected and what was sent.
+      const reason=diagnosticReason(e);
+      fail('review.json 与当前原审查包不匹配',reason!==null&&typeof reason==='object'
+        ?`${e.code??e.message} ${JSON.stringify(reason)}（宿主尚未启动，这次审查没有被占用；按 field/expected 改好 review.json 后重跑同一命令）`:e.code??e.message);
+    }
   }else if(kind==='prd_correct'){
     exact(value,['decisions','documents'],'correct.json');
     check(Array.isArray(value.decisions)&&Array.isArray(value.documents),'correct.json');

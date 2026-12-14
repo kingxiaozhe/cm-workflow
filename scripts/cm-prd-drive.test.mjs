@@ -358,6 +358,39 @@ test('final_review preflight accepts the claude-cli channel and still refuses un
   assert.doesNotMatch(accepted.stderr,/答案格式错误/);assert.match(accepted.stderr,/review\.json 与当前原审查包不匹配/);
   const refused=attempt('claude-api');assert.equal(refused.status,2);assert.match(refused.stderr,/答案格式错误: review\.json/);
 });
+// 回归点（MGT 2026-12 反馈）：review.json 的 at 写成微秒、finding 按窄审格式写时，以前只有到宿主才被拒，
+// 这次审查随之作废（review_unknown）。驾驶员在启动宿主前用同一校验拦下：不认领、不记录，报错写明字段、期望和实际值。
+test('regression: a malformed review.json stops before the host starts, names the field and costs no review attempt',async t=>{
+  const {preparePrdReview}=await import('../runtime/js/cm-prd/review-preparation.mjs');
+  const f=draftReady(t),state=()=>fs.readFileSync(f.store(f.plan.session));
+  const before=state(),stored=JSON.parse(before).checkpoint.analysis.draft;
+  const {packageDigest}=preparePrdReview({specs:f.project,draft:stored,stage:'split',feature:'1.guide'});
+  const review={reviewer:'claude-cli',contextId:'reviewer',independent:true,at:'2026-12-07T10:14:11.749Z',
+    result:{verdict:'approved',packageDigest,examinedPaths:['1.guide/design.md','1.guide/requirements.md','1.guide/tasks.md'],findings:[],summary:'Synthetic'}};
+  const attempt=value=>{f.write('review.json',value);
+    return f.drive('final_review',{hostContext:'author',permissions:['--allow-review-write'],request:{stage:'split',feature:'1.guide',mode:'independent'}});};
+  const untouched=()=>{assert.deepEqual(state(),before);
+    assert.deepEqual(fs.readdirSync(path.join(f.project,'.reviews')).filter(name=>/dispatch|-r1/.test(name)),[]);};
+  const micro=attempt({...review,at:'2026-12-07T10:14:11.749257Z'});
+  assert.equal(micro.status,2);assert.match(micro.stderr,/prd_review_timestamp_invalid/);
+  assert.match(micro.stderr,/"field":"response\.at"/);assert.match(micro.stderr,/"actual":"2026-12-07T10:14:11\.749257Z"/);
+  assert.match(micro.stderr,/toISOString/);assert.match(micro.stderr,/没有被占用/);untouched();
+  const narrow=attempt({...review,result:{...review.result,verdict:'changes_requested',findings:[{id:'N-1',severity:'major',
+    path:'1.guide/design.md',message:'m',scenario:'s',security:false,dataLoss:false,silentFailure:false,violatesWrittenRule:false}]}});
+  assert.equal(narrow.status,2);assert.match(narrow.stderr,/invalid_finding_shape/);
+  assert.match(narrow.stderr,/"field":"response\.result\.findings\[0\]"/);assert.match(narrow.stderr,/P0\|P1\|P2\|P3/);untouched();
+  // 改好格式后同一命令不再被这道预检拦下（之后由宿主按当前阶段决定）。
+  const fixed=attempt(review);assert.doesNotMatch(fixed.stderr,/review\.json 与当前原审查包不匹配|答案格式错误/);
+});
+// 回归点（MGT 2026-12 反馈）：会话把 hostContext 放进了 permissions，报错没说它该放哪。
+test('regression: misplaced hostContext and permissions say where each belongs in the PLAN',t=>{
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const inside=f.drive('start',{permissions:{hostContext:'author','--allow-review-write':true}});
+  assert.equal(inside.status,2);assert.match(inside.stderr,/permissions 必须是 PLAN 顶层的字符串数组/);assert.match(inside.stderr,/hostContext 是 PLAN 顶层的独立字段/);
+  const missing=f.drive('start',{permissions:['--allow-review-write']});
+  assert.equal(missing.status,2);assert.match(missing.stderr,/在 PLAN 顶层填 "hostContext"/);
+  assert.equal(fs.existsSync(path.join(f.project,'.reviews/prd-sessions')),false,'nothing started');
+});
 // dogfood 2026-12-11: cancel failed with "cancel 请求多余字段：text" because the driver
 // forwarded the whole PLAN.request, and text was still there from the previous advance.
 test('cancel after advance succeeds while PLAN.request still holds that step\'s text',t=>{
