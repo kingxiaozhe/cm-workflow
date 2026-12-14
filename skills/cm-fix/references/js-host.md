@@ -35,6 +35,8 @@
    新运行会预检 Jest 从命令 cwd 向上能否发现配置；`--rootDir` 不替代 `--config`。
    子项目配置须在创建前明确写入命令。旧运行已因该启动错误卡在 `red_test_not_confirmed` 时，
    仅使用[受控 Jest 配置发现更正](command-correction.md)，保留原配置与失败历史。
+   诊断后停在 `walkthrough_configuration_mismatch` 时不必取消重建：诊断点名的模块比走查声明多，用
+   [走查模块补正](walkthrough-module-correction.md)；走查声明的模块比诊断多，用下文的诊断模块更正。
    地图同步按 `../../codebase-context/references/writeback.md` 在启动前确定文档路径并纳入
    已批准的 `repair.scope`；`fix_repair` 内完成回写，缺范围不在宿主外补写。
    本次参考且保留路径的现有地图加入 `repair.requirements` 作为只读审核材料；新建或已批准删除/改名
@@ -414,6 +416,8 @@ owner 配置不能表达时，报告接线缺口，保持原运行身份与权�
 无 specs 的裸项目不计时（它的运行日志在镜像里，`cm-run-analysis` 读不到）。
 
 ## One module-only diagnosis correction
+
+The opposite direction (the diagnosis names modules the walkthrough omitted) is the separate additive [walkthrough module correction](walkthrough-module-correction.md); a run takes at most one of the two.
 
 The original owner may only fill omitted modules in a just-completed first diagnosed answer: the original modules must be a strict subset of the exact union of the original frozen walkthrough flow modules. Any original module outside that union is refused; this cannot rename, remove or replace a declared module. This does not change the original configuration, diagnostic record, root cause, plan, affected paths, investigation, reproduction, execution permissions or budgets. It is unavailable after any cause review, observation, test authoring, red test, baseline or repair activity, and cannot be repeated for another declaration.
 
