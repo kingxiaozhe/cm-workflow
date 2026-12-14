@@ -14,7 +14,7 @@ import {preQaConfigurations,preQaUpgradeConfigurations,readQaAttachment} from '.
 import {isImplicitQaDecision} from '../runtime/js/cm-ai/implicit-qa-decision.mjs';
 import {recordCmAiQaAttachment} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {writeCmAiQaStatus} from '../runtime/js/cm-ai/cm-ai-run-finalizer.mjs';
-import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
+import {isSupportedExecutionPlatform,unsupportedExecutionPlatformReason} from '../runtime/js/cm-ai/execution-platform.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {assertControlEntry,withControlPolicyHost,controlTarget,assertExpectedControl,readControlTarget,readControlPolicy,controlPolicyFromSnapshot,launchPolicyFor} from '../runtime/js/cm-ai/control-policy.mjs';
 import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durable-runner-state.mjs';
@@ -34,6 +34,7 @@ import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const usage='cm-ai-run.mjs inspect-history --config RUN_DEFINITION.json (validated read-only history; no owner lock or provider dispatch)\ncm-ai-run.mjs serve --config RUN_DEFINITION.json --mode create|resume (no provider dispatch)\nNew runs bind approved specification material from specsDir; requirements may be [] or supplemental code-project files. Manifest drift blocks as spec_drift; legacy journals retain their original format.';
 const fail=code=>{throw Object.assign(new Error(code),{code});};
+const unsupportedRunnerPlatform=()=>{throw Object.assign(new Error('unsupported_runner_platform'),{code:'unsupported_runner_platform',reason:unsupportedExecutionPlatformReason()});};
 // In-process provenance only; a config flag cannot certify protected callbacks.
 const protectedExecutions=new WeakMap();
 
@@ -291,7 +292,7 @@ const LEGACY_QA_FINGERPRINT_REASON='运行指纹与当前配置不符。若此�
   +'现在新建的运行不再把这些可变配置写进指纹。否则请核对 run.json、--workflow-config、宿主身份及授权参数是否与创建时一致。';
 
 export async function openControlRun(definition,mode,execution=null,options={}){
-  if(!isSupportedExecutionPlatform())fail('unsupported_runner_platform');
+  if(!isSupportedExecutionPlatform())unsupportedRunnerPlatform();
   if(!['create','resume'].includes(mode))fail('invalid_mode');
   let guard;
   const holds=[];
@@ -313,7 +314,7 @@ export async function openControlRun(definition,mode,execution=null,options={}){
 }
 async function openControlRunOwned(definition,mode,execution=null,{supersedeHolds=null,supersedeTarget=null,rerunUnknownQa=false,rerunBlockedQa=false,qaEnvironmentFailure=null,parallelSelection=null,qaConfigRevision=null,supersedeReason=null,acceptSupersededCodeDrift=false,allowAbandonReview=false,allowAbandonEffect=false,allowBootstrapReviewRecovery=false,allowDevelopRedo=false,holdRevision=false,diskEdits=false,specRebindReason=null,expectedControl=null,scopeRevision=null,developmentReworkReason=null,reviewContinuationReason=null,reviewedIntegration=null,batchCompletion=null,batchQaCadence=null}={},acquireGuard=async()=>{}){
   // Check before importing node:sqlite: legacy Node users get a useful error.
-  if(!isSupportedExecutionPlatform())fail('unsupported_runner_platform');
+  if(!isSupportedExecutionPlatform())unsupportedRunnerPlatform();
   if(batchCompletion!==null&&(execution===null||parallelSelection?.group?.length<2||!parallelSelection
     ||typeof batchCompletion.verify!=='function'))fail('invalid_input');
   const batchCompletionBinding=batchCompletion?.binding??null;
@@ -722,7 +723,7 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
     // Config diagnostics contain field names/reasons, never field values or provider text.
     const code=typeof cause.code==='string'&&(/^[a-z_]+$/.test(cause.code)
       ||cause.code.startsWith('invalid_config: '))?cause.code:'control_failed';
-    const reason=(['runner_invocation','external_prior_attempt_unresolved'].includes(code)||EXECUTOR_REASON_CODES.has(code))&&typeof cause.reason==='string'?cause.reason:null;
+    const reason=(['runner_invocation','external_prior_attempt_unresolved','unsupported_runner_platform'].includes(code)||EXECUTOR_REASON_CODES.has(code))&&typeof cause.reason==='string'?cause.reason:null;
     error.write(JSON.stringify({error:{code,...(reason?{reason}:{})}})+'\n');return 1;
   }finally{run?.close();}
 }

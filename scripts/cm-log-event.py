@@ -60,10 +60,48 @@ def acquire_file_lock(
             time.sleep(0.05)
 
 
+NODE_COMMAND: Optional[str] = None
+
+
+def node_command() -> str:
+    """Return the node to start, preferring the real binary over a PATH shim.
+
+    cm-log-event.mjs only writes when this process is its direct parent. A
+    version-manager shim (volta, asdf) named `node` on PATH starts the real
+    node as its own child, so the writer saw the shim as its parent and every
+    write failed (MGT user report, 2026-12). CM_NODE_BIN is used as given;
+    otherwise `node` is asked once for its own executable path and that file
+    is started directly. An unusable answer keeps the previous `node` lookup.
+    """
+    global NODE_COMMAND
+    if NODE_COMMAND is not None:
+        return NODE_COMMAND
+    declared = os.environ.get("CM_NODE_BIN")
+    if declared:
+        NODE_COMMAND = declared
+        return NODE_COMMAND
+    NODE_COMMAND = "node"
+    try:
+        probe = subprocess.run(
+            ["node", "-e", "process.stdout.write(process.execPath)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=30,
+        )
+        candidate = probe.stdout.decode("utf-8")
+        if probe.returncode == 0 and os.path.isabs(candidate) and os.path.isfile(candidate):
+            NODE_COMMAND = candidate
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        pass
+    return NODE_COMMAND
+
+
 def run_node(entry: Path, arguments: List[str], environment: dict) -> int:
     try:
         result = subprocess.run(
-            ["node", str(entry), *arguments], env=environment, check=False
+            [node_command(), str(entry), *arguments], env=environment, check=False
         )
     except OSError as error:
         print(f"cm-log-event: cannot start JavaScript log writer: {error}", file=sys.stderr)

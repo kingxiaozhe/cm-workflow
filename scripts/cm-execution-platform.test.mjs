@@ -45,3 +45,22 @@ test('unsupported platform/version cannot create raw-store or task-owner artifac
     fs.rmSync(root,{recursive:true,force:true});
   }
 });
+
+// 回归点：unsupported_runner_platform 以前只有一个错误码，看不出找到的是哪个 node、在哪（MGT 2026-12 反馈：版本管理垫片解析到旧 node）。
+test('regression: unsupported_runner_platform names the node version and path that were found',{
+  skip:!isSupportedExecutionPlatform('darwin',process.versions.node)
+},async()=>{
+  const {unsupportedExecutionPlatformReason}=await import('../runtime/js/cm-ai/execution-platform.mjs');
+  const {openControlRun}=await import('./cm-ai-run.mjs');
+  const versionDescriptor=Object.getOwnPropertyDescriptor(process.versions,'node');
+  try{
+    Object.defineProperty(process.versions,'node',{...versionDescriptor,value:'22.11.0'});
+    await assert.rejects(openControlRun({},'create'),error=>{
+      assert.equal(error.code,'unsupported_runner_platform');
+      assert.equal(error.reason,unsupportedExecutionPlatformReason());
+      assert.ok(error.reason.includes('v22.11.0')&&error.reason.includes(process.execPath)&&error.reason.includes('24.14'),error.reason);
+      assert.ok(!/[\r\n\0]/.test(error.reason));
+      return true;
+    });
+  }finally{Object.defineProperty(process.versions,'node',versionDescriptor);}
+});
