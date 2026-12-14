@@ -46,10 +46,28 @@ def check_node_shim() -> None:
                 assert os.path.samefile(command, real), f"{name} still starts the PATH shim: {command}"
                 direct = subprocess.run([command, "-e", parent], text=True, capture_output=True, check=True).stdout
                 assert direct == str(os.getpid()), f"{name}: node is not a direct child of the adapter"
+                # The adapter's own launcher must use that command, not a PATH lookup.
+                launched = []
+                original_run = subprocess.run
+
+                def record(arguments, *args, **kwargs):
+                    launched.append(arguments[0])
+                    return subprocess.CompletedProcess(arguments, 0, "", "")
+
+                subprocess.run = record
+                try:
+                    if name == "cm-task-gate.py":
+                        adapter.run_js(["check-n4", "--help"], capture=True)
+                    else:
+                        adapter.run_node(ROOT / "scripts" / "cm-log-event.mjs", ["--help"], os.environ.copy())
+                finally:
+                    subprocess.run = original_run
+                assert launched == [command], f"{name} launched {launched}, not the resolved node"
                 adapter.NODE_COMMAND = None
                 os.environ["CM_NODE_BIN"] = str(shim)
                 assert adapter.node_command() == str(shim), f"{name}: CM_NODE_BIN must be used as given"
                 os.environ.pop("CM_NODE_BIN", None)
+                del sys.modules[spec.name]
         finally:
             for name, value in saved.items():
                 if value is None:
