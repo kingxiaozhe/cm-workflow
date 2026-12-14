@@ -78,9 +78,14 @@ export function fixProgress(status,config={},authorization={}){
     if(recoveryLimit)return {...result,current:'首轮最终审查无线程恢复已用满',blocker:'fix_review_recovery_limit',
       nextAction:'首轮最终审查的 worker 连续没有打开审查线程，无线程恢复已用满 2 次，不再续审。先查清审查 CLI 为何起不来（登录、额度、网络或本机环境）；原运行记录保留，修好后发 cancel 结束本运行，用新的 runId 重新发起修复。',
       requiresUser:true};
-    // External-model and execution-policy runs (status carries reviewReconciliation): name
-    // only the operation the owner would accept, or say that there is none.
-    if(status.reviewReconciliation){
+    // External-model and execution-policy runs (status carries reviewReconciliation), when
+    // the unknown result is a review's: name only the operation the owner would accept,
+    // or say that there is none. An interrupted local step keeps the general hint below.
+    const unfinished=value=>Boolean(value)&&value.observationStatus!=='completed';
+    const reviewUnknown=finalPending||['cause_review','final_review','revision_final_review'].includes(status.pending)
+      ||unfinished(status.causeReview)||unfinished(status.revisionFinalReview)||Boolean(status.reviewReconciliation?.available)
+      ||Boolean(status.reviewAbandonable)||status.reviewAbandonBudgetExhausted===true||status.finalReviewRecoverable===true;
+    if(status.reviewReconciliation&&reviewUnknown){
       const strictNext=status.reviewReconciliation.available
         ?'原调用的终态与本地清理收据已保存：用 reconcile_review（原 invocationId）接纳，不派发模型。'
         :status.finalReviewRecoverable?'审查进程已经退出（不是超时）、没有最终消息、也没有可对账的回执：先用审查的同一环境手工跑一次审查 CLI 确认能正常回答，核对当前审查包并取得本次一次续审授权（recover_final_review），再恢复原任务。'

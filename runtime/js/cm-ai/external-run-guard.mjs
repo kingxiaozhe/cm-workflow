@@ -20,8 +20,11 @@ function fixCallsResolved(records,configuration){
     // Settled on the record: abandoned, or (first final review) recovered. The fix owner's
     // replay, which ran before this, admits either in a strict run only for a reviewer
     // process proven gone with no final message and no receipt.
-    const settled=records.some(r=>/^fix-(?:cause(?:-rediagnosis)?|revision-final)-abandoned(?:-2)?$/.test(r.id)&&r.payload.invocationId===request.invocationId
-      ||/^fix-final-recovery-(?:[1-9]\d*-)?authorized$/.test(r.id)&&r.payload.invocationId===request.invocationId);
+    // A run without external models or the execution policy admits these records on a
+    // person's word alone, so there they settle nothing here (as before).
+    const settled=Boolean(configuration.externalModels||configuration.executionPolicy)
+      &&records.some(r=>/^fix-(?:cause(?:-rediagnosis)?|revision-final)-abandoned(?:-2)?$/.test(r.id)&&r.payload.invocationId===request.invocationId
+        ||/^fix-final-recovery-(?:[1-9]\d*-)?authorized$/.test(r.id)&&r.payload.invocationId===request.invocationId);
     if(!result||!started&&!settled)return false;
     const cause=prefix.includes('cause'),reviewer=configuration.causeReview;
     validateReviewDispatchGrant(registration.payload.grant,{request,reviewerId:cause?reviewer.reviewerId:'fix-final-reviewer',adapterId:cause?reviewer.adapterId:`${reviewer.provider}-review-adapter`,packageDigest:request.payload.reviewPackage.packageDigest,hostContextIds:hosts,authorizationAt:registration.payload.authorizationAt,registeredAt:registration.payload.registeredAt});

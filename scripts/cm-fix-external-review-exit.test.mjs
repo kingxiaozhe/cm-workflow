@@ -25,7 +25,7 @@ const approve=({emit,thread,request})=>{
   start(emit,thread);emit({event:'item.completed',item_type:'agent_message'});emit({event:'turn.completed',item_type:null});emit(closed(0));
   return {status:'succeeded',value:{verdict:'approved',packageDigest:request.payload.reviewPackage.packageDigest,examinedPaths:['value.mjs'],findings:[],summary:'Controlled review'}};
 };
-async function causeFixture(fn,steps,{policyOnly=false}={}){
+async function causeFixture(fn,steps,{policyOnly=false,plain=false}={}){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-fix-exit-'))),cwd=path.join(root,'code'),specsRoot=path.join(root,'specs');
   fs.mkdirSync(cwd);fs.mkdirSync(specsRoot);fs.writeFileSync(path.join(cwd,'value.mjs'),'export const value=1;');
   const identity={repositoryId:'fixture',runId:'fix-original',taskId:'T-FIX-exit',attempt:1};
@@ -34,6 +34,7 @@ async function causeFixture(fn,steps,{policyOnly=false}={}){
   const configuration={hostContextId:'fixture-host',defect:'Synthetic constant',externalModels:{schemaVersion:1,providers:{codex:{model:'fake',effort:'low'}}},causeReview:reviewer,
     reproduction:{cwd,command:[process.execPath,'-e',"console.error('BUG');process.exit(3)"],expectedFailure:{exitCode:3,outputIncludes:'BUG'},timeoutMs:1000}};
   if(policyOnly){delete configuration.externalModels;configuration.executionPolicy=EXECUTION_POLICY_V1;}
+  if(plain)delete configuration.externalModels;
   const options={specsRoot,identity,configuration,create:true};
   const authority=createHostReviewAuthority({hostContextId:'fixture-host',reviewerId:reviewer.reviewerId,adapterId:reviewer.adapterId,decide:async()=>({status:'approved'})});
   let owner,calls=0;
@@ -98,6 +99,31 @@ test(`fix cause review whose process exited without a final message or receipt, 
   f.guard().close();
 },[exitedOnStart(code),approve],{policyOnly}));
 
+test('fix cause review whose worker never started (spawn_failed, no event, no thread): abandoned on record and the code root is released without a started record',()=>causeFixture(async f=>{
+  assert.equal(f.unknown.reviewAbandonable,'cause_review');assert(!f.state().records.some(row=>row.id==='fix-cause-started'));
+  const owner=f.reopen();
+  assert.equal(owner.abandonReview({authorized:true,reason:'review CLI could not be started; fixed PATH'}).stage,'cause_review_required');
+  assert.equal(f.state().records.at(-1).payload.providerThreadId,null);
+  assert.equal((await f.review()).causeReview.observationStatus,'completed');assert.equal(f.calls(),2);
+  f.owner().close();f.guard().close();
+},[()=>({status:'failed',code:'spawn_failed'}),approve]));
+test('a fix run without external models keeps its own rule: a person may abandon a timed-out review there, and that never settles the call for a later external-model run',()=>causeFixture(async f=>{
+  // Unchanged ordinary behaviour: no reconciliation, abandonable on the operator's confirmation.
+  assert.equal(f.unknown.reviewReconciliation,undefined);assert.equal(f.unknown.reviewAbandonable,'cause_review');
+  assert.equal(f.owner().abandonReview({authorized:true,reason:'operator confirmed it stopped'}).stage,'cause_review_required');
+  f.owner().close();
+  // The guard of a new external-model run still refuses: nothing proved that call gone.
+  assert.throws(f.guard,{code:'external_prior_attempt_unresolved'});
+},[({emit,thread})=>{start(emit,thread);emit(closed(143,{timed_out:true}));return {status:'failed',code:'timeout'};}],{plain:true}));
+test('an interrupted local step of an external-model fix run keeps the general hint: the review hint is only for a review left unknown',()=>{
+  // (Review 2026-12-14: every unknown of such a run carries reviewReconciliation.)
+  const status={identity:{repositoryId:'fixture',runId:'fix-original',taskId:'T-FIX-exit',attempt:1},stage:'unknown',pending:'repair',abandoned:[],
+    executionActive:false,reviewReconciliation:{available:false,invocationId:null},causeReview:{observationStatus:'completed',review:{verdict:'approved'}}};
+  const hint=fixProgress(status,{});
+  assert.equal(hint.nextAction,'核对原操作与实际结果；不要重跑已完成步骤或推定成功。');assert.doesNotMatch(hint.nextAction,/审查|交维护者/);
+  // The same status with a cause review left unknown does get the review hint.
+  assert.match(fixProgress({...status,pending:null,causeReview:{observationStatus:'unknown'}},{}).nextAction,/交维护者/);
+});
 test('fix cause review that keeps failing on start: two abandonments, then no operation is offered and the hint says to hand over',()=>causeFixture(async f=>{
   let status=f.unknown;
   for(const round of [1,2]){
