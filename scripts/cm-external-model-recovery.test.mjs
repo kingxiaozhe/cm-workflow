@@ -12,6 +12,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {writeHandoff,writeReview} from './fixtures/native-gate-fixture.mjs';
 import {acquireExternalRunGuard} from '../runtime/js/cm-ai/external-run-guard.mjs';
 import {memberSupersedeAdmitted} from './cm-ai-batch-run.mjs';
+import {CLAUDE_REVIEW_SIGNATURE} from '../runtime/js/cm-ai/review-process-scan.mjs';
 async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false,adapter='codex-review-adapter',scan}={}){
   const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-external-recovery-'))),root=path.join(tmp,'code'),specsRoot=path.join(tmp,'specs');
   fs.mkdirSync(root);fs.mkdirSync(specsRoot);fs.mkdirSync(path.join(specsRoot,'feature'));fs.mkdirSync(path.join(specsRoot,'.reviews'));
@@ -33,8 +34,9 @@ async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=f
   const make=mode=>createTaskRunner({...options,reviewAccounting:false,persistence:{store,mode,version:3}});
   const reopen=()=>{store.close();store=openTaskExecutionStore({...owner,create:false});return make('resume');};
   const records=()=>store.snapshot().records;
-  const prefix=type=>{
-    const snapshot=store.snapshot(),index=snapshot.records.findIndex(row=>row.payload.type===type);assert(index>=0);store.close();
+  // last:true 截到该类型最后一条（同一轮里第二、三次在途审查用）。
+  const prefix=(type,{last=false}={})=>{
+    const snapshot=store.snapshot(),index=snapshot.records[last?'findLastIndex':'findIndex'](row=>row.payload.type===type);assert(index>=0);store.close();
     const {revision,...body}=snapshot;body.records=body.records.slice(0,index+1);
     fs.writeFileSync(path.join(specsRoot,'.reviews/.execution/strict-run/state.json'),JSON.stringify({...body,revision:digest(body)})+'\n');
     store=openTaskExecutionStore({...owner,create:false});return make('resume');
@@ -386,3 +388,68 @@ test('回放：严格运行里没有进程证明、或证明不成立的在途�
     p=>{p.processProof.signature=['--print'];}])
     assert.throws(()=>readRunnerHistory(tamper(change),init.config,3),/external_review_reconciliation_required/);
 },noClose,{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300}));
+
+// 独立审查 2026-12-14 补测：下面几条各自守住在途放弃的一处检查，去掉那处检查时对应用例失败。
+const countingScan=()=>{const scan=()=>{scan.calls++;return {status:'none',matches:0};};scan.calls=0;return scan;};
+// 存档里已有的一条在途放弃记录作模板，按当前存档末尾重新封链，模拟手工改存档。
+function forgedInFlightAbandonment(rows,template){
+  const registration=rows.findLast(row=>row.payload.type==='review-invocation-registered');
+  const startedRow=rows.findLast(row=>row.payload.type==='review-invocation-started');
+  const body={version:1,seq:rows.at(-1).seq+1,id:`runner.${String(rows.length+1).padStart(6,'0')}`,kind:'result',
+    payload:{...template,effectId:registration.payload.effectId,invocationId:registration.payload.binding.invocationId,
+      registeredDigest:registration.digest,startedDigest:startedRow?.digest??null,reason:'claimed stopped'},previousDigest:rows.at(-1).digest};
+  return {...body,digest:digest(body)};
+}
+
+test('在途放弃占用每轮 2 次无结论重派：两次在途放弃加重派后，第三次在途放弃被拒绝，回放也拒绝手写的第三条',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));
+  let template=null;
+  for(const [index,id] of ['review','review-retry','review-retry-2'].entries()){
+    const dispatched=await runner.executeEffect(f.effect('review',1,id));
+    assert.equal(dispatched.state,'unknown',JSON.stringify(dispatched));assert.equal(f.calls(),index+1);
+    runner=f.prefix('review-invocation-started',{last:true});
+    if(index<2){
+      const abandoned=runner.abandonReview({allowed:true,reason:`host stopped mid-review ${index+1}`});
+      assert.equal(abandoned.state,'pending_review',JSON.stringify(abandoned));assert.equal(abandoned.code,'review_abandoned');
+      template??=f.records().at(-1).payload;continue;
+    }
+    // 第三次：本轮已用 2 次，运行时拒绝，存档不动。
+    const before=JSON.stringify(f.records());
+    const refused=runner.abandonReview({allowed:true,reason:'third time'});
+    assert.equal(refused.outcome,'rejected');assert.equal(refused.code,'review_abandon_budget_exhausted',JSON.stringify(refused));
+    assert.equal(JSON.stringify(f.records()),before);
+  }
+  const rows=f.records(),config=rows[0].payload.config;
+  assert.equal(readRunnerHistory(rows,config,3).state.calls.filter(call=>call.terminal==='abandoned').length,2);
+  // 回放自己也按预算拒绝：手写一条第三次在途放弃（证明齐全、紧跟 started）。
+  assert.throws(()=>readRunnerHistory([...rows,forgedInFlightAbandonment(rows,template)],config,3),{code:'runner_abandon_budget'});
+},sequence(noClose,noClose,noClose),{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300}));
+
+const positionScan=countingScan();
+test('在途放弃要求存档最后一条是本次调用的 registered/started：其后已追加工作流出错记录时拒绝、不查进程表，回放也拒绝',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));
+  // 真实可达：审查在途时驾驶员的工作流抛错，宿主在 started 之后追加 control(workflow-error)，随后宿主退出。
+  await runner.run(async ctx=>{ctx.executeEffect(f.effect('review'));
+    for(let i=0;i<100&&!f.records().some(row=>row.payload.type==='review-invocation-started');i++)await new Promise(r=>setTimeout(r,10));
+    throw new Error('driver crashed');});
+  const control=f.records().findIndex(row=>row.payload.type==='control');
+  assert.equal(f.records()[control].payload.event,'workflow-error');
+  assert.equal(f.records()[control-1].payload.type,'review-invocation-started');
+  runner=f.prefix('control');
+  const history=readRunnerHistory(f.records(),f.records()[0].payload.config,3);
+  assert.equal(history.state.code,'reconciliation_required');assert.equal(history.state.reviewInvocation.result,null);
+  assert.equal(history.reviewReconciliation,null);
+  const before=JSON.stringify(f.records());
+  const refused=runner.abandonReview({allowed:true,reason:'claimed stopped'});
+  assert.equal(refused.code,'external_review_reconciliation_required',JSON.stringify(refused));
+  assert.equal(positionScan.calls,0);assert.equal(JSON.stringify(f.records()),before);
+  // 回放侧：把一条证明齐全的在途放弃接在 control 后面，按位置规则拒绝。
+  const rows=f.records(),template={version:rows[1].payload.version,protocol:rows[1].payload.protocol,type:'review-invocation-abandoned',
+    effectId:null,invocationId:null,registeredDigest:null,startedDigest:null,reason:'x',at:new Date().toISOString(),
+    processProof:{version:1,method:'process_table',signature:[...CLAUDE_REVIEW_SIGNATURE],matches:0,checkedAt:new Date().toISOString()}};
+  assert.throws(()=>readRunnerHistory([...rows,forgedInFlightAbandonment(rows,template)],rows[0].payload.config,3),
+    {code:'external_review_reconciliation_required'});
+  // 对照：同一条记录紧跟 started 时回放接受，说明拒绝来自位置规则。
+  const atStarted=rows.slice(0,control);
+  assert.equal(readRunnerHistory([...atStarted,forgedInFlightAbandonment(atStarted,template)],rows[0].payload.config,3).state.code,'review_abandoned');
+},noClose,{adapter:'claude-review-adapter',scan:positionScan,timeoutMs:2000}));
