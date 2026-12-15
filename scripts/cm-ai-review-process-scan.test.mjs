@@ -22,3 +22,22 @@ test('读不了、退出码非零、输出为空或格式不对、Windows 一律
 test('真实进程表能读（本机实跑）',()=>{
   assert.notEqual(scanClaudeReviewProcesses().status,'unknown');
 });
+// 独立审查 2026-12-14 补测：用真实 ps 认出自己起的、命令行带全部审查参数的子进程。
+// 只认这个子进程的增减：本机若恰好有真实 Claude 审查在跑，比较前后 matches 差 1，不要求 none。
+test('真实进程表：带全部审查参数的子进程在时计数加 1、结束后回落',{skip:process.platform==='win32'},async()=>{
+  const {spawn}=await import('node:child_process');
+  const baseline=scanClaudeReviewProcesses();assert.notEqual(baseline.status,'unknown');
+  const child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)','--',...CLAUDE_REVIEW_SIGNATURE],{stdio:'ignore'});
+  try{
+    await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});
+    const alive=scanClaudeReviewProcesses();
+    assert.equal(alive.status,'present');assert.equal(alive.matches,baseline.matches+1);
+    if(baseline.status==='none')assert.deepEqual(alive,{status:'present',matches:1});
+  }finally{
+    if(child.exitCode===null&&child.signalCode===null){
+      const exited=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGKILL');await exited;
+    }
+  }
+  const gone=scanClaudeReviewProcesses();
+  assert.equal(gone.matches,baseline.matches);assert.equal(gone.status,baseline.status);
+});
