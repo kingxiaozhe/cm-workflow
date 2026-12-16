@@ -196,9 +196,10 @@ test('default and V1 prompts match the frozen pre-V2 bytes for both existing ada
   // rules required a concrete reachable input for every P0-P2 finding (bd972a8),
   // and again when they capped findings that need a specification-excluded condition at P3
   // and pointed the reviewer at the approved requirements text (requirementsExcerpt),
-  // and again when the second round reports unnamed input variants as P3 scope questions (VARIANT_NOTE).
-  const expected={full:new Set(['21dc9a4f1c38d2f04febb5b61cf8aa0e375b5ed0e23ec96e907548cf9f14c95a']),
-    v1:new Set(['71c333775090804ee09fb9cdf97638f7876ff7260e9f036be4cda9f7ebc153f2'])};
+  // and again when the second round reports unnamed input variants as P3 scope questions (VARIANT_NOTE),
+  // and again when a copy of code the package itself shows became a P2 finding (REUSE_RULE).
+  const expected={full:new Set(['e2a27dc176ed0f3fbe1ec914e18d3190b3c4cb4ff4d1b6c4fb0e757b3256f6a9']),
+    v1:new Set(['8ba13721ab1687c616c1f18abe3150554735a67aa54e8a9784f196ccb394585e'])};
   for(const provider of ['claude','codex']){
     const request=reviewRequest(provider),full=buildReviewPrompt(request,provider);
     assert.equal(full,buildReviewPrompt(request,provider,null));
