@@ -35,13 +35,17 @@ test('duplicated code is a named verdict rule the developer sees, with its evide
   assert.ok(VERDICT_RULES.includes(REUSE_RULE+'\n'),'the rule is one whole line of the shared verdict rules');
   assert.ok(REUSE_RULE.startsWith('- Duplicated code: ')&&!REUSE_RULE.includes('\n'));
   // What makes it a finding, and what keeps it from blocking on taste or on what the reviewer cannot see.
-  for(const phrase of ['is a P2 finding even without a failing input','Cite both places by path and name',
-    'name the call or extraction that replaces the copy','about 10 lines or more, or for one whole function or component',
+  for(const phrase of ['already exists in the after-change files is a P2 finding','the one exception to the rule above: it needs no failing input',
+    'Cite instead both places by path and name','name the call or extraction that replaces the copy',
+    'If you cannot name both places, it is a P3 note',
+    'about 10 lines or more, or for one whole function or component of about 5 lines or more',
     'must behave differently, test data and generated files are not duplicates',
     'it is a P3 note starting with "Scope question:"',
     'When priorReview exists, block only on a duplication it already reported that is still present',
     'Other structure opinions (a better abstraction, a different layering) stay P3',
     'never claim that something exists elsewhere in the repository'])assert.ok(REUSE_RULE.includes(phrase),phrase);
+  // "the rule above" is the line that asks every P0-P2 finding for a failing input: the exception must follow it.
+  assert.ok(VERDICT_RULES.indexOf('must cite a concrete reachable input/state')<VERDICT_RULES.indexOf(REUSE_RULE));
   assert.ok(SELF_REVIEW.includes(REUSE_RULE),'the developer reads the same rule the reviewer applies');
   assert.ok(SELF_REVIEW.includes(SELF_REVIEW_REUSE),'and checks its own change against it before returning');
 });
@@ -71,7 +75,14 @@ test('the written contract and both node documents state the duplicated-code rul
   const contract=read('runtime/review.md');
   assert.match(contract,/re-implements logic the review package itself shows already exists/);
   assert.match(contract,/`REUSE_RULE` in `runtime\/js\/cm-ai\/review-verdict-rules\.mjs`/);
-  assert.match(read('skills/cm-ai/references/N4-review.md'),/重复代码：改动把审查材料里已有的逻辑又写了一份.*记为 P2/);
+  // The clauses that keep a second round from blocking forever and a finding from being unactionable are in the prose too.
+  assert.match(contract,/A finding that cannot name both places is a P3 note/);
+  assert.match(contract,/in the second round only a duplication the first round reported and that is still present blocks/);
+  const n4=read('skills/cm-ai/references/N4-review.md');
+  assert.match(n4,/重复代码：改动把改后文件里已有的逻辑又写了一份.*记为 P2/);
+  assert.match(n4,/指不出就只算 P3/);assert.match(n4,/第二轮只追究第一轮已指出、仍未改的重复/);
   assert.match(read('skills/cm-ai/references/N3-execute-task.md'),/\*\*先找现成的再写\*\*：写新代码前先在工作区搜/);
+  // cm-fix's final review applies the same rule; its repair step points at the one place the rule is written.
+  assert.match(read('skills/cm-fix/SKILL.md'),/先在工作区找已有的函数、组件、常量、测试夹具，有就调用.*runtime\/review\.md/);
 });
 

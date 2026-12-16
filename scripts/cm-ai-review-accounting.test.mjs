@@ -104,9 +104,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '0e904ae5277388e3f402e2bf876ff911526bdf8edc99f6928b93a8c21cc00a94',
-    '20a0534590a1d313820d57b4734dc6f0c27ca1426512cacbe1ebcd4eb3c3a2e7',
-    '60a9f9412f01a294dd373f35095778e9f83b9efdee8f289aba662017b2cfd82b'
+    '6960e422420cd78b4a824e4954d3130d6383af86a75486a366278c93195f3b4e',
+    'b8d1c51144d686a0e95b88e3294248ff7deaaad02d746dcd8b65eba17f6ea5bc',
+    '8351486cf0bdc214c6064aef7c792b7c33c0b6bae24ed88ea45053b0c8204ff9'
   ];
   // The fallback wording (used when the current instructions would not fit) is
   // byte for byte the prompt that preceded the specification-boundary rule.
@@ -120,7 +120,7 @@ test('legacy review and developer presentation, schema and receipt have frozen b
       '6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237');
   }
   assert.deepEqual(legacy,{review:[...review,...review],
-    developers:Array(2).fill('9331f4a962f79653eec98116101bcb707bac150cb7ace717e4a57795e59e414d'),
+    developers:Array(2).fill('1a95a5c307f183d38b7269f421b45e59c4fcce0eed72301ed2dfd37009a77700'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
     schema:[
       'b0adb2dc6d67fe71fea5ca776194bed4d43daa74dd6151f25e33094b0519b988',
@@ -592,9 +592,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'37569cb6cd24ca3663c0899d6cdf1fa041a64ce952b0dd28bde4e42725ba9597'],
-    ['v1',EXECUTION_POLICY_V1,1,'6b1d6193384ea8c02b917af1e1c114b27f44a12141e4b33d156c058eab4714de'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'7e4bbb7746ea0b8f78fa4f7e67ab8a976020f273ea8f33930b7ed7479aecd037'],
+    ['full',null,undefined,'d63027284fee2f4827d4d6f54173b85a37589dbcf8423bd244114f8fb3804b86'],
+    ['v1',EXECUTION_POLICY_V1,1,'13dcdb07e64cff6713a23b7f65fd03e713d99af8333a625aa2bdd90435e8f5fd'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'839ea717d0e0afad09f30736e031d8b9cb50e742f229ca1331da7aefb15bfae6'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -667,7 +667,7 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'cf9337cba9b08933c3c5391a667851779423d02abb9cdbb1cf00689db49164b4',provider);
+    assert.equal(sha(prompt),'603ad5e685e90252f2d11646df09c8bf1cb6082d1cf88f1414c68ea8b7266115',provider);
   }
 });
 
