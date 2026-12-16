@@ -147,6 +147,9 @@ test('a live chain carries the latest complete result from each ancestor and cou
     const instructions=prompt.split('<cm-review-data-json>')[0];
     assert.match(instructions,/priorDefectReviews/);
     assert.ok(!instructions.includes(VARIANT_NOTE),'the cm-ai second-round variant rule stays out of cm-fix cause review');
+    // Root-cause review judges a diagnosis before any code exists: no duplicated-code rule, the other verdict rules whole.
+    assert.ok(!instructions.includes('Duplicated code'),'the duplicated-code rule stays out of pre-implementation review');
+    assert.match(instructions,/Specification boundaries:[^\n]*\n- approved requires zero P0, P1 and P2 findings/);
     assert.match(instructions,/same defect/i);
     assert.match(instructions,/blocking/i);
     assert.match(instructions,/resolved/i);

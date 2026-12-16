@@ -14,6 +14,7 @@ import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/wo
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildReviewPrompt,buildReducedReviewPrompt,VARIANT_NOTE} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {VERDICT_RULES,REUSE_RULE} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
 import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
@@ -84,7 +85,8 @@ test('legacy review and developer presentation, schema and receipt have frozen b
   // Prompt hashes re-pinned deliberately when the shared verdict rules capped findings that
   // need a specification-excluded condition at P3 and the reviewer was told about the
   // approved requirements text (requirementsExcerpt), and again when the second round was told to
-  // report unnamed input variants as P3 scope questions (VARIANT_NOTE); receipt and schema bytes are unchanged.
+  // report unnamed input variants as P3 scope questions (VARIANT_NOTE), and again when a copy of code the package
+  // itself shows became a P2 finding and the developer was told to search before writing (REUSE_RULE); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -102,9 +104,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '197401ec4835695081c21458662cc3e6225de46077290d590026e4d661376b89',
-    '6607d9db6fb6906ccac2ab4fc41e97b964bb1210443a3ba037f05c7dbdec2e4b',
-    '86c052c8e9f4a63e477e0fbd2a4f3154e6ba4409274946c275fc14a49759929d'
+    '0e904ae5277388e3f402e2bf876ff911526bdf8edc99f6928b93a8c21cc00a94',
+    '20a0534590a1d313820d57b4734dc6f0c27ca1426512cacbe1ebcd4eb3c3a2e7',
+    '60a9f9412f01a294dd373f35095778e9f83b9efdee8f289aba662017b2cfd82b'
   ];
   // The fallback wording (used when the current instructions would not fit) is
   // byte for byte the prompt that preceded the specification-boundary rule.
@@ -118,7 +120,7 @@ test('legacy review and developer presentation, schema and receipt have frozen b
       '6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237');
   }
   assert.deepEqual(legacy,{review:[...review,...review],
-    developers:Array(2).fill('4bab7dcafc4343a01cf67c7244e2a87a13c2fa83d3fb5fe107b4bbd12b590966'),
+    developers:Array(2).fill('9331f4a962f79653eec98116101bcb707bac150cb7ace717e4a57795e59e414d'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
     schema:[
       'b0adb2dc6d67fe71fea5ca776194bed4d43daa74dd6151f25e33094b0519b988',
@@ -590,9 +592,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'e1aa6a2f1fedaca61f5c915febb2eedefa9f2e9e878c7abc4cb0f931bd60dae4'],
-    ['v1',EXECUTION_POLICY_V1,1,'9031d4ae2b2f3a40685ca6b3680e302a0a6741d727c6ca63d7125fb9fae3650f'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'b7037409e9178c85fff5e493bae6dc66dbaa2d272deb58f0a4aae9befecca214'],
+    ['full',null,undefined,'37569cb6cd24ca3663c0899d6cdf1fa041a64ce952b0dd28bde4e42725ba9597'],
+    ['v1',EXECUTION_POLICY_V1,1,'6b1d6193384ea8c02b917af1e1c114b27f44a12141e4b33d156c058eab4714de'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'7e4bbb7746ea0b8f78fa4f7e67ab8a976020f273ea8f33930b7ed7479aecd037'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -606,6 +608,9 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     assert.match(prompt,/Then review the entire package/);
     assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
     assert.ok(prompt.includes(VARIANT_NOTE));assert.ok(!buildReducedReviewPrompt(request,provider,policy).includes('Scope question:'));
+    // The duplicated-code rule reaches every reviewer once, inside the verdict rules; the fallback wording has none of it.
+    assert.equal(prompt.split(REUSE_RULE).length,2);assert.ok(prompt.includes(VERDICT_RULES));
+    assert.ok(!buildReducedReviewPrompt(request,provider,policy).includes('Duplicated code'));
     assert.equal(sha(buildReducedReviewPrompt(request,provider,policy)),{full:'784be2af6248dcaba3afe98d95e58ab582047e191535bd6c0731d2857632650c',
       v1:'7d07e9907f1e35a97b4029aa592b39fb45829cfd44f3c60c383ffad224d18544',
       'delta-v2':'2a62bb44057a79243fef668aef33a4f737f6f77b32a85875c991f328faff74b0'}[label],`${provider} ${label} fallback`);
@@ -662,7 +667,7 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'70acbfab470a5709c90b60329168708dca49d77bfde1f72ddee265753dfabed0',provider);
+    assert.equal(sha(prompt),'cf9337cba9b08933c3c5391a667851779423d02abb9cdbb1cf00689db49164b4',provider);
   }
 });
 
