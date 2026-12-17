@@ -299,6 +299,8 @@ for(const recorded of [null,2])test(`change_tasks re-answer preflight follows th
   const run=f.drive('resume',{request:{resolution:{callId:'call-1',requestDigest:'0'.repeat(64),discard:true,evidence:'Re-answer the refused draft'}}});
   if(recorded===null){assert.equal(run.status,0,run.stderr);assert.equal(run.json.result.stage,'change_check');}
   else{assert.equal(run.status,2,run.stderr);assert.match(run.stderr,/不符合变更草稿.*prd_change_mechanics_failed/s);
+    // The author sees which feature and line failed, not only the code.
+    assert.match(run.stderr,/1\.guide tasks_invalid/);
     assert.deepEqual(fs.readFileSync(store),before);}
 });
 // dogfood 2026-12-01：改过的需求文档漏写版本行，驾驶员发送前就拦下，会话状态不变，可直接改答案重发。

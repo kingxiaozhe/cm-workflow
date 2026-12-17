@@ -8,7 +8,7 @@ import {recoverPrdResponse,readPrdRepairBinding} from './response-recovery.mjs';
 import {readCmInitSource,readCmWorkflowRecord} from '../cm-init/draft-inspection.mjs';
 import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {readSpecsStatus} from '../specs-status.mjs';
-import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,ruleReadsGrammar3} from './self-check.mjs';
+import {PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_RULE_VERSIONS,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,ruleReadsGrammar3,ruleNeedsGrammar2} from './self-check.mjs';
 import {executorRelease,createdByRecord,checkCreatedBy,assertResumable} from '../executor-version.mjs';
 import {PRD_AI_DRAFT_POLICY,prdAiDraftPolicy} from './ai-draft.mjs';
 
@@ -77,7 +77,7 @@ export function prdSessionVersions(state,specs=null){
     const status=specs===null?{kind:'missing'}:readSpecsStatus(specs);
     return status.kind==='missing'||status.kind==='valid'&&status.value.taskGrammar===TASK_GRAMMAR
       ?{taskGrammar:TASK_GRAMMAR,selfCheckRules:PRD_SELF_CHECK_RULES}
-      // Same grammar as before; rule 6 adds only the NOT_APPLICABLE exemption to rule 3, never grammar 3.
+      // Same grammar as before; rule 10 adds the NOT_APPLICABLE exemption and the contract check to rule 3, never grammar 3.
       :{...PRD_SESSION_LEGACY_VERSIONS,selfCheckRules:PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES};
   }
   return Object.hasOwn(state,'selfCheckRules')?{taskGrammar:state.taskGrammar,selfCheckRules:state.selfCheckRules}:{...PRD_SESSION_LEGACY_VERSIONS};
@@ -112,9 +112,9 @@ export function openPrdSession({specs,sessionId,identity,executionPolicy=null,sp
     need(Object.hasOwn(state,'taskGrammar')===Object.hasOwn(state,'selfCheckRules')&&(!Object.hasOwn(state,'taskGrammar')
       ||Number.isSafeInteger(state.taskGrammar)&&state.taskGrammar>=2&&state.taskGrammar<=TASK_GRAMMAR
       &&PRD_SELF_CHECK_RULE_VERSIONS.includes(state.selfCheckRules)
-      // A grammar-3 rule only with grammar 3, and rule 6 (grammar-2 exemption) only with grammar 2.
+      // A grammar-3 rule only with grammar 3, and rules 6 and 10 (made for grammar-2 specs) only with grammar 2.
       &&(!ruleReadsGrammar3(state.selfCheckRules)||state.taskGrammar===TASK_GRAMMAR)
-      &&(state.selfCheckRules!==PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES||state.taskGrammar===2)),'prd_session_versions_invalid');
+      &&(!ruleNeedsGrammar2(state.selfCheckRules)||state.taskGrammar===2)),'prd_session_versions_invalid');
     need(!Object.hasOwn(state,'correctionDiscard')||state.version===PRD_SESSION_VERSION&&state.correctionDiscard===PRD_CORRECTION_DISCARD,'prd_session_versions_invalid');
     need(!Object.hasOwn(state,'specDrafting')||state.version===PRD_SESSION_VERSION&&state.specDrafting===PRD_AI_DRAFT_POLICY,'prd_session_versions_invalid');
     if(prdSessionHasPolicy(state)){readExecutionPolicy(state.executionPolicy);need(Array.isArray(state.responseRepairs),'prd_recovery_binding');}

@@ -82,6 +82,19 @@ function fixture(t,batch=false,qaRun=false){
     CM_WORKFLOW_HOME:path.join(root,'home'),CM_WORKFLOW_LOG_HOME:path.join(root,'logs')}};
 }
 
+// 防回归（Wue 规格 17）：空运行取消后驾驶员写「需要你」，会话停下来等用户 29 小时。做过开发的运行取消后照旧要问。
+test('the driver lets the session go on after cancelling a run that did nothing, and asks after real work',t=>{
+  const last=run=>run.stderr.trim().split('\n').at(-1);
+  let f=fixture(t),run=f.drive(f.plan(),'status');assert.equal(run.status,0,run.stderr);
+  run=f.drive(f.plan({mode:'resume'}),'cancel');assert.equal(run.status,0,run.stderr);
+  assert.equal(JSON.parse(run.stdout).result.state,'cancelled');
+  assert.match(last(run),/下一步：继续｜这个运行没做过开发和审查就取消了/);
+  f=fixture(t);run=f.drive(f.plan(),'start');assert.equal(run.status,0,run.stderr);
+  run=f.drive(f.plan({mode:'resume'}),'cancel');assert.equal(run.status,0,run.stderr);
+  assert.equal(JSON.parse(run.stdout).result.state,'cancelled');
+  assert.match(last(run),/下一步：需要你｜/);
+});
+
 test('v2 launch arguments replace the development grant and leave legacy launch intact',()=>{
   const plan={mode:'create',hostContext:'host',controlConfig:'policy.json'};
   assert.deepEqual(buildCmAiDriveHostArgs(plan,[],'run.json','/fixture/policy.json').slice(0,9),

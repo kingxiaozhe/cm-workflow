@@ -61,6 +61,16 @@ test('anything not proven session-owned goes to the user',()=>{
   }
 });
 
+// 防回归（Wue 规格 17）：取消一个没做过事的空运行后，驾驶员写「需要你」，会话停下来等了 29 小时。
+test('a cancelled run that never did anything may be recreated without asking; any other cancel still asks',()=>{
+  const cancelled=row('cancelled','cancelled');
+  const line=cmAiNextStep(cancelled,{...v2,operation:'cancel',neverRan:true});
+  assert.equal(verdictOf(line),'继续',line);assert.match(line,/不用问用户/);assert.match(line,/用户要求停下的/);
+  for(const options of [{neverRan:false},{},{neverRan:true,exitCode:2},{neverRan:true,v2Conversation:false}])
+    assert.equal(verdictOf(cmAiNextStep(cancelled,{...v2,operation:'cancel',...options})),'需要你',JSON.stringify(options));
+  assert.equal(verdictOf(cmAiNextStep(row('blocked','verification_precheck_failed','resume'),{...v2,neverRan:true})),'需要你');
+});
+
 test('a non-zero driver exit always goes to the user, whatever the row says',()=>{
   for(const exitCode of [1,2,71,75])
     assert.equal(verdictOf(cmAiNextStep(row('changes_requested','revision_answer_required'),{...v2,exitCode})),'需要你');

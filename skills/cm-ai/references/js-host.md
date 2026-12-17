@@ -167,7 +167,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan "{PLAN.json}" advance
 `edits` 把批准 scope 内路径映射到以下之一：答案目录里的内容文件名（写入；已有文件保留权限，新文件为 0644）、
 `{"file":"内容文件","mode":"0755"|"0644"}`（写入并设权限）、`{"mode":"0755"|"0644"}`（只改已有文件的权限位）、
 `{"delete":true}`（删除已有文件）。改名是删除旧路径加写入新路径，两个路径都要在 scope 内。
-**推荐（非受保护当前会话）：原生直接改代码，免重抄整份源文件**——
+**推荐（非受保护当前会话）：原生直接改代码，免重抄整份源文件**（`- 开发: 会话` 的走查任务顺序相反，先走查再建运行，开工前读 [js-host-session-task.md](js-host-session-task.md)）——
 ① 先用 `mode:"create"` 跑一次 `cm-ai-drive.mjs --plan PLAN.json status` 冻结任务基线；
 ② 直接用原生 `Edit` / `Write` 工具在代码目录修改 `scope` 内文件并本地自测；
 ③ 在 `answers/develop.json`（第 2 轮为 `answers/develop-a2.json`）里写 `"edits": "disk"`（无需往 `answers/` 复制任何源文件），把 `PLAN.json` 改为 `mode:"resume"` 运行 `advance`，驾驶员会自动传入 `--disk-edits`、直接按磁盘与运行基线核对范围/大小/非空并送审（受保护模式禁止 `"edits":"disk"`）。同时列在
@@ -405,7 +405,7 @@ check 数组，也不是 QA/文档结果。只回报已实际执行的事实，�
 
 JS 返回阻断、待授权、失败、取消、unknown 或补正要求时，报告原因并保留磁盘证据；
 不重试未知调用、换 runId 绕过历史、手工勾 tasks 或启动旧兼容流程。允许 status 查询；
-只有用户明确取消才发送 cancel。空闲结束用 host_close；在途关闭按上文“探活、等待与关闭”处理，断联不是用户取消。
+只有用户明确取消才发送 cancel；例外是没做过任何一步的空运行，为重建可直接取消，判定见 [js-host-session-task.md](js-host-session-task.md)「空运行直接取消」。空闲结束用 host_close；在途关闭按上文“探活、等待与关闭”处理，断联不是用户取消。
 
 ## 汇报与能力边界
 

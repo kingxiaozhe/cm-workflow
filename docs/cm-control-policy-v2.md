@@ -240,7 +240,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
 旧运行已终止（blocked、cancelled、unknown 或符合原条件的 fixture_completed），且原运行没有剩余的合法恢复入口时，可用新 runId 重开同一任务：
 
 1. 用旧运行的原配置只读查看：`node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-run.mjs" inspect-history --config 旧run.json`，把返回的 `supersedeTarget` 原样保存为普通 UTF-8 JSON 文件，并向用户展示旧运行状态与重开原因。
-2. 用户批准后，新运行定义（同 feature、同 task、新 runId）启动：
+2. 用户批准后（步骤 1 返回 `neverRan: true` 的空运行没有可丢的工作，不用另请批准），新运行定义（同 feature、同 task、新 runId）启动：
 
 ```bash
 node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \

@@ -11,7 +11,7 @@ import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {createCodexDeveloperRun} from '../runtime/js/cm-ai/codex-developer-adapter.mjs';
 import {readExecutionSnapshot} from '../runtime/js/cm-ai/execution-snapshot.mjs';
 import {openExecutionStore} from '../runtime/js/cm-ai/execution-store.mjs';
-import {oldWriterOpen,prepareReviewedEvidenceSupersession} from '../runtime/js/cm-ai/reviewed-evidence-supersede.mjs';
+import {oldWriterOpen,prepareReviewedEvidenceSupersession,runNeverRan} from '../runtime/js/cm-ai/reviewed-evidence-supersede.mjs';
 
 // Never write the real ~/.cm-workflow home or its global log mirror from this suite;
 // spawned CLIs inherit these variables as well.
@@ -200,6 +200,24 @@ test('the read-only history exposes the same target and legacy launches refuse i
   await assert.rejects(openControlRun(f.definitionFor('new-run-0001'),'create',f.execution({legacy:true}),
     {supersedeReason:reason,supersedeTarget:target}),{code:'invalid_arguments'});
   assert.equal(fs.existsSync(f.store('new-run-0001')),false);
+});
+
+// neverRan 是「空运行可直接取消、不用问用户」的唯一判据：做过开发的运行绝不能为 true。
+test('the read-only history says whether a run ever did anything',async t=>{
+  const f=fixture(t);
+  let run=await openControlRun(f.definitionFor('empty-run-0001'),'create',f.execution());run.close();
+  assert.equal(inspectRunHistory(f.definitionFor('empty-run-0001')).neverRan,true,'created only');
+  const g=fixture(t),empty=await stoppedPredecessor(g,'cancelled-preflight');
+  assert.equal(inspectRunHistory(empty.definition).neverRan,true,'created and cancelled');
+  run=await openControlRun(g.definitionFor('new-run-0001'),'create',g.execution(),{supersedeReason:reason,supersedeTarget:empty.target});run.close();
+  assert.equal(inspectRunHistory(g.definitionFor('new-run-0001')).neverRan,true,'successor of an empty run');
+  const h=fixture(t);await cancelledAfterDevelop(h,'worked-predecessor');
+  assert.equal(inspectRunHistory(h.definitionFor('worked-predecessor')).neverRan,false,'development was dispatched');
+  // Only a plain cancel keeps a run empty; an error or a cancel after work finished does not.
+  const rows=(...payloads)=>payloads.map(payload=>({payload})),init={type:'init'};
+  assert.equal(runNeverRan(rows(init,{type:'control',event:'cancel'})),true);
+  for(const event of ['late-cancel','workflow-error'])assert.equal(runNeverRan(rows(init,{type:'control',event})),false,event);
+  assert.equal(runNeverRan([]),false);
 });
 
 test('host CLI requires --supersede-target for v2 restart and rejects it everywhere else',t=>{

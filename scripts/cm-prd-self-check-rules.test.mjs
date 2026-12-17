@@ -109,35 +109,35 @@ test('a session binding outside the known versions is refused',t=>{
   const {dir,entry}=specs(t),sessionId='prd-invalid-fixture',open=()=>openPrdSession({specs:dir,sessionId,identity:{entry,runtime:'codex'}});
   created(open);
   for(const change of [state=>{delete state.taskGrammar;},state=>{state.taskGrammar=1;},state=>{state.taskGrammar=TASK_GRAMMAR+1;},
-    state=>{state.selfCheckRules=9;},state=>{state.selfCheckRules='3';},state=>{state.selfCheckRules=6;}]){
+    state=>{state.selfCheckRules=11;},state=>{state.selfCheckRules='3';},state=>{state.selfCheckRules=6;},state=>{state.selfCheckRules=10;}]){
     const file=stateFile(dir,sessionId),bytes=fs.readFileSync(file);edit(file,change);
     assert.throws(open,/prd_session_versions_invalid/);fs.writeFileSync(file,bytes,{mode:0o600});
   }
   open().close();
 });
 test('the historical rule set lists rule 3 explicitly, so raising the current rule keeps it',()=>{
-  for(const rules of [3,2,1,PRD_SELF_CHECK_RULES])assert.ok(PRD_SELF_CHECK_RULE_VERSIONS.includes(rules));
+  for(const rules of [8,7,6,5,4,3,2,1,PRD_SELF_CHECK_RULES])assert.ok(PRD_SELF_CHECK_RULE_VERSIONS.includes(rules));
   assert.equal(new Set(PRD_SELF_CHECK_RULE_VERSIONS).size,PRD_SELF_CHECK_RULE_VERSIONS.length);
   const source=fs.readFileSync(path.join(root,'runtime/js/cm-prd/self-check.mjs'),'utf8');
-  assert.match(source,/new Set\(\[PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,7,5,4,3,2,1\]\)/);
+  assert.match(source,/new Set\(\[PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,8,7,6,5,4,3,2,1\]\)/);
   assert.doesNotMatch(source,/\[PRD_SELF_CHECK_RULES,2,1\]|\[1,2,PRD_SELF_CHECK_RULES\]/);
 });
 
-test('a new session binds grammar 3 only where the specs directory has none or grammar 3; earlier grammars keep 2 with rule 6',t=>{
+test('a new session binds grammar 3 only where the specs directory has none or grammar 3; earlier grammars keep 2 with rule 10',t=>{
   const write=(dir,status)=>fs.writeFileSync(path.join(dir,'.cm-specs-status'),JSON.stringify({status:'approved',features:[],specFiles:[],approval:{response:'开始',at:'2026-10-27T00:00:00.000Z'},...status})+'\n');
   const fresh=specs(t).dir;
   assert.deepEqual(prdSessionVersions(null,fresh),{taskGrammar:TASK_GRAMMAR,selfCheckRules:PRD_SELF_CHECK_RULES});
   const g3=specs(t).dir;write(g3,{taskGrammar:3});
   assert.deepEqual(prdSessionVersions(null,g3),{taskGrammar:3,selfCheckRules:PRD_SELF_CHECK_RULES});
   const g2=specs(t).dir;write(g2,{taskGrammar:2});
-  assert.deepEqual(prdSessionVersions(null,g2),{taskGrammar:2,selfCheckRules:6});
+  assert.deepEqual(prdSessionVersions(null,g2),{taskGrammar:2,selfCheckRules:10});
   const g1=specs(t).dir;write(g1,{});
-  assert.deepEqual(prdSessionVersions(null,g1),{taskGrammar:2,selfCheckRules:6});
+  assert.deepEqual(prdSessionVersions(null,g1),{taskGrammar:2,selfCheckRules:10});
   const {dir,entry}=specs(t);write(dir,{taskGrammar:2});
   const session=openPrdSession({specs:dir,sessionId:'prd-g2-fixture',identity:{entry,runtime:'codex'}});
   session.checkpoint(null);
   const state=JSON.parse(fs.readFileSync(path.join(dir,'.reviews/prd-sessions/prd-g2-fixture/state.json'),'utf8'));
-  assert.deepEqual([state.taskGrammar,state.selfCheckRules],[2,6]);
+  assert.deepEqual([state.taskGrammar,state.selfCheckRules],[2,10]);
   // A state recorded before rule 6 keeps rule 3 (no exemption) and still opens.
 });
 test('rule 4 refuses a task that waits for the session task, directly or transitively',()=>{
@@ -204,7 +204,7 @@ test('a sessionTasks-only re-check reports a bad, repeated or stray developer li
 // outside the saving operation; the task-scope record carries a rule-4 save's rule.
 test('a save records the session rule (4 or later) for the re-checks; an earlier rule or an operation without a rule keeps the old record',t=>{
   const {dir,entry}=specs(t),sessionId='prd-record-fixture',open=()=>openPrdSession({specs:dir,sessionId,identity:{entry,runtime:'codex'}});
-  const tasks=['- [ ] T-001: Build','  - 范围: `src/a.js`','- [ ] T-002: Walk','  - 范围: `docs/qa.md`','  - 开发: 会话','  - 必跑检查: `sh scripts/check-walk.sh`',''].join('\n');
+  const tasks=['- [ ] T-001: Build（AC-001）','  - 范围: `src/a.js`','- [ ] T-002: Walk（AC-001）','  - 范围: `docs/qa.md`','  - 开发: 会话','  - 必跑检查: `sh scripts/check-walk.sh`',''].join('\n');
   const feature=content=>({directory:'1.walk',name:'walk',documents:[
     {path:'requirements.md',content:'## 功能需求\n1. [F-001] Walk\n- [ ] [AC-001] Walk it.'},
     {path:'design.md',content:'## 方案摘要\nx'},{path:'tasks.md',content}]});
@@ -218,7 +218,8 @@ test('a save records the session rule (4 or later) for the re-checks; an earlier
   try{session.begin({requestId:'r1',operation:'save_draft'},null,{selfCheckRules:session.versions().selfCheckRules});}finally{session.close();}
   save();
   assert.deepEqual(JSON.parse(fs.readFileSync(record,'utf8')),{version:1,enforced:true,exempt:[],selfCheckRules:PRD_SELF_CHECK_RULES});
-  assert.deepEqual(prdTaskScopeOptions(dir,'1.walk'),{scopes:{'1.walk':{exempt:[]}},sessionTasks:['1.walk'],inapplicableAcceptance:['1.walk'],sessionEvidence:['1.walk']});
+  assert.deepEqual(prdTaskScopeOptions(dir,'1.walk'),{scopes:{'1.walk':{exempt:[]}},sessionTasks:['1.walk'],inapplicableAcceptance:['1.walk'],sessionEvidence:['1.walk'],
+    contracts:{'1.walk':{grammar:3,exempt:{}}}});
   assert.deepEqual(recheck(tasks),[]);
   // Rule 8's evidence check rides along: the newly marked T-001 declares no 必跑检查.
   assert.deepEqual(recheck(moved),['session_task_not_final','session_task_evidence_missing']);
@@ -240,7 +241,7 @@ test('a save records the session rule (4 or later) for the re-checks; an earlier
   // Rule 3 adds nothing beyond the scope record, so its save keeps the old bytes too.
   recordPrdTaskScopes(dir,[feature(tasks)],{},{selfCheckRules:3});
   assert.equal(fs.readFileSync(record,'utf8'),JSON.stringify({version:1,enforced:true,exempt:[]})+'\n');
-  for(const value of [3,9,'4']){
+  for(const value of [3,11,'4']){
     fs.writeFileSync(record,JSON.stringify({version:1,enforced:true,exempt:[],selfCheckRules:value})+'\n',{mode:0o600});
     assert.throws(()=>prdTaskScopeOptions(dir,'1.walk'),/prd_task_scope_record_invalid/);
   }
@@ -267,7 +268,7 @@ const walkDraft=(lines,requirements=WALK_REQUIREMENTS,walk='- [ ] T-002: Walk')=
 const evidence=(lines,options={rules:PRD_SELF_CHECK_RULES},requirements)=>checkPrdDraftMechanics(walkDraft(lines,requirements),options).findings
   .filter(item=>item.code==='session_task_evidence_missing');
 test('rule 8: a session task without an own script-file 必跑检查 fails and the hint says how to write one',()=>{
-  assert.equal(PRD_SELF_CHECK_RULES,8);
+  assert.equal(PRD_SELF_CHECK_RULES,9,'rule 9 keeps the rule-8 evidence check');
   for(const lines of [[],['  - 验证要求: 走查文件存在'],['  - 必跑检查: `test -f docs/qa.md`'],['  - 必跑检查: `ls docs/qa.md`'],
     ['  - 必跑检查: `sh -c test -f docs/qa.md`'],['  - 验证要求: 运行 `sh scripts/check-walk.sh`']]){
     const found=evidence(lines);
@@ -280,7 +281,7 @@ test('rule 8: a session task without an own script-file 必跑检查 fails and t
   }
   for(const line of ['  - 必跑检查: `sh scripts/check-walk.sh`','  - 必跑检查: `node scripts/check-walk.mjs docs/qa.md`',
     '  - 必跑检查: `bash scripts/check-walk.sh docs/qa.md`','  - 必跑检查: `python3 scripts/check_walk.py`','  - 必跑检查: `./scripts/check-walk.sh`'])
-    assert.equal(checkPrdDraftMechanics(walkDraft([line]),{rules:PRD_SELF_CHECK_RULES}).status,'mechanical_subset_passed',line);
+    assert.equal(checkPrdDraftMechanics(walkDraft([line],undefined,'- [ ] T-002: Walk（AC-001）'),{rules:PRD_SELF_CHECK_RULES}).status,'mechanical_subset_passed',line);
 });
 // 防回归（审查 r1 B3）：只列目录、只查语法、内联脚本或 -c/-ec 包装的命令承担不了走查核对。
 test('rule 8 only counts running a script file: inline code, grep, ls, test -f and syntax checks fail',()=>{

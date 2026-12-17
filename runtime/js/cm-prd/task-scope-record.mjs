@@ -18,7 +18,8 @@ import {createHash} from 'node:crypto';
 import {need} from '../cm-ai/effect-contract.mjs';
 import {parseFeatureTaskText} from '../cm-ai/cm-ai-admission.mjs';
 import {checkPrdDraftMechanics,PRD_SELF_CHECK_RULE_VERSIONS,ruleReadsGrammar3,ruleExemptsInapplicable,
-  ruleChecksSessionEvidence,ruleChecksFirstSessionEvidence,sessionTaskDigest,validTaskDigests} from './self-check.mjs';
+  ruleChecksSessionEvidence,ruleChecksFirstSessionEvidence,ruleChecksContract,sessionTaskDigest,validTaskDigests} from './self-check.mjs';
+import {approvedContractExemptions} from './contract-check.mjs';
 import {parseTaskScopes} from '../task-scope.mjs';
 import {TASK_GRAMMAR} from '../spec-task-line.mjs';
 import {readPrdSessionFile,replaceSessionFile} from './session.mjs';
@@ -32,18 +33,21 @@ function taskIds(text,grammar){
   const parsed=parseFeatureTaskText(text,{grammar});
   return parsed.error?[]:parsed.tasks.map(task=>task.id).sort();
 }
-// Only rules that add something to re-checks are written: grammar-3 session tasks (4, 5, 7, 8),
-// the exemption (5, 6, 7, 8) or a session-task evidence check (7 first version, 8).
+// Only rules that add something to re-checks are written: grammar-3 session tasks (4, 5, 7-9),
+// the exemption (5 and later), a session-task evidence check (7 first version, 8, 9) or the
+// contract check (9, 10).
 const recordedRule=rules=>ruleReadsGrammar3(rules)||ruleExemptsInapplicable(rules);
 function parseRecord(raw){
   let value;try{value=JSON.parse(raw);}catch{value=null;}
   need(value!==null&&typeof value==='object'&&value.version===1&&typeof value.enforced==='boolean'
     &&Array.isArray(value.exempt)&&value.exempt.every(id=>typeof id==='string')
     &&(!Object.hasOwn(value,'selfCheckRules')||PRD_SELF_CHECK_RULE_VERSIONS.includes(value.selfCheckRules)&&recordedRule(value.selfCheckRules))
-    // sessionEvidenceExempt only with rule 8, and only when non-empty.
+    // sessionEvidenceExempt only with rules 8 and 9, contractExempt only with 9 and 10, and only when non-empty.
     &&(!Object.hasOwn(value,'sessionEvidenceExempt')||ruleChecksSessionEvidence(value.selfCheckRules)
       &&validTaskDigests(value.sessionEvidenceExempt)&&Object.keys(value.sessionEvidenceExempt).length>0)
-    &&Object.keys(value).length===3+Number(Object.hasOwn(value,'selfCheckRules'))+Number(Object.hasOwn(value,'sessionEvidenceExempt')),
+    &&(!Object.hasOwn(value,'contractExempt')||ruleChecksContract(value.selfCheckRules)
+      &&validTaskDigests(value.contractExempt)&&Object.keys(value.contractExempt).length>0)
+    &&Object.keys(value).length===3+['selfCheckRules','sessionEvidenceExempt','contractExempt'].filter(key=>Object.hasOwn(value,key)).length,
   'prd_task_scope_record_invalid');
   return value;
 }
@@ -59,8 +63,13 @@ function approvedSessionTasks(text,grammar){
   if(grammar!==TASK_GRAMMAR||typeof text!=='string'||parseFeatureTaskText(text,{grammar}).error)return {};
   return Object.fromEntries([...parseTaskScopes(text,{grammar}).sessions].sort().map(id=>[id,sessionTaskDigest(text,id)]));
 }
-const withEvidence=(exempt,evidence)=>({exempt,...(evidence&&Object.keys(evidence).length?{evidence}:{})});
-// {directory: {exempt, evidence?}} for a change. A feature whose tasks.md is exactly the
+// Tasks whose approved contract already had unresolved items: a change leaves them alone while that
+// contract is unchanged (contract-check.mjs). Read from the same snapshot as the other exemptions.
+const documentsOf=(files,directory)=>['requirements.md','design.md','tasks.md','test-cases.json']
+  .filter(name=>typeof files[`${directory}/${name}`]==='string').map(name=>({path:name,content:files[`${directory}/${name}`]}));
+const held=(exempt,evidence,contracts)=>({exempt,...(evidence&&Object.keys(evidence).length?{evidence}:{}),
+  ...(contracts&&Object.keys(contracts).length?{contracts}:{})});
+// {directory: {exempt, evidence?, contracts?}} for a change. A feature whose tasks.md is exactly the
 // approved bytes exempts the tasks of that approval, read with its grammar, and (evidence)
 // its session tasks as they stand. An unapproved state (a draft, or a change awaiting
 // review) keeps what its own save recorded, which traces back to an approval or is empty;
@@ -74,18 +83,20 @@ export function approvedScopeExemptions(before,directories,grammar){
   return Object.fromEntries(directories.map(directory=>{
     const file=`${directory}/tasks.md`,text=before.files[file];
     if(typeof text==='string'&&approved.some(item=>item?.path===file&&digests(text).includes(item.sha256)))
-      return [directory,withEvidence(taskIds(text,grammar),approvedSessionTasks(text,grammar))];
+      return [directory,held(taskIds(text,grammar),approvedSessionTasks(text,grammar),
+        approvedContractExemptions(directory,documentsOf(before.files,directory),grammar))];
     const record=before.scopeRecords?.[directory]===undefined?null:parseRecord(before.scopeRecords[directory]);
-    return [directory,withEvidence(record?.exempt??[],record?.sessionEvidenceExempt)];
+    return [directory,held(record?.exempt??[],record?.sessionEvidenceExempt,record?.contractExempt)];
   }));
 }
 
-// `exemptions` maps a directory to {exempt, evidence?} (a change) or is empty (a new draft).
+// `exemptions` maps a directory to {exempt, evidence?, contracts?} (a change) or is empty (a new draft).
 // `selfCheckRules` is the rule of the saving operation (session.mjs); only rule 4
 // and later are written, since earlier rules add nothing beyond the scope record
 // (4: session tasks; 5: also the NOT_APPLICABLE coverage exemption; 6: the exemption only;
 // 7: rule 5 plus the first evidence check; 8: rule 5 plus the evidence check, with the
-// unchanged approved session tasks as sessionEvidenceExempt).
+// unchanged approved session tasks as sessionEvidenceExempt; 9: rule 8 plus the contract check; 10: rule 6
+// plus the contract check; both with the approved unresolved contracts as contractExempt).
 export function recordPrdTaskScopes(specs,features,exemptions={},{selfCheckRules=1}={}){
   need(PRD_SELF_CHECK_RULE_VERSIONS.includes(selfCheckRules),'prd_self_check_rules_invalid');
   const reviews=path.join(specs,'.reviews');
@@ -95,12 +106,14 @@ export function recordPrdTaskScopes(specs,features,exemptions={},{selfCheckRules
     if(!feature.documents.some(doc=>doc.path==='tasks.md'))continue;
     const exempt=[...(exemptions[feature.directory]?.exempt??[])].sort();
     const evidence=ruleChecksSessionEvidence(selfCheckRules)?exemptions[feature.directory]?.evidence??{}:{};
-    need(validTaskDigests(evidence),'prd_task_scope_record_invalid');
+    const contracts=ruleChecksContract(selfCheckRules)?exemptions[feature.directory]?.contracts??{}:{};
+    need(validTaskDigests(evidence)&&validTaskDigests(contracts),'prd_task_scope_record_invalid');
     const report=checkPrdDraftMechanics({draftDigest:'task-scope-record',features:[feature]},
       {scopes:{[feature.directory]:{exempt}}});
     const enforced=!report.findings.some(item=>SCOPE_CODES.has(item.code));
     const relative=recordPath(feature.directory),bytes=JSON.stringify({version:1,enforced,exempt,
-      ...(recordedRule(selfCheckRules)?{selfCheckRules}:{}),...(Object.keys(evidence).length?{sessionEvidenceExempt:evidence}:{})})+'\n';
+      ...(recordedRule(selfCheckRules)?{selfCheckRules}:{}),...(Object.keys(evidence).length?{sessionEvidenceExempt:evidence}:{}),
+      ...(Object.keys(contracts).length?{contractExempt:contracts}:{})})+'\n';
     const prior=readPrdSessionFile(specs,relative);
     if(prior!==bytes)replaceSessionFile(specs,relative,prior,bytes);
   }
@@ -108,7 +121,7 @@ export function recordPrdTaskScopes(specs,features,exemptions={},{selfCheckRules
 
 // The checkPrdDraftMechanics options a re-check of saved features must use.
 export function prdTaskScopeOptions(specs,directories){
-  const scopes={},sessionTasks=[],inapplicableAcceptance=[],sessionEvidence=[],firstSessionEvidence=[],sessionEvidenceExempt={};
+  const scopes={},sessionTasks=[],inapplicableAcceptance=[],sessionEvidence=[],firstSessionEvidence=[],sessionEvidenceExempt={},contracts={};
   for(const directory of typeof directories==='string'?[directories]:directories){
     const raw=readPrdSessionFile(specs,recordPath(directory));
     if(raw===null)continue;
@@ -117,12 +130,16 @@ export function prdTaskScopeOptions(specs,directories){
     if(ruleReadsGrammar3(value.selfCheckRules))sessionTasks.push(directory);
     // Saved under rule 5 or 6: re-checks keep the NOT_APPLICABLE coverage exemption, as rule 4 keeps session tasks.
     if(ruleExemptsInapplicable(value.selfCheckRules))inapplicableAcceptance.push(directory);
-    // Saved under rule 8 (or the first version, rule 7): a correction cannot drop a new session task's evidence check.
+    // Saved under rule 8 or 9 (or the first version, rule 7): a correction cannot drop a new session task's evidence check.
     if(ruleChecksSessionEvidence(value.selfCheckRules))sessionEvidence.push(directory);
     if(ruleChecksFirstSessionEvidence(value.selfCheckRules))firstSessionEvidence.push(directory);
     if(value.sessionEvidenceExempt)sessionEvidenceExempt[directory]=value.sessionEvidenceExempt;
+    // Saved under rule 9 or 10: a correction cannot bring back wording cm-ai would stop on.
+    if(ruleChecksContract(value.selfCheckRules))contracts[directory]={grammar:ruleReadsGrammar3(value.selfCheckRules)?TASK_GRAMMAR:2,
+      exempt:value.contractExempt??{}};
   }
   return {...(Object.keys(scopes).length?{scopes}:{}),...(sessionTasks.length?{sessionTasks}:{}),
     ...(inapplicableAcceptance.length?{inapplicableAcceptance}:{}),...(sessionEvidence.length?{sessionEvidence}:{}),
-    ...(firstSessionEvidence.length?{firstSessionEvidence}:{}),...(Object.keys(sessionEvidenceExempt).length?{sessionEvidenceExempt}:{})};
+    ...(firstSessionEvidence.length?{firstSessionEvidence}:{}),...(Object.keys(sessionEvidenceExempt).length?{sessionEvidenceExempt}:{}),
+    ...(Object.keys(contracts).length?{contracts}:{})};
 }

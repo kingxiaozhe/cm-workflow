@@ -70,6 +70,13 @@ export function pickCarriedReview(priorRuns,{selectedRunId,alreadySuperseded,pre
     .sort((a,b)=>a.runId<b.runId?-1:a.runId>b.runId?1:0).at(-1)?.carriedReview??null;
 }
 
+// A run nothing was ever dispatched in: created, possibly recorded as the successor of
+// older runs, possibly cancelled. Cancelling or recreating one loses no work.
+export function runNeverRan(records){
+  return records.length>0&&records.every(({payload})=>['init','evidence-superseded'].includes(payload.type)
+    ||payload.type==='control'&&payload.event==='cancel');
+}
+
 function canOnlyBePreflight(run){
   // Replay has already validated these records. Only a journal with no event
   // besides init and explicit cancel can be dismissed as having never run.
