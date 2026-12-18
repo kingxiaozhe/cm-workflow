@@ -9,7 +9,7 @@ const contract={schemaVersion:'1.0',feature:'sample',cases:[{id:'TC-001',origin:
   acIds:['AC-001'],taskIds:['T-001'],title:'Check behavior',preconditions:[],steps:['Do it'],expected:['Works'],cleanup:[]}]};
 function draft(tasks='- [ ] T-001: Implement behavior\n  - 范围: `README.md`',cases=contract){
   return {draftDigest:'a'.repeat(64),features:[{directory:'1.sample',name:'sample',documents:[
-    {path:'requirements.md',content:'- [ ] [AC-001] Behavior works.'},{path:'tasks.md',content:tasks},
+    {path:'requirements.md',content:'- [ ] [AC-001] Behavior works.'},{path:'design.md',content:'## 方案摘要\nx'},{path:'tasks.md',content:tasks},
     {path:'test-cases.json',content:JSON.stringify(cases)}]}]};
 }
 test('mechanical check reuses task parser and case validator without claiming full self-check',()=>{
@@ -75,7 +75,7 @@ test('an ordinary draft gets the same report under both rules; records match onl
   assert.ok(matchesPrdDraftMechanics(odd,legacy));
   assert.ok(matchesPrdDraftMechanics(odd,checkPrdDraftMechanics(odd,R2)));
   assert.ok(!matchesPrdDraftMechanics(odd,{...legacy,status:'failed'}));
-  assert.throws(()=>checkPrdDraftMechanics(odd,{rules:9}),{code:'prd_self_check_rules_invalid'});
+  assert.throws(()=>checkPrdDraftMechanics(odd,{rules:11}),{code:'prd_self_check_rules_invalid'});
 });
 test('a self-check revision recorded under rule 1 still verifies after rule 2',()=>{
   const sha=value=>createHash('sha256').update(value).digest('hex');

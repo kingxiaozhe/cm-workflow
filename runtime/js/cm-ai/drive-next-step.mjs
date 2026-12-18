@@ -38,7 +38,8 @@ const noQaExecutor=(result,batch=false)=>result.state==='fixture_completed'&&res
 
 // row: the printed final host row (null when none was printed).
 // options: surface single|batch; exitCode the driver's real exit code; operation;
-// v2Conversation (v2 policy, development:"conversation", not protected); bootstrap; mode.
+// v2Conversation (v2 policy, development:"conversation", not protected); bootstrap; mode;
+// neverRan (cancelled before anything was dispatched, cm-ai-run.mjs inspectRunHistory).
 export function cmAiNextStep(row,options={}){
   const decided=decideNextStep(row,options);
   return typeof decided==='string'?decided:decided.line;
@@ -59,7 +60,7 @@ export function cmAiSessionWork(row,options={}){
   const decided=decideNextStep(row,options);
   return typeof decided==='string'?null:decided.kind;
 }
-function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null}={}){
+function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null,neverRan=false}={}){
   if(exitCode!==0)return askUser(`驾驶员以退出码 ${Number.isInteger(exitCode)?exitCode:'unknown'} 结束，按上面的输出核对`);
   if(!row)return askUser('驾驶员没有拿到宿主的最终结果');
   if(row.error)return askUser(`宿主拒绝了本次请求（${token(row.error.code)}）`);
@@ -95,6 +96,9 @@ function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conver
   if(!v2Conversation)return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
   if(operation==='status'&&mode==='create'&&result.state==='ready'&&!bootstrap)
     return sessionWork('develop','任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
+  // Wue spec 17 waited 29 hours for consent to drop a run that had done nothing.
+  if(result.state==='cancelled'&&neverRan===true)
+    return line('继续','这个运行没做过开发和审查就取消了，没有丢任何工作。为重建而取消的，直接按 js-host-session-task.md 建新运行，不用问用户；用户要求停下的，汇报后停下。');
   // Third controlled review granted (by policy reviewContinuation:"auto" or by the
   // user's launch grant): the correction answers the round-2 findings in its own file.
   if(result.state==='changes_requested'&&result.reviewContinuationActive===true)

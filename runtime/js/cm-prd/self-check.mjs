@@ -5,6 +5,7 @@ import {parseTaskScopes,BOOTSTRAP_FEATURE,sessionTaskProblem,sessionTaskReason} 
 import {validateTestCases} from '../../../scripts/validate-test-cases.mjs';
 import {buildAcceptanceContract} from '../cm-ai/acceptance-contract.mjs';
 import {taskAcceptanceText,buildTaskAcceptanceContract} from '../cm-ai/specification-material.mjs';
+import {contractFindings} from './contract-check.mjs';
 import {json,shape,need,digest} from '../cm-ai/effect-contract.mjs';
 
 export function inspectPrdContextCheck(raw,draft){
@@ -81,17 +82,24 @@ function inapplicableAcceptanceIds(source){
 // `开发: 会话` task must declare, under its own task line, a 必跑检查 that runs a script file checking
 // the walkthrough content, since a lone `test -f 走查文件` left the reviewer only the file's prose
 // (aihot specs12 T-002, 2026-12-01).
+// Rule 9 = rule 8 plus the acceptance-contract check (contract-check.mjs): a task whose contract cm-ai
+// would freeze with `unresolved` items stops at verification_precheck_failed after all its work is done,
+// and fixing the wording then needs a new approval (Wue specs 15, 19 and 20, 2026-12-11..16). Rule 10 is
+// the same check on top of rule 6, for specs still published under task grammar 2.
 // Rules are therefore feature sets, not a ladder: test them with the predicates below.
-// Reports recorded under rules 1–7 recompute exactly as before.
-export const PRD_SELF_CHECK_RULES=8;
-export const PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES=6;
-export const ruleReadsGrammar3=rules=>rules===4||rules===5||rules===7||rules===8;
-export const ruleExemptsInapplicable=rules=>rules===5||rules===6||rules===7||rules===8;
+// Reports recorded under rules 1–8 recompute exactly as before.
+export const PRD_SELF_CHECK_RULES=9;
+export const PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES=10;
+export const ruleReadsGrammar3=rules=>[4,5,7,8,9].includes(rules);
+// Rules made for grammar-2 specs only; rules 1-3 predate the split and go with either.
+export const ruleNeedsGrammar2=rules=>rules===6||rules===10;
+export const ruleExemptsInapplicable=rules=>rules>=5;
 export const ruleChecksFirstSessionEvidence=rules=>rules===7;
-export const ruleChecksSessionEvidence=rules=>rules===8;
+export const ruleChecksSessionEvidence=rules=>rules===8||rules===9;
+export const ruleChecksContract=rules=>rules===9||rules===10;
 // Every rule a session, an operation or a recorded report may carry. Earlier rules
 // stay listed explicitly so raising the current one never drops them.
-export const PRD_SELF_CHECK_RULE_VERSIONS=Object.freeze([...new Set([PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,7,5,4,3,2,1])]);
+export const PRD_SELF_CHECK_RULE_VERSIONS=Object.freeze([...new Set([PRD_SELF_CHECK_RULES,PRD_SELF_CHECK_LEGACY_GRAMMAR_RULES,8,7,6,5,4,3,2,1])]);
 // Task- or dependency-looking lines the parser skips: a task written this way
 // would silently drop out of execution.
 const TASK_LIKE=/^\s*-\s*\[[^\]]*\]\s+(?:~~)?T-/,DEPENDENCY_LIKE=/^\s*-\s*T-\S*\s+依赖(?:\s|$)/;
@@ -151,13 +159,17 @@ export function matchesPrdDraftMechanics(draft,recorded,options={}){
 // rule 7's session-task evidence checks. `sessionEvidenceExempt` ({directory: {taskId: sha256}})
 // names the session tasks an approval held unchanged (task-scope-record.mjs); a change passes the
 // same map as `scopes[directory].evidence`.
+// `contracts` ({directory: {grammar, exempt: {taskId: sha256}}}) does the same for the rule-9/10 contract
+// check; `exempt` names the tasks an approval already held with the very same unresolved contract, and a
+// change passes it as `scopes[directory].contracts`.
 export function checkPrdDraftMechanics(draft,{change=false,previous=null,rules=1,scopes=null,sessionTasks=null,inapplicableAcceptance=null,
-  sessionEvidence=null,firstSessionEvidence=null,sessionEvidenceExempt=null}={}){
+  sessionEvidence=null,firstSessionEvidence=null,sessionEvidenceExempt=null,contracts=null}={}){
   need(PRD_SELF_CHECK_RULE_VERSIONS.includes(rules),'prd_self_check_rules_invalid');
   for(const list of [sessionTasks,inapplicableAcceptance,sessionEvidence,firstSessionEvidence])
     need(list===null||Array.isArray(list)&&list.every(item=>typeof item==='string'),'prd_self_check_rules_invalid');
   need(sessionEvidenceExempt===null||plainObject(sessionEvidenceExempt)&&Object.values(sessionEvidenceExempt).every(validTaskDigests),
     'prd_self_check_rules_invalid');
+  need(contracts===null||plainObject(contracts)&&Object.values(contracts).every(validContractCheck),'prd_self_check_rules_invalid');
   const findings=[],features=[];
   for(const feature of draft.features){
     const files=new Map(feature.documents.map(document=>[document.path,document.content]));
@@ -229,6 +241,15 @@ export function checkPrdDraftMechanics(draft,{change=false,previous=null,rules=1
         }
       }
     }
+    const contract=contracts!==null&&Object.hasOwn(contracts,feature.directory)?contracts[feature.directory]:null;
+    if((ruleChecksContract(rules)||contract!==null)&&!parsed.error
+      // Broken cases are reported above; no contract can be built from them.
+      &&!findings.some(item=>item.feature===feature.directory&&item.code==='test_cases_invalid')){
+      const exempt=scope?.contracts??contract?.exempt??{};
+      need(validTaskDigests(exempt),'prd_self_check_rules_invalid');
+      for(const item of contractFindings(feature.directory,feature.documents,{grammar:contract?.grammar??(grammar3?TASK_GRAMMAR:2),exempt}))
+        add(item.code,item.reason);
+    }
     features.push({directory:feature.directory,tasks:taskIds.size,acceptanceCriteria:acIds.size});
   }
   return json({draftDigest:draft.draftDigest,status:findings.length?'failed':'mechanical_subset_passed',features,findings,
@@ -287,6 +308,9 @@ const plainObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(v
 // {taskId: sha256}, the per-feature shape of sessionEvidenceExempt.
 export const validTaskDigests=value=>plainObject(value)
   &&Object.entries(value).every(([id,sha])=>/^T-[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)&&typeof sha==='string'&&/^[0-9a-f]{64}$/.test(sha));
+// One feature's entry of `contracts`.
+export const validContractCheck=value=>plainObject(value)&&Object.keys(value).length===2
+  &&(value.grammar===2||value.grammar===TASK_GRAMMAR)&&validTaskDigests(value.exempt);
 // The commands cm-ai itself takes from each unfenced `必跑检查:` line of the task's own block, read
 // alone: a line cm-ai rejects (prose around the command, shell syntax) yields none, even when the same
 // argv reaches the contract from a linked AC (review r1 #1).

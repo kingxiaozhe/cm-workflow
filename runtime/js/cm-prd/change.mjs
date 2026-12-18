@@ -194,7 +194,9 @@ export function inspectPrdChangeProposal(before,sent,selected,config,{rules=PRD_
   const mechanics=checkPrdDraftMechanics(draft,{change:true,rules,
     previous:Object.fromEntries(selected.map(directory=>[directory,before.files[`${directory}/tasks.md`]])),
     ...(rules>=3?{scopes:approvedScopeExemptions(before,features.map(feature=>feature.directory),grammar)}:{})});
-  need(mechanics.status==='mechanical_subset_passed','prd_change_mechanics_failed');
+  try{need(mechanics.status==='mechanical_subset_passed','prd_change_mechanics_failed');}
+  // The bare code does not say which line to fix; the driver shows these to the author.
+  catch(error){error.failedChecks=mechanics.findings;throw error;}
   return json({...draft,mechanicalSelfCheck:mechanics,removed:raw.removed,files,changedUserCases,
     proposalDigest:digest({before,raw,selected}),counts:{added:resultDirs.filter(dir=>!before.directories.includes(dir)).length,
       removed:raw.removed.length,changed:selected.filter(dir=>seen.has(dir)).length,

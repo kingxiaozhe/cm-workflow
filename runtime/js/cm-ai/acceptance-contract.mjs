@@ -83,12 +83,15 @@ const commandContext=value=>value.trim().replace(/^#{1,6}\s+/,'').replace(/\s+#+
 // This is a declaration grammar, not a list of ways to forbid execution.
 // An ancestor only authorizes children when its entire content is this label.
 const commandDeclaration=value=>/^(?:必跑检查|必跑命令|运行|执行|验证命令|检查命令|mandatory\s+acceptance|required\s+(?:checks?|commands?))(?:\s*[:：]\s*|\s+|$)(.*)$/i.exec(value)?.[1]??null;
-export function buildAcceptanceContract({taskId,taskText,requirementsText,testCases=[],explicitOnly=false}){
+// `onUnresolved(message,line)` only observes which approved line a message came from (cm-prd shows it to
+// the author); the contract itself is the same with or without it.
+export function buildAcceptanceContract({taskId,taskText,requirementsText,testCases=[],explicitOnly=false,onUnresolved=null}){
   let mandatory=false;
   const obligations=[],unresolved=[],requiredTests=[],requiredCommands=[],seen=new Map(),referencedCases=new Set();
   const parents=[];let parentSource=null;
   const add=(source,requirement,kind=null,fenced=false)=>{
     if(!requirement.trim())return;
+    const flag=text=>{unresolved.push(`${source}: ${text}`);onUnresolved?.(`${source}: ${text}`,requirement.trim());};
     // The nearest containing list item or heading is authoritative. A closer
     // non-declaration shadows a mandatory ancestor, regardless of its wording.
     const indent=/^[ \t]*/.exec(requirement)[0].length;
@@ -107,7 +110,7 @@ export function buildAcceptanceContract({taskId,taskText,requirementsText,testCa
     for(const id of requirement.match(/\bTC-\d{3,}\b/g)??[])referencedCases.add(id);
     if(/(?:测试文件|必跑测试)[:：]/.test(requirement)){
       const tests=[...requirement.matchAll(/`([^`]+)`/g)].map(match=>match[1]);
-      if(!tests.length)unresolved.push(`${source}: test declarations require explicit backtick-delimited identifiers`);
+      if(!tests.length)flag('test declarations require explicit backtick-delimited identifiers');
       requiredTests.push(...tests);
     }
     // Parse only a standalone command or a backtick-delimited command. Shell
@@ -117,28 +120,28 @@ export function buildAcceptanceContract({taskId,taskText,requirementsText,testCa
     let candidates=[...commandText.matchAll(/`([^`]+)`/g)].map(match=>match[1]);
     if(command.test(commandText)){
       if(bareCommand(commandText))candidates=[commandText];
-      else {unresolved.push(`${source}: command context is not an explicit mandatory declaration`);candidates=[];}
+      else {flag('command context is not an explicit mandatory declaration');candidates=[];}
     }
     else if(candidates.some(value=>command.test(value))){
       const context=commandText.replace(/`[^`]+`/g,'<command>');
       if(!/^<command>(?:\s*[,，;；]\s*<command>)*[。.]?$/.test(context)){
-        unresolved.push(`${source}: command context is not an explicit mandatory declaration`);candidates=[];
+        flag('command context is not an explicit mandatory declaration');candidates=[];
       }
     }
     if(!(declaration!==null&&!fenced||inheritedMandatory)&&candidates.some(value=>command.test(value))){
-      unresolved.push(`${source}: command context requires an explicit mandatory declaration on this line or its nearest parent/heading`);candidates=[];
+      flag('command context requires an explicit mandatory declaration on this line or its nearest parent/heading');candidates=[];
     }
     let commandCount=0;
     for(const candidate of candidates.filter(value=>command.test(value))){
       if(!/^[A-Za-z0-9_./:=,@%+ -]+$/.test(candidate)){
-        unresolved.push(`${source}: command requires explicit argv mapping; shell syntax is not inferred`);continue;
+        flag('command requires explicit argv mapping; shell syntax is not inferred');continue;
       }
       requiredCommands.push(candidate.trim().split(/\s+/));commandCount++;
     }
-    if(Buffer.byteLength(requirement)>2000||obligations.length>=64){unresolved.push(`${source}: requirement exceeds evidence bounds; split in approved specs`);return;}
+    if(Buffer.byteLength(requirement)>2000||obligations.length>=64){flag('requirement exceeds evidence bounds; split in approved specs');return;}
     const key=`${source}:${digest(requirement).slice(0,16)}`,n=seen.get(key)??0;seen.set(key,n+1);
     const {ambiguous,...evidence}=kindFor(requirement,kind);
-    if(ambiguous||commandCount&&evidence.environment!=='local')unresolved.push(`${source}: compound evidence requirement; split environment/run obligations in approved specs`);
+    if(ambiguous||commandCount&&evidence.environment!=='local')flag('compound evidence requirement; split environment/run obligations in approved specs');
     if(commandCount&&evidence.evidenceType==='review')evidence.evidenceType='host-check';
     obligations.push({id:`${key}:${n+1}`,requirement,...evidence});
   };

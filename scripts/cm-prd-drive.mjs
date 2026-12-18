@@ -297,7 +297,8 @@ function validate(kind,value,ctx){
         // under (none recorded = rule 1); a new operation uses the one its session bound.
         const rules=ctx.operation==='resume'?ctx.state.active?.selfCheckRules??1:prdSessionVersions(ctx.state,ctx.specs).selfCheckRules;
         try{inspectPrdChangeProposal(inspectPrdChangeSnapshot(ctx.specs),value,ctx.state.checkpoint.change.selected,ctx.config,{rules,parts:ctx.state.checkpoint.change.parts??null});}
-        catch(e){fail('generate.json 不符合变更草稿或 scope',e.code??e.message);}
+        catch(e){fail('generate.json 不符合变更草稿或 scope',[e.code??e.message,...(e.failedChecks??[]).map(({feature,code,reason})=>
+          `  ${feature} ${code}${reason?`：${[...(reason.problems??reason.tasks??[]),...(reason.expected?[reason.expected]:[])].join('\n    ')}`:''}`)].join('\n'));}
       }else{
         check(value.status==='documents'&&nonempty(value.summary)&&Array.isArray(value.features)&&Array.isArray(value.removed),'generate.json');
         const selected=ctx.state.checkpoint.change.selected;

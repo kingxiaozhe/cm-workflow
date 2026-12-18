@@ -379,6 +379,31 @@ test('rule-8 failed correction binds its re-check options so the failed receipt 
   const {inspectPrdFailedCorrection}=await import('../runtime/js/cm-prd/failed-correction.mjs');
   assert.throws(()=>inspectPrdFailedCorrection({specs:f.args.specs,receipt}),/prd_failed_check_binding/);
 });
+// 规则 9、10 保存的规格，修正时写回 cm-ai 会停下的写法：合同检查照样拦，失败回执带着同一选项复验、交人裁决。
+for(const rules of [9,10])test(`a rule-${rules} failed correction binds the contract check and its receipt verifies`,async t=>{
+  const tasks=rules===9?`${SESSION_TASKS.replace('T-002: Walk','T-002: Walk（AC-001）')}\n  - 必跑检查: \`sh scripts/check-walk.sh\``
+    :'- [ ] T-001: Guide（AC-001）\n  - 范围: `README.md`\n  - 必跑检查: `sh scripts/check-walk.sh`';
+  const f=fixture(t,{stage:'split',finding:true,tasks,rules});f.save();
+  const correction=await createPrdCorrectionOwner({correct:async({documents})=>({
+    documents:documents.map(doc=>({path:doc.path,content:doc.content+(doc.path.endsWith('/design.md')?'\nCorrection':'')})),
+    decisions:[{id:'R1',status:'applied',evidence:['Saved original correction'],changedPaths:['1.guide/design.md']}]
+  })})({...f.args},new AbortController().signal);
+  Object.assign(f.args,structuredClone({decisions:correction.decisions,artifacts:correction.artifacts}));
+  const file='1.guide/tasks.md';fs.writeFileSync(path.join(f.args.specs,file),`${tasks}\n  - 造数用 \`node scripts/seed.mjs\`，再核对`);
+  f.args.artifacts.find(a=>a.path===file).sha256=sha(fs.readFileSync(path.join(f.args.specs,file)));
+  f.args.decisions[0].changedPaths.push(file);
+  const result=await createPrdDispositionOwner({checkContext:async()=>{throw Error('must_not_dispatch');}})(f.args,new AbortController().signal);
+  assert.equal(result.gate.disposition,'self_check_failed');
+  assert.deepEqual(result.mechanicalSelfCheck.findings.map(item=>item.code),['acceptance_contract_unresolved']);
+  const bound=JSON.parse(fs.readFileSync(f.receipt)).correction_check.input.draft;
+  assert.deepEqual(bound.contracts,{'1.guide':{grammar:rules===9?3:2,exempt:{}}});
+  const summary=await humanSummary()(f.args.specs);
+  assert.equal(summary.riskCard[0].status,'awaiting_human_ruling');
+  assert.match(summary.details.risks,/acceptance_contract_unresolved/);
+  const receipt=JSON.parse(fs.readFileSync(f.receipt));delete receipt.correction_check.input.draft.contracts;
+  const {inspectPrdFailedCorrection}=await import('../runtime/js/cm-prd/failed-correction.mjs');
+  assert.throws(()=>inspectPrdFailedCorrection({specs:f.args.specs,receipt}),/prd_failed_check_binding|prd_check_inputs_changed/);
+});
 // 防回归（审查 r2 阻断 1、r3 阻断 1）：规则 5、6、7 保存的规格，修正检查输入与旧版逐字节相同（不加新字段），
 // 失败回执在「NOT_APPLICABLE 未覆盖 AC + 格式错误任务行 + 无范围任务」时也能复验，交人裁决而不是报 prd_failed_check_binding。
 for(const rules of [5,6,7])test(`a rule-${rules} failed disposition keeps the old check input and its receipt still verifies`,async t=>{

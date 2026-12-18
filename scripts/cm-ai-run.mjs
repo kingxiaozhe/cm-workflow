@@ -20,7 +20,7 @@ import {assertControlEntry,withControlPolicyHost,controlTarget,assertExpectedCon
 import {readRunnerHistory,projectedRunnerStatus} from '../runtime/js/cm-ai/durable-runner-state.mjs';
 import {hasLegacyQaPlanFingerprint,previousQaMaterial,qaConfigurationSlice,qaExecutorMaterial,qaInvariantDigest,qaRevisionChain,verifyQaRevisionMaterial} from '../runtime/js/cm-ai/qa-config-revision.mjs';
 import {hasCmAiQaRun,inspectCmAiQaRevisionTarget,recordCmAiQaConfigurationRevision} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
-import {prepareReviewedEvidenceSupersession,archiveReviewedEvidence,recordEvidenceSupersession,assertNoUnrecordedPriorCode} from '../runtime/js/cm-ai/reviewed-evidence-supersede.mjs';
+import {prepareReviewedEvidenceSupersession,archiveReviewedEvidence,recordEvidenceSupersession,assertNoUnrecordedPriorCode,runNeverRan} from '../runtime/js/cm-ai/reviewed-evidence-supersede.mjs';
 import {explainFingerprintMismatch} from '../runtime/js/cm-ai/launch-mismatch.mjs';
 import {recordReviewAbandonment} from '../runtime/js/cm-ai/review-abandon-log.mjs';
 import {recordEffectAbandonment} from '../runtime/js/cm-ai/effect-abandon-log.mjs';
@@ -269,7 +269,7 @@ export function inspectRunHistory(definition){
   try{supersedeTarget=controlLaunchTarget(snapshot);}catch{supersedeTarget=null;}
   // createdBy null: the run predates recorded executor releases (created before 0.22.0).
   return {identity:snapshot.identity,revision:snapshot.revision,fingerprints:snapshot.fingerprints,supersedeTarget,
-    createdBy:snapshot.createdBy??null,
+    createdBy:snapshot.createdBy??null,neverRan:runNeverRan(snapshot.records),
     records:snapshot.records.map(record=>({seq:record.seq,id:record.id,kind:record.kind,type:record.payload.type??null,
       legacyReviewGrant:record.payload.type==='review-invocation-registered'
         &&(Object.hasOwn(record.payload,'grant')||Object.hasOwn(record.payload,'authorizationAt'))}))};

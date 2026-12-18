@@ -47,7 +47,7 @@ import {createHostQaExecutor} from '../runtime/js/cm-ai/host-qa-executor.mjs';
 import {inspectCmAiQaTaskContext} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {readLearningRetrospectiveContent} from '../runtime/js/cm-ai/cm-ai-context-refresh.mjs';
 import {inspectFixInvestigation} from '../runtime/js/cm-fix/investigation.mjs';
-import {readRunDefinition,assertCreatableRunId} from './cm-ai-run.mjs';
+import {readRunDefinition,assertCreatableRunId,inspectRunHistory} from './cm-ai-run.mjs';
 import {cmAiNextStep,cmAiSessionWork} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {REVIEW_MATERIAL_LIMITS,captureReviewBaseline,reviewMaterialSizes,projectedReviewPackage,leanReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,developCheckpointReserve,taskReviewScope} from '../runtime/js/cm-ai/effect-contract.mjs';
@@ -1133,6 +1133,8 @@ async function main(){
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
     nextStep:(row,{operation:sent,exitCode})=>{
       const options={surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)};
+      // Unreadable history keeps the plain "ask the user" line.
+      if(row?.result?.state==='cancelled')try{options.neverRan=inspectRunHistory(definition).neverRan;}catch{}
       recordCmAiSessionHandoff(row,options,definition,plan.runtime??'codex');
       return cmAiNextStep(row,options);
     },

@@ -147,13 +147,13 @@ export function taskAcceptanceText(tasks,taskId,grammar=TASK_GRAMMAR){
 
 // Draft previews and approved captures use exactly the same source selection.
 // This pure projection carries no approval, filesystem access or execution.
-export function buildTaskAcceptanceContract({texts,taskId,grammar=TASK_GRAMMAR}){
+export function buildTaskAcceptanceContract({texts,taskId,grammar=TASK_GRAMMAR,onUnresolved=null}){
   const tasks=normalizeRuntimeMarks(texts['tasks.md'],'tasks.md');
   const requirements=normalizeRuntimeMarks(texts['requirements.md'],'requirements.md');
   const cases=texts['test-cases.json']===undefined?[]:JSON.parse(texts['test-cases.json']).cases;
   need(Array.isArray(cases)&&cases.every(item=>item&&Array.isArray(item.taskIds)),'acceptance_preview_cases_invalid');
   const taskText=taskAcceptanceText(tasks,taskId,grammar);
-  return buildAcceptanceContract({taskId,taskText,explicitOnly:true,
+  return buildAcceptanceContract({taskId,taskText,explicitOnly:true,onUnresolved,
     requirementsText:requirements,testCases:cases.filter(item=>item.taskIds.includes(taskId))});
 }
 
