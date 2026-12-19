@@ -8,6 +8,7 @@ import {inspectPrdFindings,readPrdReviewAuthor} from './review-findings.mjs';
 import {inspectPrdDispositionPlan} from './disposition-plan.mjs';
 import {checkPrdDraftMechanics} from './self-check.mjs';
 import {prdTaskScopeOptions} from './task-scope-record.mjs';
+import {problemWithoutOrigin} from './contract-check.mjs';
 import {inspectPrdDesignDraft} from './draft.mjs';
 import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {writeReviewEvidence} from '../cm-ai/review-evidence-file.mjs';
@@ -41,8 +42,10 @@ function inspectProposal(specs,review,proposal){
     try{need(mechanics.status==='mechanical_subset_passed','prd_correction_mechanics_failed');}
     catch(error){
       // Rule code, feature and file only: never the proposed content (dogfood 2026-12-01 问题 7).
+      // A contract finding adds what to fix, by task, with the quoted spec text removed.
       error.failedChecks=mechanics.findings.map(item=>({feature:item.feature,code:item.code,
-        ...(typeof item.reason?.field==='string'?{field:item.reason.field}:{})}));
+        ...(typeof item.reason?.field==='string'?{field:item.reason.field}:{}),
+        ...(item.code==='acceptance_contract_unresolved'?{problems:item.reason.problems.map(problemWithoutOrigin)}:{})}));
       throw error;
     }
   }

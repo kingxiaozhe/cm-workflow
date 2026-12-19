@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {checkPrdDraftMechanics,matchesPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
-import {REWRITES} from '../runtime/js/cm-prd/contract-check.mjs';
+import {REWRITES,problemWithoutOrigin} from '../runtime/js/cm-prd/contract-check.mjs';
 import {recordPrdTaskScopes,prdTaskScopeOptions,approvedScopeExemptions} from '../runtime/js/cm-prd/task-scope-record.mjs';
 import {buildTaskAcceptanceContract} from '../runtime/js/cm-ai/specification-material.mjs';
 
@@ -92,6 +92,20 @@ test('a change spares an approved unchanged contract only, and later re-checks k
     fs.writeFileSync(record,JSON.stringify({version:1,enforced:true,exempt:[],selfCheckRules:rules,contractExempt:{'T-002':'a'.repeat(64)}})+'\n',{mode:0o600});
     assert.throws(()=>prdTaskScopeOptions(dir,DIR),/prd_task_scope_record_invalid/);
   }
+});
+// 修正被拒只报规则码，不带修正稿原文（问题 7）；去掉原文后保留任务、合同原话和改法。
+test('a problem line drops only its quoted spec text and keeps the fix',()=>{
+  const [,fix]=REWRITES[0],tricky='a）。改法：fake';
+  assert.equal(problemWithoutOrigin(`T-002 m（原文：${tricky}）。改法：${fix}`),`T-002 m。改法：${fix}`);
+  assert.equal(problemWithoutOrigin(`T-002 m（原文：${tricky}）`),'T-002 m');
+  // Quoted text that repeats the marker is cut at the first one.
+  assert.equal(problemWithoutOrigin('T-002 m（原文：x（原文：Secret）'),'T-002 m');
+  // Quoted text that itself looks like a fix is not the fix.
+  assert.equal(problemWithoutOrigin(`T-002 m（原文：a。改法：${fix}）`),'T-002 m');
+  assert.equal(problemWithoutOrigin('T-002 m'),'T-002 m');
+  const [problem]=found(draft([CHECK,'  - 造数用 `node scripts/seed.mjs`，Secret note']),{rules:9})[0].reason.problems;
+  assert.match(problem,/Secret note/);assert.doesNotMatch(problemWithoutOrigin(problem),/Secret note|原文/);
+  assert.match(problemWithoutOrigin(problem),/^T-002 .+。改法：/);
 });
 // 已落盘的规则 9、10 报告带着改法文字，按原文复算；改字会让旧失败回执对不上。
 test('the rewrite hints recorded in rule-9/10 reports are pinned',()=>{

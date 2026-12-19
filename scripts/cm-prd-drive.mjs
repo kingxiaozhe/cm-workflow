@@ -365,7 +365,8 @@ function validate(kind,value,ctx){
     let preview;try{preview=previewPrdCorrectionProposal({specs:ctx.specs,stage:ctx.request.stage,feature:ctx.request.feature,proposal:value});}
     catch(e){fail('correct.json 预检无法读取原审查',e.code??e.message);}
     if(preview.status!=='passed')stop(2,`correct.json 过不了宿主的修正检查（${preview.reason}）`
-      +(preview.failedChecks?.length?`：${preview.failedChecks.map(item=>`${item.field??item.feature} ${item.code}`).join('；')}`:''));
+      +(preview.failedChecks?.length?`：${preview.failedChecks.map(item=>`${item.field??item.feature} ${item.code}`
+        +(item.problems?.length?`\n    ${item.problems.join('\n    ')}`:'')).join('；')}`:''));
     // AI-draft: a correction keeps the decision lines and the technical-decision table. The host
     // discards a recorded prd_correct answer only after a pre-write refusal, so the driver refuses it before launch.
     // The whole current batch: decisions may be recorded in another feature; this
