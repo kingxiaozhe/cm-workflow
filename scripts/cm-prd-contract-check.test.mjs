@@ -118,5 +118,6 @@ test('the walkthrough order is reachable from the cm-ai entry and names the reco
   const host=read('skills/cm-ai/references/js-host.md'),order=read('skills/cm-ai/references/js-host-session-task.md');
   assert.equal(host.match(/\(js-host-session-task\.md\)/g).length,2);
   for(const text of ['走查做完再建运行','统一取证一次','空运行直接取消，不问用户','"neverRan":true'])assert.ok(order.includes(text),text);
+  assert.match(order,/^## .*走查脚本.*预检/m,'走查脚本一节须写明先用共用库、先预检再全量走');
   assert.match(read('docs/cm-control-policy-v2.md'),/`neverRan: true`/);
 });
