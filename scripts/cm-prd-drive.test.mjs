@@ -98,7 +98,7 @@ test('real host: start, draft, read-only status, and a command-backed self-check
 });
 // dogfood 2026-12-01 问题 7: the driver runs the host's own correction inspection before launch,
 // so a proposal the host would record and then refuse never reaches the session.
-async function correctionFixture(t){
+async function correctionFixture(t,{rules=1}={}){
   const {preparePrdReview}=await import('../runtime/js/cm-prd/review-preparation.mjs');
   const {publishPrdReview}=await import('../runtime/js/cm-prd/review-publication.mjs');
   const {claimPrdReview}=await import('./cm-prd-review-gate.mjs');
@@ -108,16 +108,16 @@ async function correctionFixture(t){
   const feature='1.guide',documents=draft.features[0].documents;
   fs.mkdirSync(path.join(f.project,feature));
   for(const doc of documents)fs.writeFileSync(path.join(f.project,feature,doc.path),doc.content,{mode:0o600});
-  recordPrdTaskScopes(f.project,[{directory:feature,name:'guide',documents}],{},{});
+  recordPrdTaskScopes(f.project,[{directory:feature,name:'guide',documents}],{},{selfCheckRules:rules});
   const prepared=preparePrdReview({specs:f.project,stage:'split',feature,draft:{draftDigest:'a'.repeat(64),features:[{name:'guide',directory:feature,documents}]}});
   claimPrdReview({...prepared.paths,package_sha256:prepared.packageDigest});
   publishPrdReview({specs:f.project,reviewPackage:prepared.reviewPackage,packageDigest:prepared.packageDigest,authorContextId:'author',
     response:{reviewer:'codex-subagent',contextId:'reviewer',independent:true,at:'2026-09-08T00:00:00.000Z',
       result:{verdict:'changes_requested',packageDigest:prepared.packageDigest,examinedPaths:documents.map(doc=>`${feature}/${doc.path}`).sort(),
         findings:[{id:'R1',severity:'P2',path:`${feature}/design.md`,message:'Clarify design',evidence:'Synthetic'}],summary:'Synthetic review'}}});
-  const correction=bad=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:[`${feature}/design.md`,...(bad?[`${feature}/tasks.md`]:[])]}],
+  const correction=(bad,tasks=content=>'- [ ] T-001: Update guide')=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:[`${feature}/design.md`,...(bad?[`${feature}/tasks.md`]:[])]}],
     documents:documents.map(doc=>({path:`${feature}/${doc.path}`,content:doc.path==='design.md'?doc.content+'\nSecret clarified text'
-      :bad&&doc.path==='tasks.md'?'- [ ] T-001: Update guide':doc.content}))});
+      :bad&&doc.path==='tasks.md'?tasks(doc.content):doc.content}))});
   return {f,feature,correction};
 }
 test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前就拦下并只报文件名与规则码',async t=>{
@@ -130,6 +130,16 @@ test('问题7: correct.json 过不了宿主修正检查时，驾驶员启动前�
   assert.match(run.stderr,/prd_correction_mechanics_failed.*1\.guide\/tasks\.md task_scope_missing/);
   assert.doesNotMatch(run.stderr,/Secret clarified text/);
   assert.equal(fs.readFileSync(f.store(f.plan.session)).toString(),before,'nothing recorded in the session');
+});
+// 修正稿把必跑检查写成 cm-ai 会停下的样子：驾驶员按任务列出改法，但不引用修正稿原文。
+test('问题7: 修正稿的必验合同说不清时，驾驶员列出任务和改法，不带原文',async t=>{
+  const {f,feature,correction}=await correctionFixture(t,{rules:10});
+  f.write('correct.json',correction(true,content=>`${content.trimEnd()}\n  - 必跑检查: \`sh scripts/check.sh\`\n  - 造数用 \`node scripts/seed.mjs\`，Secret walk note\n`));
+  const run=f.drive('correct_findings',{permissions:['--allow-spec-write','--allow-review-write'],hostContext:'author',
+    request:{stage:'split',feature}});
+  assert.equal(run.status,2,run.stderr);
+  assert.match(run.stderr,/1\.guide\/tasks\.md acceptance_contract_unresolved\n    T-001 .+。改法：/);
+  assert.doesNotMatch(run.stderr,/Secret walk note|Secret clarified text|原文/);
 });
 // Review r1 A1: the documented exit must work through the driver itself. A refused prd_correct
 // recorded by the host (the driver would have stopped this answer) is discarded with a resume that

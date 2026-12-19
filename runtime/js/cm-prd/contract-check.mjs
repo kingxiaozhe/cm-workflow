@@ -43,6 +43,13 @@ function unresolvedTasks(directory,documents,grammar){
     })};
   });
 }
+// A problem line without its quoted spec text: task id, the contract's own message and the fix.
+// For refusals that report rule codes only and never the proposed content (dogfood 2026-12-01 问题 7).
+export function problemWithoutOrigin(problem){
+  const start=problem.indexOf('（原文：');if(start<0)return problem;
+  const fix=REWRITES.map(([,text])=>`。改法：${text}`).find(tail=>problem.endsWith(tail))??'';
+  return problem.slice(0,start)+fix;
+}
 export function contractFindings(directory,documents,{grammar,exempt={}}){
   const tasks=unresolvedTasks(directory,documents,grammar).filter(task=>exempt[task.taskId]!==task.digest);
   return tasks.length?[{code:'acceptance_contract_unresolved',reason:{field:`${directory}/tasks.md`,

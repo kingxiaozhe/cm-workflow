@@ -222,6 +222,20 @@ for(const recorded of [true,false])test(`correction cannot drop a recorded task 
 
 // dogfood 2026-12-01 问题 7: the driver pre-check runs the same inspection read-only, and a refused
 // answer is provably refused only while no archive exists; a passing answer is never re-asked.
+// 规则 10 保存的规格：修正稿的必验合同说不清时，预检按任务列出改法，仍不带修正稿原文。
+test('问题7: a refused correction lists the contract fix by task without the proposal text',t=>{
+  const {args,save}=fixture(t,{stage:'split',finding:true,scoped:true,rules:10});save();
+  const documents=args.artifacts.map(item=>({path:item.path,content:item.path.endsWith('/tasks.md')
+    ?'- [ ] T-001: Guide（AC-001）\n  - 范围: `README.md`\n  - 必跑检查: `sh a.sh`\n  - 造数用 `node b.mjs`，Secret walk note'
+    :fs.readFileSync(path.join(args.specs,item.path),'utf8')+(item.path.endsWith('/design.md')?'\nClarified':'')}));
+  const proposal={decisions:[{id:'R1',status:'applied',evidence:['Clarified'],changedPaths:['1.guide/design.md','1.guide/tasks.md']}],documents};
+  const refused=previewPrdCorrectionProposal({specs:args.specs,stage:'split',feature:'1.guide',proposal});
+  assert.equal(refused.reason,'prd_correction_mechanics_failed');
+  const [contract]=refused.failedChecks;
+  assert.deepEqual([contract.code,contract.field],['acceptance_contract_unresolved','1.guide/tasks.md']);
+  assert.match(contract.problems.join('\n'),/^T-001 .+。改法：/m);
+  assert.doesNotMatch(JSON.stringify(refused),/Secret walk note|原文/);
+});
 test('问题7: 修正预检与 prd_correct 同一检查；被拒证明只在存档未写且答复仍不过时成立',t=>{
   const {args,save}=fixture(t,{stage:'split',finding:true,scoped:true});save();
   const proposal=dropScope=>({decisions:[{id:'R1',status:'applied',evidence:['Clarified'],
