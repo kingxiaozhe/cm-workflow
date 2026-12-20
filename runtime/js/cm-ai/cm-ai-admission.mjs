@@ -471,9 +471,11 @@ export function approveCmAiSpecs(options){
     const other=projectResults.find(item=>!['approval_write_required','spec_features_changed'].includes(item.reason));
     if(other)return refuse('standing_initial_not_applicable',`准入原因 ${other.reason} 不能由常设授权批准，要用户本人确认`);
     if(status.kind!=='valid'||status.value.status!=='awaiting_review'||status.value.approval!=null)return refuse('standing_initial_not_eligible');
-    // A saved change proposal has its own standing path with archive checks (standingArchiveProblem).
-    if(Object.hasOwn(status.value,'revisionDigest'))
-      return refuse('standing_initial_not_applicable','状态带变更提案摘要，变更提案走 --standing-authorization');
+    // A change proposal edits approved features, which the byte check below refuses. revisionDigest
+    // alone is often a leftover of an earlier approved change; only without a snapshot to compare
+    // against can it not be told apart from a pending proposal.
+    if(Object.hasOwn(status.value,'revisionDigest')&&readApprovalSnapshot(specsDir).kind!=='valid')
+      return refuse('standing_initial_not_applicable','状态带变更标记且没有批准快照，无法证明旧功能未改；变更提案走 --standing-authorization');
     const problem=approvedFeaturesProblemForStanding(specsDir,status.value.specFiles)??standingInitialProblem(specsDir,status.value);
     if(problem)return refuse(problem.code,problem.reason);
   }

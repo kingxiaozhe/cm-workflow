@@ -204,24 +204,53 @@ test('library approval reports the standing initial kind for timing',t=>{
   assert.equal(result.specAmend.snapshot,'written');
 });
 
-// Review r1 (P1): a saved change proposal keeps revisionDigest in awaiting_review; it must take the
-// change path (archive checks), never this one, even with a marker that matches.
-test('a status carrying a change proposal digest is refused and left unchanged',t=>{
-  const f=approvalFixture(t);f.publish();f.autonomy();
-  fs.writeFileSync(f.statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(f.statusFile,'utf8')),revisionDigest:'c'.repeat(64)}));
-  f.mark();const before=fs.readFileSync(f.statusFile);
+// Review r1/r2 (P1): a change proposal is told apart by the bytes of approved features, not by
+// revisionDigest, which an earlier approved change leaves on every later status.
+const withRevision=(f,over={})=>fs.writeFileSync(f.statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(f.statusFile,'utf8')),revisionDigest:'c'.repeat(64),...over}));
+function republish(f,features){
+  fs.writeFileSync(f.statusFile,JSON.stringify({status:'awaiting_review',summaryDigest:'b'.repeat(64),at:'2026-12-02T00:00:00.000Z',
+    features,specFiles:buildManifest(f.specs),testCases:[],approval:null,taskGrammar:2,revisionDigest:'c'.repeat(64)}));f.mark();
+}
+test('(3) a change marker without an approval snapshot is refused and left unchanged',t=>{
+  const f=approvalFixture(t);f.publish();f.autonomy();withRevision(f);f.mark();const before=fs.readFileSync(f.statusFile);
   const result=approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true});
-  assert.equal(result.approveRefused,'standing_initial_not_applicable');assert.match(result.approveReason,/--standing-authorization/);
+  assert.equal(result.approveRefused,'standing_initial_not_applicable');assert.match(result.approveReason,/没有批准快照/);
   refused(f.invoke('--standing-initial'),'standing_initial_not_applicable');
   assert.deepEqual(fs.readFileSync(f.statusFile),before);
 });
-test('cm-prd writes no marker when the published status carries a change proposal digest',async t=>{
+test('(1) a change proposal editing an approved feature is refused by the byte check, library and CLI',t=>{
+  const f=approvalFixture(t);f.publish();f.mark();f.autonomy();
+  assert.equal(approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true}).approveRefused,undefined);
+  for(const [file,text] of [['requirements.md','# Requirements\nnew rule\n'],['tasks.md','- [ ] T-001: implement login\n- [ ] T-002: audit\n']]){
+    const target=path.join(f.specs,'1.login',file),original=fs.readFileSync(target);
+    fs.writeFileSync(target,text);republish(f,['1.login']);const before=fs.readFileSync(f.statusFile);
+    const result=approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true});
+    assert.equal(result.approveRefused,'standing_initial_not_eligible',file);assert.match(result.approveReason,/已批准功能/);
+    refused(f.invoke('--standing-initial'),'standing_initial_not_eligible');
+    assert.deepEqual(fs.readFileSync(f.statusFile),before,file);fs.writeFileSync(target,original);
+  }
+});
+test('(2) a leftover change marker does not stop a new feature when approved features are unchanged',t=>{
+  const f=approvalFixture(t);f.publish();f.mark();f.autonomy();
+  assert.equal(approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true}).approveRefused,undefined);
+  const extra=path.join(f.specs,'2.signup');fs.mkdirSync(extra);
+  for(const name of ['requirements.md','design.md','tasks.md'])fs.writeFileSync(path.join(extra,name),name==='tasks.md'?'- [ ] T-001: signup\n':'# x\n');
+  republish(f,['1.login','2.signup']);
+  const accepted=f.invoke('--standing-initial');assert.equal(accepted.status,0,accepted.stdout+accepted.stderr);
+  const approved=JSON.parse(fs.readFileSync(f.statusFile,'utf8'));
+  assert.equal(approved.status,'approved');assert.equal(approved.revisionDigest,'c'.repeat(64));assert.deepEqual(approved.features,['1.login','2.signup']);
+});
+test('cm-prd skips the marker only for a change marker without an approval snapshot',async t=>{
   const {specs,owner}=publishedSpecs(t);
   const summary=await owner(specs),published=publishPrdAwaitingReview({specs,summary,writeEnabled:true});
   const statusFile=path.join(specs,'.cm-specs-status');
   fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(statusFile,'utf8')),revisionDigest:'c'.repeat(64)}));
   const verdict=recordPrdStandingEligibility({specs,summary,published});
-  assert.equal(verdict.eligible,false);assert.match(verdict.reasons.join(''),/规格变更/);assert.equal(fs.existsSync(markerPath(specs)),false);
+  assert.equal(verdict.eligible,false);assert.match(verdict.reasons.join(''),/没有批准快照/);assert.equal(fs.existsSync(markerPath(specs)),false);
+  // With a snapshot present, cm-ai's byte check decides; the marker is written.
+  fs.writeFileSync(path.join(specs,'.cm-specs-approved.json'),'{}');
+  assert.deepEqual(recordPrdStandingEligibility({specs,summary,published}),{eligible:true,reasons:[]});
+  assert.equal(fs.existsSync(markerPath(specs)),true);
 });
 
 // Review r1 (P2/P3): each layer is triggered on its own, so removing one turns its test red.

@@ -48,6 +48,8 @@ export function prdStandingEligibility(summary){
   return {eligible:reasons.length===0,reasons};
 }
 
+// cm-ai's approval snapshot (.cm-specs-approved.json), read only for presence; cm-ai validates it.
+const snapshotPresent=specs=>{try{const stat=fs.lstatSync(path.join(specs,'.cm-specs-approved.json'));return stat.isFile()&&!stat.isSymbolicLink();}catch{return false;}};
 const reviewsDirSafe=specs=>{const reviews=path.join(specs,'.reviews');return fs.realpathSync(reviews)===reviews;};
 // Called after publishPrdAwaitingReview. Writes the marker only when the status on
 // disk is this very publication; otherwise (or when ineligible) removes any older
@@ -60,7 +62,9 @@ export function recordPrdStandingEligibility({specs,summary,published}){
     if(verdict.eligible&&!(status.kind==='valid'&&status.value.status==='awaiting_review'&&status.value.approval==null
       &&status.value.summaryDigest===summary.summaryDigest&&Array.isArray(status.value.specFiles)))
       verdict={eligible:false,reasons:['规格状态与本次摘要对不上。']};
-    if(verdict.eligible&&Object.hasOwn(status.value,'revisionDigest'))verdict={eligible:false,reasons:['这是规格变更，走变更的常设授权。']};
+    // Same boundary as cm-ai: a change marker with no approval snapshot cannot show old features are untouched.
+    if(verdict.eligible&&Object.hasOwn(status.value,'revisionDigest')&&!snapshotPresent(specs))
+      verdict={eligible:false,reasons:['状态带变更标记且没有批准快照，无法证明旧功能未改。']};
     try{fs.mkdirSync(path.join(specs,'.reviews'),{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
     need(reviewsDirSafe(specs),'prd_standing_eligibility_path_invalid');
     const prior=readPrdSessionFile(specs,PRD_STANDING_ELIGIBILITY_FILE);
