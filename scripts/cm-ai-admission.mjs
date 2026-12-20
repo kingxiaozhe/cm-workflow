@@ -9,7 +9,7 @@ import {validateRunDefinition} from './cm-ai-run.mjs';
 import {spawnPythonLogWriter} from '../runtime/js/python-log-writer.mjs';
 import {scanRows} from '../runtime/js/cm-ai/log-rows.mjs';
 
-const usage='usage: cm-ai-admission.mjs --specs-dir PATH --code-project PATH [--code-project PATH ...] [--approval-response TEXT | --yes] [--approve (--approval-response TEXT | --standing-authorization) (no --yes) [--expect-revision-digest HEX] [--no-spec-amend]] [--feature N.slug] [--print-run-definition --scope a,b [--task T-xxx] [--requirements c,d] [--run-id X] [--repository-id Y]]';
+const usage='usage: cm-ai-admission.mjs --specs-dir PATH --code-project PATH [--code-project PATH ...] [--approval-response TEXT | --yes] [--approve (--approval-response TEXT | --standing-authorization | --standing-initial) (no --yes) [--expect-revision-digest HEX] [--no-spec-amend]] [--feature N.slug] [--print-run-definition --scope a,b [--task T-xxx] [--requirements c,d] [--run-id X] [--repository-id Y]]';
 
 function parse(argv){
   const result={codeProjects:[]};
@@ -23,6 +23,10 @@ function parse(argv){
     if(flag==='--standing-authorization'){
       if(result.standingAuthorization)throw new Error('invalid arguments');
       result.standingAuthorization=true;continue;
+    }
+    if(flag==='--standing-initial'){
+      if(result.standingInitial)throw new Error('invalid arguments');
+      result.standingInitial=true;continue;
     }
     if(flag==='--no-spec-amend'){
       if(Object.hasOwn(result,'specAmend'))throw new Error('invalid arguments');
@@ -46,6 +50,8 @@ function parse(argv){
   if(result.assumeYes&&Object.hasOwn(result,'approvalResponse'))throw new Error('approval input is duplicated');
   if(Object.hasOwn(result,'expectRevisionDigest')&&(!result.approve||!/^[0-9a-f]{64}$/.test(result.expectRevisionDigest)))
     throw new Error('--expect-revision-digest requires --approve and a 64-character lowercase hex digest');
+  if(result.standingInitial&&(!result.approve||result.standingAuthorization||Object.hasOwn(result,'expectRevisionDigest')||result.assumeYes||Object.hasOwn(result,'approvalResponse')))
+    throw new Error('--standing-initial requires --approve, without --standing-authorization, --expect-revision-digest, --approval-response or --yes');
   if(result.standingAuthorization&&(!result.approve||!Object.hasOwn(result,'expectRevisionDigest')||result.assumeYes||Object.hasOwn(result,'approvalResponse')))
     throw new Error('--standing-authorization requires --approve and --expect-revision-digest, without --approval-response or --yes');
   if(Object.hasOwn(result,'specAmend')&&!result.approve)throw new Error('--no-spec-amend requires --approve');

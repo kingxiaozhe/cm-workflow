@@ -16,6 +16,7 @@ import {createPrdDispositionOwner} from '../runtime/js/cm-prd/review-disposition
 import {savePrdDraft,savePrdDesign,savePrdPromotedDraft} from '../runtime/js/cm-prd/draft-save.mjs';
 import {createPrdCorrectionOwner,assertPrdCorrectionRefused,inspectPrdCorrectionRecovery,resumePrdCorrection,prdNarrowChainStarted,inspectPrdNarrowReview,recordPrdNarrowReviewHost,recordPrdNarrowUserDecisionHost} from '../runtime/js/cm-prd/review-correction.mjs';
 import {createPrdSummaryOwner,publishPrdAwaitingReview} from '../runtime/js/cm-prd/summary.mjs';
+import {recordPrdStandingEligibility} from '../runtime/js/cm-prd/standing-eligibility.mjs';
 import {PRD_AI_DRAFT_POLICY,PRD_AI_DRAFT_REFUSALS,PRD_AI_DRAFT_CORRECT_INSTRUCTIONS,prdAiDraftAskedIds} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {currentAcceptancePreview} from '../runtime/js/cm-prd/acceptance-preview.mjs';
 import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
@@ -239,7 +240,8 @@ export async function main(argv=process.argv.slice(2),{input=process.stdin,outpu
         // dogfood 2026-12-01（问题 21）：用本次发布（或恢复时已核验）的状态时间，审批写入才能按同一秒对上；不再重读状态文件（审查 r1）。
         if(result.status==='awaiting_review')for(const phase of ['generated','awaiting_review'])
           record({event:'spec_lifecycle',phase,data:{feature_count:result.features.length,task_count:summaryState.totals.tasks},at:result.at??null});
-        return result;
+        // Marker only (cm-ai decides): may the standing authorization stand in for "开始" on these specs?
+        return {...result,standingApproval:recordPrdStandingEligibility({specs:admission.specs,summary:summaryState,published:result})};
       }
       if(request.operation==='save_draft')return (analysis.checkpoint().selfCheckRevision?savePrdDraft:analysis.status().designPromotion?.saved===true?savePrdPromotedDraft:savePrdDraft)({specs:admission.specs,
         writeEnabled:specWriteEnabled,getDraft:()=>analysis.currentDraftForSave({selfCheckRevisionSave:true}),getOriginal:()=>analysis.originalPromotedDraft(),
