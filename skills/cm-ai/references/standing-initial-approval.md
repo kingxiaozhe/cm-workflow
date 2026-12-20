@@ -12,7 +12,9 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-admission.mjs" --specs-dir "{SPECS_DIR}" 
 ## 放行条件（全部满足才写审批位）
 
 1. 常设授权开着（`~/.cm-workflow/autonomy.json` 有效）。
-2. 规格状态是 `awaiting_review`、`approval` 为空，准入原因属于 `approval_write_required`、`spec_features_changed`、`test_cases_changed`。
+2. 准入原因只限 `approval_write_required`、`spec_features_changed`；`test_cases_changed`（已批准功能的测试合同被改）要用户确认。
+   规格状态是 `awaiting_review`、`approval` 为空，且**不带 `revisionDigest`**（变更提案走 `--standing-authorization`，那里另核提案归档）。
+   「新规格」含已批准项目里追加的功能；但已批准功能的规格须与 `.cm-specs-approved.json` 记录的上次批准一致，改过就要用户确认。
 3. cm-prd 发布摘要时写下的 `.reviews/prd-standing-eligibility.json` 存在、`version` 为 1，`summaryDigest` 与状态一致，`specFilesDigest` 等于状态 `specFiles` 的摘要。
 4. 写入前磁盘规格与状态 `specFiles` 一致（写入器改名前再核一次）。
 
@@ -23,9 +25,9 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-admission.mjs" --specs-dir "{SPECS_DIR}" 
 | `approveRefused` | 含义 | 怎么办 |
 | ---- | ---- | ---- |
 | `standing_authorization_off` | 常设授权没开 | 展示摘要卡，请用户回复“开始” |
-| `standing_initial_not_eligible` | 没有资格标记、格式不对，或状态不是待审 | 同上；摘要卡里写明 cm-prd 给出的「为什么没自动开工」 |
+| `standing_initial_not_eligible` | 没有资格标记、格式不对、状态不是待审，或已批准功能被改过 | 同上；摘要卡里写明 cm-prd 给出的「为什么没自动开工」 |
 | `standing_initial_stale` | 标记不是这次发布的规格，或发布后规格又改过 | 同上；不手改标记或状态 |
-| `standing_initial_not_applicable` | 与原话或变更提案参数混用 | 去掉多余参数；变更提案走 `--standing-authorization` |
+| `standing_initial_not_applicable` | 与原话或变更提案参数混用、状态带变更提案摘要，或准入原因是 `test_cases_changed` | 混用就去掉多余参数；变更提案走 `--standing-authorization`；其余请用户回复“开始” |
 | 其他（`revision_changed_during_approval` 等） | 原写入门禁拒绝 | 按 N1 原规则处理 |
 
 ## 为什么这样定

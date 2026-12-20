@@ -9,7 +9,7 @@ import {readAutonomy,standingArchiveProblem} from '../autonomy.mjs';
 import {digest} from './contracts.mjs';
 import {identifyApprovedBootstrapFeature} from './bootstrap-feature.mjs';
 import {buildManifest,verifyApprovedManifest} from '../../../scripts/cm-spec-manifest.mjs';
-import {writeApprovalSnapshot,removeApprovalSnapshot,withApprovalLock} from './spec-amendment.mjs';
+import {writeApprovalSnapshot,removeApprovalSnapshot,withApprovalLock,readApprovalSnapshot,snapshotRows} from './spec-amendment.mjs';
 import {outstandingFeatureQa,describeOutstandingQa} from './project-qa-gate.mjs';
 import {taskLines,taskDeclarations,approvedTaskGrammar,recordedTaskGrammar,TASK_GRAMMAR,SHARED_TASK_GRAMMAR,LEGACY_TASK_GRAMMAR,TASK_ID_SOURCE,isTaskId} from '../spec-task-line.mjs';
 export {identifyApprovedBootstrapFeature} from './bootstrap-feature.mjs';
@@ -413,6 +413,18 @@ function readReviewsJson(specsDir,name){
   if(path.dirname(fs.realpathSync(file))!==fs.realpathSync(path.join(specsDir,'.reviews')))throw new Error('review_file_outside');
   return JSON.parse(fs.readFileSync(file,'utf8'));
 }
+// Features approved before must keep the bytes that approval bound (.cm-specs-approved.json):
+// a new feature may ride on the standing authorization, an edit to an old one may not.
+// No snapshot means nothing was approved before (or it could not be written: refused below).
+function approvedFeaturesProblemForStanding(specsDir,specFiles){
+  const snapshot=readApprovalSnapshot(specsDir);
+  if(snapshot.kind==='missing')return null;
+  const refused={code:'standing_initial_not_eligible',reason:'已批准功能的规格与上次批准不一致或批准快照读不出，要用户本人确认'};
+  if(snapshot.kind!=='valid'||!Array.isArray(specFiles))return refused;
+  const old=new Set(snapshot.value.features),rows=list=>JSON.stringify(list.filter(row=>old.has(String(row?.path).split('/')[0]))
+    .map(row=>({path:row.path,sha256:row.sha256})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0));
+  try{return rows(snapshotRows(snapshot.value.files))===rows(specFiles)?null:refused;}catch{return refused;}
+}
 function standingInitialProblem(specsDir,status){
   let marker=null;
   try{marker=readReviewsJson(specsDir,'prd-standing-eligibility.json');}
@@ -455,8 +467,14 @@ export function approveCmAiSpecs(options){
   // The write re-checks both just before its rename, so changes after this check are refused too.
   let bound=null;
   if(initial){
+    // A changed test contract of an approved feature always needs the person.
+    const other=projectResults.find(item=>!['approval_write_required','spec_features_changed'].includes(item.reason));
+    if(other)return refuse('standing_initial_not_applicable',`准入原因 ${other.reason} 不能由常设授权批准，要用户本人确认`);
     if(status.kind!=='valid'||status.value.status!=='awaiting_review'||status.value.approval!=null)return refuse('standing_initial_not_eligible');
-    const problem=standingInitialProblem(specsDir,status.value);
+    // A saved change proposal has its own standing path with archive checks (standingArchiveProblem).
+    if(Object.hasOwn(status.value,'revisionDigest'))
+      return refuse('standing_initial_not_applicable','状态带变更提案摘要，变更提案走 --standing-authorization');
+    const problem=approvedFeaturesProblemForStanding(specsDir,status.value.specFiles)??standingInitialProblem(specsDir,status.value);
     if(problem)return refuse(problem.code,problem.reason);
   }
   if(options.expectRevisionDigest!==undefined||initial){

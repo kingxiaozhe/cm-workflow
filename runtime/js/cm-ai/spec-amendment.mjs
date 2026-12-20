@@ -72,7 +72,7 @@ function captureFiles(specsDir,features){
   return files;
 }
 
-function snapshotRows(files){
+export function snapshotRows(files){
   return files.map(item=>({path:item.path,
     sha256:sha(normalizeRuntimeMarkBytes(Buffer.from(item.content,'utf8'),path.posix.basename(item.path)))}))
     .sort((a,b)=>compare(a.path,b.path));

@@ -60,6 +60,7 @@ export function recordPrdStandingEligibility({specs,summary,published}){
     if(verdict.eligible&&!(status.kind==='valid'&&status.value.status==='awaiting_review'&&status.value.approval==null
       &&status.value.summaryDigest===summary.summaryDigest&&Array.isArray(status.value.specFiles)))
       verdict={eligible:false,reasons:['规格状态与本次摘要对不上。']};
+    if(verdict.eligible&&Object.hasOwn(status.value,'revisionDigest'))verdict={eligible:false,reasons:['这是规格变更，走变更的常设授权。']};
     try{fs.mkdirSync(path.join(specs,'.reviews'),{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}
     need(reviewsDirSafe(specs),'prd_standing_eligibility_path_invalid');
     const prior=readPrdSessionFile(specs,PRD_STANDING_ELIGIBILITY_FILE);

@@ -203,3 +203,67 @@ test('library approval reports the standing initial kind for timing',t=>{
   assert.equal(result.approveRefused,undefined);assert.equal(result.approvalTiming.kind,'standing_initial');
   assert.equal(result.specAmend.snapshot,'written');
 });
+
+// Review r1 (P1): a saved change proposal keeps revisionDigest in awaiting_review; it must take the
+// change path (archive checks), never this one, even with a marker that matches.
+test('a status carrying a change proposal digest is refused and left unchanged',t=>{
+  const f=approvalFixture(t);f.publish();f.autonomy();
+  fs.writeFileSync(f.statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(f.statusFile,'utf8')),revisionDigest:'c'.repeat(64)}));
+  f.mark();const before=fs.readFileSync(f.statusFile);
+  const result=approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true});
+  assert.equal(result.approveRefused,'standing_initial_not_applicable');assert.match(result.approveReason,/--standing-authorization/);
+  refused(f.invoke('--standing-initial'),'standing_initial_not_applicable');
+  assert.deepEqual(fs.readFileSync(f.statusFile),before);
+});
+test('cm-prd writes no marker when the published status carries a change proposal digest',async t=>{
+  const {specs,owner}=publishedSpecs(t);
+  const summary=await owner(specs),published=publishPrdAwaitingReview({specs,summary,writeEnabled:true});
+  const statusFile=path.join(specs,'.cm-specs-status');
+  fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(statusFile,'utf8')),revisionDigest:'c'.repeat(64)}));
+  const verdict=recordPrdStandingEligibility({specs,summary,published});
+  assert.equal(verdict.eligible,false);assert.match(verdict.reasons.join(''),/规格变更/);assert.equal(fs.existsSync(markerPath(specs)),false);
+});
+
+// Review r1 (P2/P3): each layer is triggered on its own, so removing one turns its test red.
+test('standing initial refuses a non-null approval, an approved status and a changed test contract',t=>{
+  const f=approvalFixture(t);f.publish();f.autonomy();
+  const approve=()=>approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true});
+  // awaiting_review that still carries an approval (hand-edited): admission says approval_write_required.
+  fs.writeFileSync(f.statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(f.statusFile,'utf8')),approval:{response:'开始',at:'2026-12-01T00:00:00.000Z'}}));
+  f.mark();let before=fs.readFileSync(f.statusFile);
+  assert.equal(approve().approveRefused,'standing_initial_not_eligible');assert.deepEqual(fs.readFileSync(f.statusFile),before);
+  // Approve once, then add a feature: admission says spec_features_changed on an approved status.
+  f.publish();f.mark();assert.equal(approve().approveRefused,undefined);
+  const extra=path.join(f.specs,'2.signup');fs.mkdirSync(extra);
+  for(const name of ['requirements.md','design.md','tasks.md'])fs.writeFileSync(path.join(extra,name),name==='tasks.md'?'- [ ] T-001: signup\n':'# x\n');
+  // A legacy approved status without an approval record, so only the status check stands in the way.
+  fs.writeFileSync(f.statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(f.statusFile,'utf8')),approval:null}));
+  f.mark();before=fs.readFileSync(f.statusFile);
+  assert.equal(approve().approveRefused,'standing_initial_not_eligible');assert.deepEqual(fs.readFileSync(f.statusFile),before);
+  fs.rmSync(extra,{recursive:true});
+  // A stale test contract on the approved status: admission says test_cases_changed.
+  fs.writeFileSync(f.statusFile,JSON.stringify({...JSON.parse(fs.readFileSync(f.statusFile,'utf8')),
+    testCases:[{path:'1.login/test-cases.json',sha256:'b'.repeat(64)}]}));
+  f.mark();before=fs.readFileSync(f.statusFile);
+  const result=approve();assert.equal(result.approveRefused,'standing_initial_not_applicable');assert.match(result.approveReason,/test_cases_changed/);
+  assert.deepEqual(fs.readFileSync(f.statusFile),before);
+});
+
+// "New specs" includes a feature added to an already approved project; old features must keep their approved bytes.
+test('a feature added after an earlier approval is approved; an edited approved feature is refused',t=>{
+  const f=approvalFixture(t);f.publish();f.mark();f.autonomy();
+  const approve=()=>approveCmAiSpecs({specsDir:f.specs,codeProject:f.code,env:f.env,standingInitial:true});
+  assert.equal(approve().approveRefused,undefined);
+  const extra=path.join(f.specs,'2.signup');fs.mkdirSync(extra);
+  for(const name of ['requirements.md','design.md','tasks.md'])fs.writeFileSync(path.join(extra,name),name==='tasks.md'?'- [ ] T-001: signup\n':'# x\n');
+  const republish=()=>{const specFiles=buildManifest(f.specs);fs.writeFileSync(f.statusFile,JSON.stringify({status:'awaiting_review',summaryDigest:'b'.repeat(64),
+    at:'2026-12-02T00:00:00.000Z',features:['1.login','2.signup'],specFiles,testCases:[],approval:null,taskGrammar:2}));f.mark();};
+  fs.appendFileSync(path.join(f.specs,'1.login','requirements.md'),'edited after approval\n');republish();
+  const before=fs.readFileSync(f.statusFile),edited=approve();
+  assert.equal(edited.approveRefused,'standing_initial_not_eligible');assert.match(edited.approveReason,/已批准功能/);
+  assert.deepEqual(fs.readFileSync(f.statusFile),before);
+  fs.writeFileSync(path.join(f.specs,'1.login','requirements.md'),'# Requirements\n');republish();
+  const added=approve();assert.equal(added.approveRefused,undefined,added.approveReason);
+  const approved=JSON.parse(fs.readFileSync(f.statusFile,'utf8'));
+  assert.equal(approved.status,'approved');assert.deepEqual(approved.features,['1.login','2.signup']);
+});
