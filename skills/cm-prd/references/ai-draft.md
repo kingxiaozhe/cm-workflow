@@ -74,7 +74,7 @@
 
 摘要卡先展示「产品取舍决策清单」（`ai_default` 计入待拍板数），再展示「AI 起草摘要」。审查清单换成 5 项产品向检查；
 跨 feature 查重、依赖、粒度等技术核对仍由 10.5 自检和 10.6 独立审查承担，其结果照旧进摘要与风险点。
-`publish_summary` 仍只写 `awaiting_review`、`approval:null`；批准仍在 `$cm-ai` N1 由用户明确给出。
+`publish_summary` 仍只写 `awaiting_review`、`approval:null`；批准仍在 `$cm-ai` N1 由用户明确给出（待拍板数为 0 等条件全满足时的常设授权例外见 SKILL.md「硬停车」）。
 
 ## 不做的事
 

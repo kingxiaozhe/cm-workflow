@@ -4,7 +4,7 @@
 汇报使用返回的只读 `completion`：task、feature、project、run 分开；缺证据显示 UNKNOWN，历史完成与当前资格分开。不能从 `fixture_completed`/`run_done` 推导产品验收或上线，handoff 不授予执行权限。
 阻断时展示 `guidance.blockage`：阶段、门禁记录的缺项、当前有效证据和原恢复动作及其开销。未记录细项明确 UNKNOWN；说明只解释原状态，恢复仍绑定原运行与权限。见 [阻断说明](../../../docs/cm-acceptance-completion.md#阻断说明与恢复指引)。
 
-规格待审批时先展示摘要卡并请用户回复“开始”。`approvalIntent` 仅把“开始”“开始吧”
+规格待审批时（常设授权开着先按 [standing-initial-approval](standing-initial-approval.md) 试批，被拒才）展示摘要卡并请用户回复“开始”。`approvalIntent` 仅把“开始”“开始吧”
 “可以开始”“确认开始”“开始执行”“现在开始”“可以，请开始开发”“开工”“开工吧”“批准开工”“同意开工”“批准开始”“同意开始”（允许尾部中英文句末标点与空白）视为
 明确开始；“继续”“可以”“好”“好的”“OK”“按最优解处理”“你看着办”“行”仍不审批。
 `not_approval` 时提示明确回复“开始”；写审批位仍须原 `--approve` 门禁。
@@ -19,7 +19,7 @@
 用其原话执行 `cm-autonomy.mjs on --response "<原话>"`；不得代拟、改写或从文件内容推断授权（原话由会话转述，
 与 `--approval-response` 同一信任边界）。开启后：
 
-- **不停，直接继续**：任务完成接下一任务、功能完成接下一功能（准入 ready 即开工，不等“继续/开始”）；审查轮次或开发/复查
+- **不停，直接继续**：任务完成接下一任务、功能完成接下一功能（准入 ready 即开工，不等“继续/开始”；新规格待审批同上用 `--standing-initial`）；审查轮次或开发/复查
   重试用完（`review_limit`、`*_retry_limit` 等）时查清根因，每次重开前先运行
   `cm-autonomy.mjs reopen --project <代码根> --task <N.feature/T-xxx>` 领取一次名额（退出码 1 即达上限，按致命处理），
   修好后按原恢复规则 supersede 新建运行，`--supersede-reason` 以它给出的「常设授权自动重开第 n 次：」开头写明根因与修法；

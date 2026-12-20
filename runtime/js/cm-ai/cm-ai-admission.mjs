@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {readSpecsStatus,writeSpecsStatus} from '../specs-status.mjs';
 import {readAutonomy,standingArchiveProblem} from '../autonomy.mjs';
+import {digest} from './contracts.mjs';
 import {identifyApprovedBootstrapFeature} from './bootstrap-feature.mjs';
 import {buildManifest,verifyApprovedManifest} from '../../../scripts/cm-spec-manifest.mjs';
 import {writeApprovalSnapshot,removeApprovalSnapshot,withApprovalLock} from './spec-amendment.mjs';
@@ -404,18 +405,43 @@ export function inspectTaskGrammarTransition(source,{grammar,fromLegacy=false}){
     .sort((a,b)=>a.line-b.line)};
 }
 
+// cm-prd's marker (cm-prd/standing-eligibility.mjs) must bind this very publication.
+// null when absent; throws when present but outside .reviews or not JSON.
+function readReviewsJson(specsDir,name){
+  const file=path.join(specsDir,'.reviews',name);
+  try{fs.lstatSync(file);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+  if(path.dirname(fs.realpathSync(file))!==fs.realpathSync(path.join(specsDir,'.reviews')))throw new Error('review_file_outside');
+  return JSON.parse(fs.readFileSync(file,'utf8'));
+}
+function standingInitialProblem(specsDir,status){
+  let marker=null;
+  try{marker=readReviewsJson(specsDir,'prd-standing-eligibility.json');}
+  catch{return {code:'standing_initial_not_eligible',reason:'资格标记读不出'};}
+  if(marker===null)return {code:'standing_initial_not_eligible',reason:'cm-prd 没有把这份规格标为可免回复开工，看摘要卡里的原因'};
+  if(marker?.version!==1||typeof marker.summaryDigest!=='string'||typeof marker.specFilesDigest!=='string')
+    return {code:'standing_initial_not_eligible',reason:'资格标记格式不对'};
+  let specFilesDigest=null;try{specFilesDigest=digest(status.specFiles);}catch{}
+  if(marker.summaryDigest!==status.summaryDigest||marker.specFilesDigest!==specFilesDigest)
+    return {code:'standing_initial_stale',reason:'资格标记不是这次发布的规格'};
+  return null;
+}
+
 export function approveCmAiSpecs(options){
   const projects=options.codeProjects??[options.codeProject];
-  // The standing authorization (autonomy.mjs) stands in for the reply, and only for a bound change proposal.
-  const standing=options.standingAuthorization===true?readAutonomy(options.env):null;
+  // The standing authorization (autonomy.mjs) stands in for the reply, only for a bound change proposal
+  // or (standingInitial) a publication cm-prd marked as free of risk points (standing-initial-approval.md).
+  const initial=options.standingInitial===true;
+  const standing=options.standingAuthorization===true||initial?readAutonomy(options.env):null;
   const inspect=()=>projects.map(codeProject=>inspectCmAiAdmission({...options,...(standing?.on?{assumeYes:true}:{}),codeProject}));
   const projectResults=inspect();
   const refuse=(approveRefused,approveReason=null)=>({projectResults,approveRefused,...(approveReason?{approveReason}:{})});
   if(options.assumeYes)return refuse('assume_yes_not_allowed');
+  if(initial&&(options.standingAuthorization===true||options.expectRevisionDigest!==undefined||options.approvalResponse!==undefined))
+    return refuse('standing_initial_not_applicable','新规格首次批准的常设授权不与变更提案摘要或用户原话同用');
   if(standing&&!standing.on)return refuse('standing_authorization_off');
-  if(standing&&(options.expectRevisionDigest===undefined||options.approvalResponse!==undefined))
+  if(standing&&!initial&&(options.expectRevisionDigest===undefined||options.approvalResponse!==undefined))
     return refuse('standing_authorization_not_applicable','常设授权只用于绑定提案摘要的规格变更，且不与用户原话同用');
-  const approvalResponse=standing?`常设授权（${standing.value.at}）：${standing.value.response}`:options.approvalResponse;
+  const approvalResponse=standing?`常设授权（${standing.value.at}）：${standing.value.response}${initial?'（新规格首次批准，守卫已满足）':''}`:options.approvalResponse;
   if(typeof approvalResponse!=='string'||!approvalResponse.trim())
     return refuse('approval_response_required');
   const allowed=new Set(['approval_write_required','spec_features_changed','test_cases_changed']);
@@ -428,17 +454,20 @@ export function approveCmAiSpecs(options){
   // any other status, or spec bytes that moved since the save, is not what the user saw.
   // The write re-checks both just before its rename, so changes after this check are refused too.
   let bound=null;
-  if(options.expectRevisionDigest!==undefined){
-    if(status.kind!=='valid'||status.value.status!=='awaiting_review'
-      ||status.value.revisionDigest!==options.expectRevisionDigest)return refuse('revision_digest_mismatch');
+  if(initial){
+    if(status.kind!=='valid'||status.value.status!=='awaiting_review'||status.value.approval!=null)return refuse('standing_initial_not_eligible');
+    const problem=standingInitialProblem(specsDir,status.value);
+    if(problem)return refuse(problem.code,problem.reason);
+  }
+  if(options.expectRevisionDigest!==undefined||initial){
+    if(!initial&&(status.kind!=='valid'||status.value.status!=='awaiting_review'
+      ||status.value.revisionDigest!==options.expectRevisionDigest))return refuse('revision_digest_mismatch');
     const statusFile=path.join(specsDir,'.cm-specs-status'),saved=status.value.specFiles;
     const unchanged=()=>{try{return Array.isArray(saved)&&JSON.stringify(saved)===JSON.stringify(buildManifest(specsDir));}catch{return false;}};
-    if(!unchanged())return refuse('revision_files_changed');
-    if(standing){
+    if(!unchanged())return refuse(initial?'standing_initial_stale':'revision_files_changed');
+    if(standing&&!initial){
       let archive=null;
-      try{const file=path.join(specsDir,'.reviews',`prd-change-${options.expectRevisionDigest}.json`);
-        if(path.dirname(fs.realpathSync(file))===fs.realpathSync(path.join(specsDir,'.reviews')))archive=JSON.parse(fs.readFileSync(file,'utf8'));}
-      catch{}
+      try{archive=readReviewsJson(specsDir,`prd-change-${options.expectRevisionDigest}.json`);}catch{}
       const problem=standingArchiveProblem(specsDir,archive,options.expectRevisionDigest);
       if(problem)return refuse('standing_authorization_not_applicable',`${problem}，要用户本人确认`);
     }
@@ -500,7 +529,7 @@ export function approveCmAiSpecs(options){
       bound?{beforeRename:()=>bound.check()}:{});
     // Diagnostic timing only: how long the published specs waited for this approval.
     approvalTiming={publishedAt:status.value?.status==='awaiting_review'?status.value.at??null:null,approvedAt:at,
-      kind:standing?'standing':'response',featureCount:discovered.names.length};
+      kind:initial?'standing_initial':standing?'standing':'response',featureCount:discovered.names.length};
     // The snapshot only enables later reviewed corrections; failing to write it
     // never undoes the human approval, it just leaves every change at tier 2.
     try{specAmend={...writeApprovalSnapshot(specsDir,{features:discovered.names,specFiles,

@@ -169,6 +169,9 @@ for(const mode of ['codex','claude','cancel','cases','materials','draft','self-c
         send({requestId:'publish-summary',operation:'publish_summary',summaryDigest:currentSummary.summaryDigest});
       }else if(message.requestId==='publish-summary'){
         assert.equal(message.result.status,'awaiting_review');assert.equal(message.result.completionAuthorized,false);
+        // The standing-approval verdict rides on the reply; the marker exists exactly when it is eligible.
+        assert.equal(typeof message.result.standingApproval.eligible,'boolean');
+        assert.equal(fs.existsSync(path.join(dir,'.reviews/prd-standing-eligibility.json')),message.result.standingApproval.eligible);
         assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).status,'awaiting_review');
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir,'.cm-specs-status'))).features,['1.guide','2.history']);
         send({requestId:'status',operation:'status'});
