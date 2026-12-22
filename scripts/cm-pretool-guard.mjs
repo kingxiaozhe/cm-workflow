@@ -109,6 +109,22 @@ function scopeFromTasks(tasksFile, taskId) {
   return [...declared.scope];
 }
 
+// {SPECS_DIR} relative to a project that contains it, else null. Only then does the
+// scope also cover the evidence the same session has to write there.
+function specsInside(root, tasksFile) {
+  const feature = fs.realpathSync.native(path.dirname(path.resolve(tasksFile)));
+  const relative = path.relative(root, path.dirname(feature));
+  if (!/^\d+\./.test(path.basename(feature)) || !relative || relative.split(path.sep)[0] === '..' || path.isAbsolute(relative)) return null;
+  return relative.split(path.sep).join('/');
+}
+// Handoffs, reviews, node status, METRICS and LESSONS; never the approved spec or what approves it.
+const APPROVAL_FILES = new Set(['.cm-specs-status', '.cm-specs-approved.json', '.reviews/prd-standing-eligibility.json']);
+function isEvidence(relative, specsRoot) {
+  if (typeof specsRoot !== 'string' || !comparable(relative).startsWith(`${comparable(specsRoot)}/`)) return false;
+  const inside = comparable(relative).slice(comparable(specsRoot).length + 1);
+  return !APPROVAL_FILES.has(inside) && (!inside.includes('/') || inside.startsWith('.reviews/'));
+}
+
 export function setGuardLease(options, {env = process.env, now = Date.now} = {}) {
   const {projectRoot, mode = 'scope', taskId = null, tasksFile, allowedScope, ttlMs = DEFAULT_TTL_MS} = options;
   if (!projectRoot) throw new Error('缺少项目目录');
@@ -116,16 +132,17 @@ export function setGuardLease(options, {env = process.env, now = Date.now} = {})
   if (!fs.statSync(root).isDirectory()) throw new Error(`不是目录：${root}`);
   if (!['scope', 'readonly'].includes(mode)) throw new Error('mode 只能是 scope 或 readonly');
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error('有效期必须是正数');
-  let scope = [];
+  let scope = [], specsRoot = null;
   if (mode === 'scope') {
     if (tasksFile && allowedScope) throw new Error('tasksFile 和 allowedScope 只能给一个');
     scope = tasksFile ? scopeFromTasks(tasksFile, taskId) : [...allowedScope ?? []];
+    if (tasksFile) specsRoot = specsInside(root, tasksFile);
     if (scope.length === 0) throw new Error('scope 租约必须有允许修改的文件清单');
     const bad = scope.filter(item => !validScopePath(item));
     if (bad.length) throw new Error(`不合法的路径（只许相对项目根的文件路径，不许目录、通配符或受保护文件）：${bad.join(', ')}`);
   }
   const createdAt = now();
-  const lease = {version: 1, projectRoot: root, mode, taskId, allowedScope: scope,
+  const lease = {version: 1, projectRoot: root, mode, taskId, allowedScope: scope, specsRoot,
     createdAt: new Date(createdAt).toISOString(), expiresAt: new Date(createdAt + ttlMs).toISOString()};
   const file = leaseFile(root, env), temporary = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(path.dirname(file), {recursive: true, mode: 0o700});
@@ -169,6 +186,19 @@ function findLease(target, context) {
   return null;
 }
 
+// Any lease still in force, whatever project it belongs to.
+function anyLease({env, now}) {
+  let names = [];
+  try { names = fs.readdirSync(leaseDirectory(env)); } catch (error) { if (!isMissing(error)) throw error; }
+  for (const name of names.filter(item => item.endsWith('.json'))) {
+    try {
+      const lease = parseLease(fs.readFileSync(path.join(leaseDirectory(env), name), 'utf8'), now);
+      if (lease) return lease;
+    } catch { /* 读不了的租约按不存在处理 */ }
+  }
+  return null;
+}
+
 // ---- verdicts ----
 const allow = note => note ? {decision: 'allow', note} : {decision: 'allow'};
 const deny = reason => ({decision: 'deny', reason: `CM 护栏：${reason}`});
@@ -181,7 +211,7 @@ function judgeFile(target, context) {
   if (!lease) return allow();
   if (lease.mode === 'readonly') return deny(`${leaseName(lease)}期间不改文件：${real}`);
   const relative = path.relative(lease.projectRoot, real).split(path.sep).join('/').normalize('NFC');
-  if (lease.allowedScope.some(item => item.normalize('NFC') === relative)) return allow();
+  if (lease.allowedScope.some(item => item.normalize('NFC') === relative) || isEvidence(relative, lease.specsRoot)) return allow();
   const listed = lease.allowedScope.slice(0, 10).join(', ');
   const more = lease.allowedScope.length > 10 ? ` 等 ${lease.allowedScope.length} 个文件` : '';
   return deny(`${relative} 不在 ${leaseName(lease)}的允许清单里。允许修改：${listed}${more}。`
@@ -369,15 +399,20 @@ function sedFiles(args) {
   return !inPlace ? [] : script ? files : files.slice(1);
 }
 
+// What `cp`/`mv` take and where they put it.
+function transfer(args) {
+  const flag = args.findIndex(arg => arg === '-t' || arg === '--target-directory');
+  const sources = positionals(args, ['-t', '--target-directory', '-S', '--suffix']);
+  const destination = flag !== -1 ? args[flag + 1]
+    : args.find(arg => arg.startsWith('--target-directory='))?.slice('--target-directory='.length) ?? (sources.length > 1 ? sources.pop() : undefined);
+  return {sources, destination};
+}
 function writtenFiles(name, args, resolve) {
   if (name === 'tee') return positionals(args);
   if (name === 'truncate') return positionals(args, ['-s', '--size', '-r', '--reference']);
   if (name === 'sed') return sedFiles(args);
   if (name !== 'cp' && name !== 'mv') return [];
-  const flag = args.findIndex(arg => arg === '-t' || arg === '--target-directory');
-  const sources = positionals(args, ['-t', '--target-directory', '-S', '--suffix']);
-  const destination = flag !== -1 ? args[flag + 1]
-    : args.find(arg => arg.startsWith('--target-directory='))?.slice('--target-directory='.length) ?? (sources.length > 1 ? sources.pop() : undefined);
+  const {sources, destination} = transfer(args);
   if (destination === undefined) return [];
   let directory = destination.endsWith('/');
   try { directory ||= fs.statSync(resolve(destination)).isDirectory(); } catch { /* 目标还不存在，按文件处理 */ }
@@ -438,6 +473,30 @@ function writesDuringReadonly(name, args, git) {
   return null;
 }
 
+// While a lease holds, a model may not lift it: the user does that in a terminal, which no hook sees.
+function liftsLease(name, args, {resolve, directory, context}) {
+  const active = target => findLease(target, context);
+  const script = [name, ...args].findIndex(word => path.basename(word) === SCRIPT_NAME);
+  if (script === 0 || (script > 0 && /^node(?:\.exe)?$/.test(name))) {
+    const [command, action, ...rest] = [name, ...args].slice(script + 1);
+    if (command === 'disable') return anyLease(context);
+    if (command !== 'lease' || !['clear', 'set'].includes(action)) return null;
+    const flag = rest.indexOf('--project');
+    const project = flag !== -1 ? rest[flag + 1] : rest.find(word => word.startsWith('--project='))?.slice('--project='.length);
+    return project ? active(resolve(project)) : null;
+  }
+  if (!['rm', 'unlink', 'mv'].includes(name)) return null;
+  const leases = comparable(realTarget(leaseDirectory(context.env)));
+  // Only what goes away: a move's destination is judged as a write.
+  for (const word of name === 'mv' ? transfer(args).sources : positionals(args)) {
+    const target = realTarget(resolve(word)), real = comparable(target);
+    if (real === leases || real.startsWith(leases + path.sep) || leases.startsWith(real + path.sep)) return anyLease(context);
+    // Specs often sit beside the project, so the session's own directory counts too.
+    if (isLedger(target, context.env)) { const lease = active(target) ?? active(directory); if (lease) return lease; }
+  }
+  return null;
+}
+
 function judgeCommand(command, cwd, context) {
   const parts = splitCommand(command);
   if (parts === null) return allow('命令的引号不成对，未判断');
@@ -453,6 +512,8 @@ function judgeCommand(command, cwd, context) {
       const real = realTarget(resolve(file));
       if (isLedger(real, env)) return deny(`${LEDGER_REASON}：${real}。要留副本请换个文件名。`);
     }
+    const lifted = liftsLease(name, args, {resolve, directory: directory ?? cwd, context});
+    if (lifted) return deny(`${leaseName(lifted)}期间不允许解除护栏或删除、移走账本。确实需要时，请用户在自己的终端里执行。`);
     if (name === 'cd') {
       const target = expandHome(positionals(args)[0] ?? '~', env);
       directory = /[$*?]/.test(target) || args[0] === '-' ? null : path.resolve(directory ?? cwd, target);
@@ -578,7 +639,8 @@ async function enable({env, input, output, interactive, yes}) {
 
 // ---- command line ----
 const describeLease = lease => `${lease.projectRoot}\n  ${leaseName(lease)}`
-  + (lease.mode === 'scope' ? `\n  允许修改：${lease.allowedScope.join(', ')}` : '');
+  + (lease.mode === 'scope' ? `\n  允许修改：${lease.allowedScope.join(', ')}` : '')
+  + (typeof lease.specsRoot === 'string' ? `\n  规格目录 ${lease.specsRoot}/ 里的证据文件也可写，规格正文和审批文件不行` : '');
 
 function status(env, output) {
   const file = settingsPath(env);
@@ -640,7 +702,8 @@ async function hook({env, input, output, errorOutput}) {
   if (verdict.note) errorOutput.write(`cm-pretool-guard: ${verdict.note}\n`);
   let answer = null;
   if (payload?.toolCall !== undefined || payload?.hookEventName !== undefined) {
-    // Antigravity needs valid JSON; {} means allow and keeps its own permission checks.
+    // Antigravity needs valid JSON; {} defaults to allow, which its docs define as passing
+    // the call on to its normal permission checks (auto_approve is the value that skips them).
     answer = verdict.decision === 'deny' ? {decision: 'deny', reason: verdict.reason} : {};
   } else if (verdict.decision === 'deny') {
     answer = {hookSpecificOutput: {hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: verdict.reason}};
@@ -673,6 +736,7 @@ export async function runCli(argv, {env = process.env, input = process.stdin, ou
       return result.code;
     }
     if (command === 'print-antigravity') {
+      errorOutput.write('实验性：片段只按官方文档编写，没有在真实 Antigravity 里验证，可能完全不起作用。启用后先试一次越界写入，确认会被拦下。\n');
       output.write(`${JSON.stringify({'cm-pretool-guard': {PreToolUse: [{matcher: ANTIGRAVITY_MATCHER,
         hooks: [{type: 'command', command: guardCommand(env), timeout: HOOK_TIMEOUT_SECONDS}]}]}}, null, 2)}\n`);
       return 0;

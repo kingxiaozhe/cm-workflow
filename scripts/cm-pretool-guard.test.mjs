@@ -48,9 +48,11 @@ const runHook = (sb, input) => spawnSync(process.execPath, [SCRIPT, 'hook'],
 
 async function cli(sb, argv, {answer, input, interactive = false, env = sb.env} = {}) {
   let out = '';
-  const output = new Writable({write(chunk, _encoding, done) { out += chunk; done(); }});
-  const code = await runCli(argv, {env, output, interactive, input: input ?? Readable.from(answer === undefined ? [] : [`${answer}\n`])});
-  return {code, out};
+  const sink = add => new Writable({write(chunk, _encoding, done) { add(chunk); done(); }});
+  let err = '';
+  const output = sink(chunk => { out += chunk; }), errorOutput = sink(chunk => { err += chunk; });
+  const code = await runCli(argv, {env, output, errorOutput, interactive, input: input ?? Readable.from(answer === undefined ? [] : [`${answer}\n`])});
+  return {code, out, err};
 }
 
 // enable only points settings at an installed copy, so the fixture provides one.
@@ -122,6 +124,56 @@ test('scope lease parses tasks.md 范围 and blocks out-of-scope edits without t
   clearGuardLease(sb.projectRoot, {env: sb.env});
   assert.equal(readGuardLease(sb.projectRoot, {env: sb.env}), null);
   assert.equal(sb.file(path.join(sb.featureDir, 'design.md'), 'Edit').decision, 'allow');
+});
+
+test('a specs directory inside the project keeps its evidence writable, not the spec or its approval', t => {
+  const sb = makeSandbox(t), tasksFile = path.join(sb.featureDir, 'tasks.md');
+  fs.writeFileSync(tasksFile, '- [ ] T-002: x\n  - 范围: `src/a.js`\n');
+  const evidence = [path.join(sb.reviews, 'todos-T-002-a1-handoff.json'), path.join(sb.reviews, 'todos-T-002-r1.md'),
+    ...['.cm-status.json', 'METRICS.md', 'LESSONS.md'].map(name => sb.at('specs', name))];
+  const kept = [tasksFile, path.join(sb.featureDir, 'design.md'), sb.at('specs', '.cm-specs-status'), sb.at('specs', '.cm-specs-approved.json'),
+    path.join(sb.reviews, 'prd-standing-eligibility.json'),
+    sb.at('specs', '2.other', 'x.md'), sb.at('specs-other', 'a.md'), sb.at('src', 'b.js')];
+  sb.lease({taskId: 'T-002', tasksFile});
+  for (const file of evidence) assert.equal(sb.file(file).decision, 'allow', file);
+  for (const file of [...kept, sb.at('specs', '运行日志.jsonl'), path.join(sb.reviews, 'todos-T-002-baseline.json')])
+    assert.equal(sb.file(file).decision, 'deny', file);
+  // --allow names its files exactly.
+  sb.lease({allowedScope: ['src/a.js']});
+  assert.equal(sb.file(evidence[0]).decision, 'deny');
+  // A specs root that is the project itself must not open the whole project.
+  const feature = sb.at('1.top');
+  fs.mkdirSync(feature);
+  fs.writeFileSync(path.join(feature, 'tasks.md'), '- [ ] T-002: x\n  - 范围: `src/a.js`\n');
+  sb.lease({taskId: 'T-002', tasksFile: path.join(feature, 'tasks.md')});
+  assert.equal(sb.file(sb.at('package.json')).decision, 'deny');
+  // Neither may a directory that is not a numbered feature.
+  fs.mkdirSync(sb.at('src', 'odd'));
+  fs.writeFileSync(sb.at('src', 'odd', 'tasks.md'), '- [ ] T-002: x\n  - 范围: `src/a.js`\n');
+  sb.lease({taskId: 'T-002', tasksFile: sb.at('src', 'odd', 'tasks.md')});
+  assert.equal(sb.file(sb.at('src', 'b.js')).decision, 'deny');
+});
+
+test('while a lease holds, a model cannot lift it or remove ledgers; without one it can', t => {
+  const sb = makeSandbox(t), guard = 'node ~/.claude/scripts/cm-pretool-guard.mjs', leases = path.join(sb.workflowHome, 'guard-leases');
+  const outside = path.join(sb.root, 'app-specs', '.reviews');
+  fs.mkdirSync(outside, {recursive: true});
+  const lifting = [`${guard} lease clear --project ${sb.projectRoot}`, `${guard} lease clear --project=.`, `cd src && ${guard} lease set --project .. --allow src/b.js`,
+    `${guard} disable`, `CM_X=1 ${SCRIPT} disable`, `rm -rf ${leases}`, `rm ${leases}/*.json`, 'rm -rf ~/.cm-workflow', `mv ${leases} /tmp/x`, `mv -t /tmp ${leases}`,
+    'rm specs/.reviews/todos-T-001-baseline.json', 'unlink specs/.cm-run.lock', 'mv specs/运行日志.jsonl /tmp/old.jsonl', `rm ${outside}/x-T-001-baseline.json`];
+  for (const command of lifting) assert.equal(sb.bash(command).decision, 'allow', `no lease: ${command}`);
+  sb.lease({allowedScope: ['src/a.js']});
+  for (const command of lifting) {
+    const verdict = sb.bash(command);
+    assert.equal(verdict.decision, 'deny', command);
+    assert.match(verdict.reason, /请用户在自己的终端里执行/);
+  }
+  for (const command of [`${guard} status`, `${guard} lease status --project .`, `${guard} lease clear --project ${sb.secondWorktree}`,
+    'grep -n disable scripts/cm-pretool-guard.mjs', 'node --test scripts/cm-pretool-guard.test.mjs', 'rm src/old.js', 'mv src/a.js src/c.js', 'rm -rf dist',
+    'mv src/a.js ~', 'mv src/a.js ~/', 'mv src/a.js $HOME', 'mv -t ~ src/a.js', 'echo cm-pretool-guard.mjs disable'])
+    assert.equal(sb.bash(command).decision, 'allow', command);
+  sb.lease({allowedScope: ['src/a.js']}, {now: () => Date.now() - 5 * 60 * 60 * 1000});
+  assert.equal(sb.bash(`${guard} disable`).decision, 'allow', 'an expired lease locks nothing');
 });
 
 test('a task without a file scope, marked serial, malformed or missing never becomes a lease', t => {
@@ -488,7 +540,8 @@ test('lease CLI, status and print-antigravity', async t => {
   assert.equal((await cli(sb, ['lease', 'set', '--project', sb.projectRoot, '--mode', 'readonly'])).code, 0);
   assert.equal(readGuardLease(sb.projectRoot, {env: sb.env}).mode, 'readonly');
 
-  const snippet = JSON.parse((await cli(sb, ['print-antigravity'])).out);
+  const printed = await cli(sb, ['print-antigravity']), snippet = JSON.parse(printed.out);
+  assert.match(printed.err, /实验性.*没有在真实 Antigravity 里验证/);
   const [entry] = snippet['cm-pretool-guard'].PreToolUse;
   for (const name of ['write_file', 'edit_file', 'run_command']) assert.match(name, new RegExp(entry.matcher));
   assert.match(entry.hooks[0].command, /cm-pretool-guard\.mjs["']? hook$/);

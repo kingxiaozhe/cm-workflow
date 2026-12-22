@@ -224,16 +224,18 @@ node ~/.claude/scripts/cm-pretool-guard.mjs lease set --project ~/projects/app -
 node ~/.claude/scripts/cm-pretool-guard.mjs lease clear --project ~/projects/app
 ```
 
-`--tasks-file` 读取该任务的 `- 范围:`；没写范围或写了「串行」会报错，不会建出空清单。也可以用 `--allow src/a.js src/b.js` 直接列文件。规格目录在项目内时，交接文件、审查文件和 `.cm-status.json` 也在清单以外：开发结束后先 `lease clear`，再写这些证据。
+`--tasks-file` 读取该任务的 `- 范围:`；没写范围或写了「串行」会报错，不会建出空清单。也可以用 `--allow src/a.js src/b.js` 直接列文件。规格目录在项目内时，用 `--tasks-file` 建的租约会同时放行其中的证据文件：`.reviews/` 下的文件和规格目录顶层的文件（如 `.cm-status.json`、`METRICS.md`）；各功能目录里的规格正文和审批文件仍然拦。用 `--allow` 建的租约没有这项放行。
 
-**Antigravity**：`print-antigravity` 只打印片段，不写文件。把它合并进项目的 `.agents/hooks.json` 或全局的 `~/.gemini/config/hooks.json`（格式见 [Antigravity 钩子文档](https://antigravity.google/docs/hooks)）。片段按该文档编写，未在真实 Antigravity 里验证。
+租约生效期间，模型不能自己运行 `lease set`、`lease clear`、`disable`，也不能用 `rm`、`unlink`、`mv` 删除或移走租约和账本；需要时由你在自己的终端里执行，终端命令不经过护栏。
+
+**Antigravity（实验性，未实机验证，可能完全不起作用）**：`print-antigravity` 只打印片段，不写文件。把它合并进项目的 `.agents/hooks.json` 或全局的 `~/.gemini/config/hooks.json`（格式见 [Antigravity 钩子文档](https://antigravity.google/docs/hooks)）。片段只按该文档编写；启用后先试一次越界写入，确认会被拦下再依赖它。
 
 **保证边界**：它防手滑，不是沙箱。
 
 - 任何内部错误、读不懂的输入或未知工具一律放行，并在标准错误留一行说明，不会把仓库锁死。
-- 命令只认上表的写法。脚本内部写盘、`bash -c "…"`、`xargs`、变量拼出的路径、双引号里 `$(…)` 的命令、`npm test -- -u`、不带参数的 `yarn`、写在含引号或分号的算术位移（如 `for ((i=1; i<=8; i<<=1))`）之后的命令都认不出；`git checkout .`、`git switch -f`、`git stash`、`git --work-tree=…`、删除或移走账本不在拦截清单里；租约也不拦用命令改清单外的普通文件。这些由任务门禁的 `capture-baseline` 在事后核对。
+- 命令只认上表的写法。脚本内部写盘、`bash -c "…"`、`xargs`、变量拼出的路径、双引号里 `$(…)` 的命令、`npm test -- -u`、不带参数的 `yarn`、写在含引号或分号的算术位移（如 `for ((i=1; i<=8; i<<=1))`）之后的命令都认不出；`git checkout .`、`git switch -f`、`git stash`、`git --work-tree=…`、没有租约时删除或移走账本、删除账本所在的整个目录、用通配符删除租约目录不在拦截清单里；租约也不拦用命令改清单外的普通文件。这些由任务门禁的 `capture-baseline` 在事后核对。
 - 同名文件一律当成账本。要给账本留副本，换个文件名。
-- 模型仍能运行本脚本的 `lease clear` 或 `disable`。
+- 没有租约时，模型能运行本脚本的 `disable`；有租约时，模型仍可能用认不出的写法（如直接改 `settings.json`）绕开。
 
 ## Local edits, install lock and known limitations
 
