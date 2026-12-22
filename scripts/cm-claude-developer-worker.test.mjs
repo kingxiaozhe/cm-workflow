@@ -50,6 +50,8 @@ function fakeWorker(cwd,{value=proposal,mode='normal',timeoutMs=3000,noticeEvent
     assert.deepEqual(args,claudeDeveloperArgs('fixture'));
     assert.equal(args[args.indexOf('--tools')+1],'Read,Grep,Glob');
     assert.equal(args[args.indexOf('--allowedTools')+1],'Read,Grep,Glob');
+    // On-demand tool loading is switched off for the reviewer only; the developer keeps its tools as they were.
+    assert.equal(Object.hasOwn(options.env,'ENABLE_TOOL_SEARCH'),false);
     const index=args.indexOf('--json-schema');assert.ok(index>0);assert.equal(args.lastIndexOf('--json-schema'),index);
     const schema=JSON.parse(args[index+1]);assert.equal(Object.hasOwn(schema,'$schema'),false);assert.equal(Object.hasOwn(schema,'$id'),false);
     assert.deepEqual(schema.properties.status.enum,['succeeded','failed']);
