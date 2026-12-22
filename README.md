@@ -17,6 +17,17 @@
 
 ## 最近更新
 
+**0.28.0**
+
+- **单个任务开工只要一条命令，流程结束后不再空等**：新增 `node ~/.claude/scripts/cm-ai-quickstart.mjs`，一次生成运行所需的全部文件并启动；新增 `cm-drive-watch.mjs`，流程结束后监视自己退出。同一道小题实测，走完整流程从约 13 分钟、约 4 美元降到约 4 分钟、约 2.2 美元。
+- **Claude 审查的默认预检在新版 Claude 命令行（2.1.353）上恢复通过**：以前每次开工预检都先失败一次，再退到较弱的方式重做。
+- **常设授权开着、规格又没有风险点时，新规格不再等你回「开始」**。
+- **验收条款确实做不到时，流程写明了出口**：照实答没满足，由你明确决定照哪一边，不把「继续」这类笼统回复当批准。
+- **新增可选的写入护栏**：运行 `node ~/.claude/scripts/cm-pretool-guard.mjs enable` 后，模型越界改文件时当场拦下。默认不启用。
+- **重复堆代码会被审查打回**，开发前先找现成的函数、组件和测试夹具。
+- **走查收尾少返工**；别家读不了的旧存档、被中途打断的在途审查不再把新运行卡死。
+- 其余改动见 [CHANGELOG](CHANGELOG.md)。
+
 **0.27.4**
 
 - **用 volta、asdf 这类 node 版本管理工具时，运行日志不再写不进去**：以前每次报 `role_log_failed`，开发卡住。现在先找到真正的 node 再启动，也可用环境变量 `CM_NODE_BIN` 指定 node 的绝对路径；任务完成门禁同样适用。
@@ -362,7 +373,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.27.4 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.28.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
