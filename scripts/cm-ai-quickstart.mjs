@@ -173,7 +173,8 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   // The default runId is the same for every attempt at a task, so an earlier run is the common case here.
   const store=path.join(specsDir,'.reviews','.execution',definition.identity.runId);
   if(fs.existsSync(store))stop(`运行 ${definition.identity.runId} 已有存档（${store}），这个任务建过运行，本次什么都没建。`
-    +'接着做：回到建它的运行目录，用那里的 PLAN.json。重开同一任务要先处置旧运行，不在本脚本覆盖范围，按 skills/cm-ai/references/js-host-recovery.md 处理。',2);
+    +'接着做：回到建它的运行目录，用那里的 PLAN.json。重开：代码根没有旧运行留下的未审改动时，可换一个 --run-id 重跑本命令；'
+    +'有的话宿主会拒绝并列出出路，按 skills/cm-ai/references/js-host-recovery.md 处理。',2);
   let material;
   try{material=captureSpecificationMaterial({specsRoot:specsDir,feature:definition.feature,taskId:definition.identity.taskId});}
   catch(error){stop(`读不出该任务的已批准规格材料：${error.code??error.message}`);}
