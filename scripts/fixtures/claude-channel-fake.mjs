@@ -20,7 +20,8 @@ process.stdin.on('data',chunk=>input+=chunk);
 process.stdin.on('end',()=>{
   fs.writeFileSync(config.outFile,JSON.stringify({args,cwd:process.cwd(),inputLength:input.length,
     env:{ANTHROPIC_BASE_URL:process.env.ANTHROPIC_BASE_URL??null,CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR??null,
-      CM_SKILL_HINTS:process.env.CM_SKILL_HINTS??null}}));
+      CM_SKILL_HINTS:process.env.CM_SKILL_HINTS??null,
+      ENABLE_TOOL_SEARCH:process.env.ENABLE_TOOL_SEARCH??null}}));
   switch(config.scenario){
     case 'ok':init();answer();result();process.exit(0);
     case 'ok_verify':init({tools:[...VERIFY,'StructuredOutput'],mcp_servers:[{name:'cm_review',status:'connected'}]});

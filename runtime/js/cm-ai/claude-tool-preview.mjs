@@ -120,8 +120,11 @@ export async function previewClaudeTools({cwd,model,effort,cli='claude',spawnPro
       }catch{}
       // Never retain raw request bodies, auth headers, local context or diagnostics.
       if(index<8)observations[index]=safe;
-      response.writeHead(400,{'Content-Type':'application/json'});
-      response.end(JSON.stringify({type:'error',error:{type:'invalid_request_error',message:'CM_LOCAL_PROBE_STOP'}}));
+      // A server error, not a 400: Claude CLI 2.1.353 answers a 400 by resending the request with
+      // fewer beta features, up to four times before the probe's stop lands, which exceeds the two
+      // requests allowed below. With retries off (claudeEnvironment) a 500 is not sent again.
+      response.writeHead(500,{'Content-Type':'application/json'});
+      response.end(JSON.stringify({type:'error',error:{type:'api_error',message:'CM_LOCAL_PROBE_STOP'}}));
       // Stop after the first valid request; a CLI retry may already be in flight.
       if(safe.valid){stoppedByProbe=true;controller.abort();}
     });

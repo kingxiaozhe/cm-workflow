@@ -50,6 +50,14 @@ export function claudeEnvironment() {
     // CM's own sessions are not a person typing: the skill-hints hook stays out of them.
     CM_SKILL_HINTS:'off'};
 }
+// The reviewer has no tools to load on demand, so on-demand tool loading is switched off for it.
+// Left on, Claude CLI 2.1.353 adds a DeferredToolPlaceholder tool to every request, which the tool
+// preflight rightly refuses as a tool outside the allowed set (2026-12-22: every review preflight
+// failed once and was redone in the weaker channel mode). An older CLI ignores the variable.
+// The developer worker keeps its own tools and is left as it was.
+export function claudeReviewEnvironment() {
+  return {...claudeEnvironment(),ENABLE_TOOL_SEARCH:'false'};
+}
 export function claudePreflightMatches(receipt,options) {
   if(options.reviewAccounting===1)receipt=receipt?.review_accounting_v1;
   return receipt?.passed===true && receipt.provider==='claude'
@@ -77,7 +85,7 @@ export function claudeWorker({cwd,model,preflight,cli='claude',timeoutMs=60000,s
     try{onUsageClaim?.();}catch{}
     return new Promise(resolve=>{
       let child;
-      try { child=spawnProcess(cli,args,{cwd:verificationTransport?.cwd??cwd,env:claudeEnvironment(),stdio:['pipe','pipe','pipe'],detached:true}); }
+      try { child=spawnProcess(cli,args,{cwd:verificationTransport?.cwd??cwd,env:claudeReviewEnvironment(),stdio:['pipe','pipe','pipe'],detached:true}); }
       catch { usage.complete();resolve({status:'failed',code:'spawn_failed'});return; }
       let buffer='', bytes=0, failure=null, settled=false, timedOut=false, killTimer, pendingClose;
       let providerThread=null,providerTerminal=false,failedTerminal=false,receiptInvalid=false,failureDetail=null,diagnosticReported=false;

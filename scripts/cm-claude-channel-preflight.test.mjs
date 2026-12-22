@@ -58,6 +58,7 @@ test('channel: matching init and a real answer pass with approved-channel eviden
   assert.equal(observed.env.ANTHROPIC_BASE_URL,'https://gateway.example.invalid');
   assert.equal(observed.env.CLAUDE_CONFIG_DIR,null);
   assert.equal(observed.env.CM_SKILL_HINTS,'off');
+  assert.equal(observed.env.ENABLE_TOOL_SEARCH,'false');
   assert.ok(observed.inputLength>0);
   // Receipt keeps safe fields only: no prompt, answer or credentials.
   const text=JSON.stringify(config);

@@ -89,6 +89,18 @@ test('Claude workers pass the gateway address but no other routing or credential
     assert.equal(Object.hasOwn(claudeEnvironment(),'ANTHROPIC_BASE_URL'),false,'absent stays absent');
   }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
 });
+test('only the reviewer switches on-demand tool loading off, in the worker and in what it hands the CLI',async()=>{
+  const {claudeEnvironment,claudeReviewEnvironment}=await import('../runtime/js/cm-ai/worker-claude.mjs');
+  assert.equal(claudeReviewEnvironment().ENABLE_TOOL_SEARCH,'false');
+  // The developer worker shares claudeEnvironment and keeps its tools as they were.
+  assert.equal(Object.hasOwn(claudeEnvironment(),'ENABLE_TOOL_SEARCH'),false);
+  const {ENABLE_TOOL_SEARCH:_,...rest}=claudeReviewEnvironment();
+  assert.deepEqual(rest,claudeEnvironment());
+  let launched=null;
+  const worker=claudeWorker({...config,preflight:receipt,spawnProcess:(_cli,_args,options)=>{launched=options.env;throw Error('stop before any process');}});
+  await worker({prompt:'synthetic-only'},{signal:new AbortController().signal,onEvent:()=>{}});
+  assert.equal(launched.ENABLE_TOOL_SEARCH,'false');
+});
 test('UI invalidation prefix does not stop the Claude reviewer before init',async()=>{
   const notices=[],notice={type:'system',subtype:'ui_invalidate',session_id:'fresh-review',payload:{text:'not forwarded'}};
   const actual=await runMessages([notice,...messages],n=>notices.push(n));
