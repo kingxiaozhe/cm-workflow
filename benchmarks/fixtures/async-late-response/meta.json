@@ -1,0 +1,8 @@
+{
+  "id": "async-late-response",
+  "title": "笔记页即时搜索与草稿保存",
+  "category": "async-state",
+  "allowedScope": ["src/search-panel.js", "src/draft-editor.js", "test/search-panel.test.js", "test/draft-editor.test.js"],
+  "testCommand": ["node", "--test"],
+  "timeBudgetMin": 20
+}

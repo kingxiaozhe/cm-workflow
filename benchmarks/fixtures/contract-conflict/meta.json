@@ -1,0 +1,8 @@
+{
+  "id": "contract-conflict",
+  "title": "归档页",
+  "category": "contract",
+  "allowedScope": ["src/pages/archive.js", "src/pages/index.js", "test/archive.test.js"],
+  "testCommand": ["node", "--test"],
+  "timeBudgetMin": 20
+}

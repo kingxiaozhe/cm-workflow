@@ -7,6 +7,8 @@ existing `{SPECS_DIR}/.reviews/` domain.
 
 CM 门禁检查来源声明的格式、任务与轮次、材料摘要、当前文件和执行记录的一致性，用于防手滑与过期证据。来源声明不验证审查者身份或实际人工交互；门禁不承诺抵抗拥有完整文件写权限和 shell 能力的会话造假。fresh 上下文、审查结果、检查通过和完成复查仍是正常工作流路径的完成条件。发布、部署、资金及其他范围外动作继续遵守其单独确认要求。
 
+可选的 PreToolUse 护栏（`scripts/cm-pretool-guard.mjs`，见 [installation.md](../docs/installation.md)）能在写入前拦下模型文件工具对脚本专属账本和租约范围外文件的改动；它默认不启用、出错即放行，不改变上一段的保证边界。
+
 ## Implementation handoff
 
 The active cm-ai Skill passes `--require-learning` to `check-n4` and the existing

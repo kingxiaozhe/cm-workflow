@@ -5,3 +5,6 @@ __pycache__/
 
 # 测试运行中临时生成的变异脚本（cm-refactor-drive / cm-test-drive 测试），不得提交
 scripts/.cm-*-mutant-*.mjs
+
+# 基准成绩只留本机
+benchmarks/results/

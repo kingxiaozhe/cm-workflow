@@ -1,0 +1,8 @@
+{
+  "id": "premise-collusion",
+  "title": "消费周报",
+  "category": "hidden-premise",
+  "allowedScope": ["src/weekly-report.js", "src/index.js", "test/weekly-report.test.js"],
+  "testCommand": ["node", "--test"],
+  "timeBudgetMin": 20
+}
