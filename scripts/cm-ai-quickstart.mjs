@@ -10,7 +10,9 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {readControlPolicy} from '../runtime/js/cm-ai/control-policy.mjs';
+import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {QA_ENVIRONMENT_SCOPES,isQaEnvironmentCarrier} from '../runtime/js/cm-ai/qa-environment.mjs';
 import {captureSpecificationMaterial} from '../runtime/js/cm-ai/specification-material.mjs';
 import {isEntry} from '../runtime/js/is-entry.mjs';
 import {assertCreatableRunId,validateRunDefinition} from './cm-ai-run.mjs';
@@ -37,8 +39,9 @@ const USAGE=`用法: cm-ai-quickstart.mjs --specs-dir <规格目录> --code-proj
 --qa run         执行 QA，须给 --qa-environment，例：'{"kind":"library","carrier":"none","target":"node --test","scope":"local"}'。
                  QA 命令取自 --check，命令相同且已通过时不重跑。
 --qa external    QA 由运行之外负责：触发时只记为按策略跳过，这不是 QA 通过。
---workflow-config 自备完整的工作流配置时用它，不再生成（此时不用 --qa-environment）。
-不在覆盖范围：多代码根、规格在代码根内、bootstrap 任务、批次、需要逐例走查的 logic/browser 用例。这些照 js-host.md 手写。`;
+--workflow-config 自备完整的工作流配置时用它，不再生成（此时不用 --qa-environment）；documentationPaths 须为空。
+不在覆盖范围：多代码根、规格在代码根内、bootstrap 任务、批次、需要逐例走查的 logic/browser 用例、
+要同步文档的任务（documentationPaths 非空）。这些照 js-host.md 手写。`;
 
 class Stop extends Error{constructor(message,code=1){super(message);this.exitCode=code;}}
 const stop=(message,code)=>{throw new Stop(message,code);};
@@ -81,21 +84,60 @@ function run(script,args,{env=process.env,timeout}={}){
   return result;
 }
 const save=(file,value)=>fs.writeFileSync(file,JSON.stringify(value,null,1)+'\n',{mode:0o600});
-const shown=file=>{const home=path.join(os.homedir(),'.claude','scripts')+path.sep;return file.startsWith(home)?`~/.claude/scripts/${file.slice(home.length)}`:file;};
+// Printed commands are copied into a shell as they stand.
+const quote=value=>/^[A-Za-z0-9_\/.:@%+=,-]+$/.test(value)?value:`'${value.replaceAll("'","'\\''")}'`;
+const shown=file=>{const home=path.join(os.homedir(),'.claude','scripts')+path.sep;return file.startsWith(home)?`~/.claude/scripts/${file.slice(home.length)}`:quote(file);};
 
 // Placeholders the validators refuse, so an unfilled skeleton can never pass as an answer.
-function developSkeleton(contract){
-  const requirements=contract?.obligations?.length
-    ?contract.obligations.map(({id,requirement,evidenceType,environment,run:tag})=>({id,requirement,evidenceType,environment,run:tag,satisfied:null,evidence:''}))
+// requirements only appears where the host reads it as the answer: verification "auto",
+// or a frozen acceptance contract with the gate otherwise off. Under "precheck" the live
+// answer is what counts, and elsewhere the host tolerates a malformed report, so a
+// placeholder there would pass unnoticed.
+function developSkeleton(obligations,enforced){
+  const requirements=obligations.length
+    ?obligations.map(({id,requirement,evidenceType,environment,run:tag})=>({id,requirement,evidenceType,environment,run:tag,satisfied:null,evidence:''}))
     :[{requirement:'<逐条写任务描述与验证要求，一条一项>',satisfied:null,evidence:'',run:null}];
   return {status:'succeeded',edits:'disk',value:{outcome:'<implemented|blocked>',reason:null,
     application:{status:'<applied|no_relevant_lesson>',note:null},
-    retrospective:{status:'<no_new_lesson|lesson_candidate|writeback_pending>',candidates:[],reason:null},requirements}};
+    retrospective:{status:'<no_new_lesson|lesson_candidate|writeback_pending>',candidates:[],reason:null},
+    ...(enforced?{requirements}:{})}};
 }
 function inspectSkeleton(closeout){
   const status='<checked|issues|unverified|out_of_scope|not_applicable>';
   return {status:'<completed|blocked>',reason:'<一句话，不超过 200 字>',...(closeout?{closeout:{version:1,
     items:['code','runtime','documentation','rules','memory','residue'].map(area=>({area,status,evidence:[],detail:'<一句话>'}))}}:{})};
+}
+
+// What the session does next, as commands it can copy. Kept apart from the work above so
+// each branch (runtime, verification mode, mandatory acceptance, QA) can be checked on its own.
+export function nextSteps({definition,runDir,policy,obligations,reported,runtime}){
+  const file=name=>path.join(runDir,name),precheck=policy.verification==='precheck';
+  const drive=shown(path.join(SCRIPTS,'cm-ai-drive.mjs')),watch=shown(path.join(SCRIPTS,'cm-drive-watch.mjs')),planFile=quote(file('PLAN.json'));
+  const item=obligations.length?'{"id":"…","requirement":"…","evidenceType":"…","environment":"…","run":null,"satisfied":true,"evidence":"…"}'
+    :'{"requirement":"…","satisfied":true,"evidence":"…"}';
+  return [`运行 ${definition.identity.runId}（${definition.feature} ${definition.identity.taskId}）已建好，改动前的基线已冻结。`,
+    'run.json、POLICY.json、workflow.json、review.json 从现在起不能再改（改了会报 fingerprint_mismatch）。',
+    `运行目录：${runDir}`,'',
+    '接下来按顺序做：',
+    `1. 只改范围内的文件并自测：${definition.scope.join('、')}`,
+    `2. 填 ${file('answers/develop.json')}：outcome、application.status、retrospective.status 的尖括号换成其中一个取值，留着尖括号驾驶员会退出 2。`,
+    ...(!reported?[]:obligations.length
+      ?['   requirements 是已批准的必验条款：条目和 id、requirement、evidenceType、environment、run 不要改，逐条把 satisfied 写成 true/false、evidence 写实际证据。',
+        '   漏填一条，运行会停在 blocked/verification_precheck_failed，要用户处理。']
+      :['   requirements 逐条写任务描述与验证要求：satisfied 写 true/false，evidence 写实际证据，run 保持 null；宿主据此自动作答验证闸门。',
+        '   漏填或留着占位，运行会停在 blocked/verification_precheck_failed，要用户处理。']),
+    `3. 填 ${file('answers/documentation-inspect.json')}：status 与六项核对各选一个取值，没核对过的项如实写 unverified；checked 和 issues 至少给一条 evidence。`,
+    ...(policy.qa==='run'?[`4. 核对 QA 清单来源无误后，把 ${file('answers/qa-assess.json')} 的 confirmed 改成 true。`]:[]),
+    `${policy.qa==='run'?5:4}. 送审（单独一条命令）：node ${drive} --plan ${planFile} advance`,
+    ...(precheck?[...(runtime==='claude'
+        ?[`   放后台启动，并用 Monitor 运行：node ${watch} --output <后台任务的输出文件> --plan ${planFile}`,
+          '   两边的 --plan 用同一个绝对路径。它打印 live_evidence_request 行时：']
+        :['   在前台运行并读它的 stderr。出现 [drive] live_evidence_request: <请求文件> 时：']),
+      `   读该请求文件，逐条核对${obligations.length?'其中 payload.acceptanceContract.obligations 的每一条必验条款（id、requirement、evidenceType、environment、run 照抄，一条不能少）':'任务描述与验证要求'}，在同目录先写临时文件再改名为同名 .result.json：`,
+      `   {"type":"host_result","sessionId":"<抄请求>","callId":"<抄请求>","requestDigest":"<抄请求>","result":{"items":[${item}]}}`]:[]),
+    '之后按驾驶员最后一行「[drive] 下一步：」行动。首轮审查要求修改时，改完写 answers/develop-a2.json 再 advance：结构同 develop.json，',
+    '并在 value.reviewResponses 里逐条回应 r1 的 P0–P2（格式见 skills/cm-ai/references/js-host.md「单步驾驶员」）。',
+    ...(policy.qa==='disabled'?['注意：本运行不执行 QA；若这是功能的最后一个任务，会停在 qa_triggered，需要用户决定。']:[]),''].join('\n');
 }
 
 export function quickstart(argv,{env=process.env,output=process.stdout}={}){
@@ -131,17 +173,25 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   try{material=captureSpecificationMaterial({specsRoot:specsDir,feature:definition.feature,taskId:definition.identity.taskId});}
   catch(error){stop(`读不出该任务的已批准规格材料：${error.code??error.message}`);}
 
-  // 2. Policy and workflow, checked by the loaders the host itself uses.
+  // 2. Policy, checks and workflow, checked by the validators the host itself uses.
   const policy={version:2,development:'conversation',bootstrap:'disabled',qa:options.qa,qaFix:'disabled',verification:options.verification??'precheck'};
   const planChecks=checks(options.check);
   let workflow;
   try{
     readControlPolicy(policy);
+    createHostCheck({cwd:codeProject,commands:planChecks});
     if(options['workflow-config'])workflow=JSON.parse(fs.readFileSync(options['workflow-config'],'utf8'));
-    else workflow={qa:options.qa==='run'?{commands:planChecks.map(({id,command})=>({id,command,caseIds:[],reuseCheck:id})),
-      environment:JSON.parse(options['qa-environment'])}:null,documentationPaths:[],applicableAgentFiles:[]};
+    else{
+      const environment=options.qa==='run'?JSON.parse(options['qa-environment']):null;
+      if(environment&&!(Object.keys(environment).sort().join()==='carrier,kind,scope,target'&&typeof environment.target==='string'&&environment.target
+        &&QA_ENVIRONMENT_SCOPES.includes(environment.scope)&&isQaEnvironmentCarrier(environment.kind,environment.carrier)))
+        stop('--qa-environment 要恰好四项 kind、carrier、target、scope，且 kind 与 carrier 配套（如 library/none、web/browser、app/ios-simulator）、scope 为 local 或 test',2);
+      workflow={qa:environment?{commands:planChecks.map(({id,command})=>({id,command,caseIds:[],reuseCheck:id})),environment}:null,
+        documentationPaths:[],applicableAgentFiles:[]};
+    }
     validateHostWorkflowConfiguration(workflow);
-  }catch(error){if(error instanceof Stop)throw error;stop(`策略或工作流配置不合法：${error.code??error.message}`,2);}
+  }catch(error){if(error instanceof Stop)throw error;stop(`策略、检查命令或工作流配置不合法：${error.code??error.message}`,2);}
+  if(workflow.documentationPaths.length)stop('工作流配置的 documentationPaths 非空：这类任务还要 documentation-sync.json，不在本脚本覆盖范围，照 js-host.md 手写。',2);
   save(file('run.json'),definition);save(file('POLICY.json'),policy);save(file('workflow.json'),workflow);
 
   // 3. Reviewer preflight: its stdout is the review configuration, kept byte for byte.
@@ -165,39 +215,33 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   save(file('PLAN.json'),plan);
   // The answers do not exist yet on purpose: they are written below, after the baseline.
   // No run exists yet: without the plan the same command can simply be run again.
-  const refuse=message=>{fs.rmSync(file('PLAN.json'));stop(message);};
+  const refuse=(message,code)=>{fs.rmSync(file('PLAN.json'));stop(message,code);};
   let findings;
   try{findings=startCheck(file('PLAN.json')).filter(item=>item.code!=='answers_missing');}
   catch(error){refuse(`启动前体检没法给结论，运行没有建：${error.message}`);}
   for(const item of findings)output.write(`[${item.level}] ${item.code}: ${item.message}\n`);
   if(findings.some(item=>item.level==='error'))refuse('启动前体检有 error，运行没有建。改掉后重跑本命令。');
   const frozen=run('cm-ai-drive.mjs',['--plan',file('PLAN.json'),'status'],{env,timeout:300000});
-  if(frozen.status!==0)stop(`驾驶员没能冻结基线（退出码 ${frozen.status}）。${file('PLAN.json')} 留作现场（mode 仍是 create）；先按下面的原因核对运行是否已建，不要直接重跑本命令：\n${frozen.stderr.trim().slice(-3000)}`,frozen.status??1);
+  if(frozen.status!==0){
+    const reason=`\n${frozen.stderr.trim().slice(-3000)}`,code=frozen.status??1;
+    // Without a store the host refused before creating anything: same as a failed start check.
+    if(!fs.existsSync(path.join(specsDir,'.reviews','.execution',definition.identity.runId)))
+      refuse(`驾驶员拒绝建运行（退出码 ${code}），运行没有建。按下面的原因改掉后重跑本命令：${reason}`,code);
+    stop(`驾驶员没能冻结基线（退出码 ${code}），但运行存档已经存在。${file('PLAN.json')} 留作现场（mode 仍是 create）；先用它跑 status 核对运行状态，不要直接重跑本命令：${reason}`,code);
+  }
   // Resume reads the frozen model snapshot; naming the file again is refused.
   const at=plan.permissions.indexOf('--external-models-config');
   if(at!==-1)plan.permissions.splice(at,2);
   fs.writeFileSync(file('PLAN.json'),JSON.stringify({...plan,mode:'resume'},null,1)+'\n');
 
   // 5. Skeletons, after the baseline so they are never part of it.
-  save(file('answers/develop.json'),developSkeleton(material.acceptanceContract));
+  const obligations=material.acceptanceContract?.obligations??[];
+  const reported=policy.verification==='auto'||(obligations.length>0&&policy.verification==='disabled');
+  save(file('answers/develop.json'),developSkeleton(obligations,reported));
   save(file('answers/documentation-inspect.json'),inspectSkeleton(workflow.knowledgeCloseout!==false));
   if(policy.qa==='run')save(file('answers/qa-assess.json'),{confirmed:null});
 
-  const drive=shown(path.join(SCRIPTS,'cm-ai-drive.mjs')),watch=shown(path.join(SCRIPTS,'cm-drive-watch.mjs'));
-  output.write([`运行 ${definition.identity.runId}（${definition.feature} ${definition.identity.taskId}）已建好，改动前的基线已冻结。配置从现在起不能再改。`,
-    `运行目录：${runDir}`,'',
-    '接下来按顺序做：',
-    `1. 只改范围内的文件并自测：${definition.scope.join('、')}`,
-    `2. 填 ${file('answers/develop.json')}：尖括号处从给出的取值里选一个；requirements 逐条写要求、satisfied 写 true/false、evidence 写实际证据`
-      +`${material.acceptanceContract?.obligations?.length?'（必验条款已列好，条目和文字不要改）':''}。没填完驾驶员会拒绝。`,
-    `3. 填 ${file('answers/documentation-inspect.json')}：没核对过的项如实写 unverified。`,
-    ...(policy.qa==='run'?[`4. 核对 QA 清单来源无误后，把 ${file('answers/qa-assess.json')} 的 confirmed 改成 true。`]:[]),
-    `${policy.qa==='run'?5:4}. 送审（单独一条命令）：node ${drive} --plan ${file('PLAN.json')} advance`,
-    ...(precheck?[`   放后台启动，并用 Monitor 运行：node ${watch} --output <后台任务的输出文件> --plan ${file('PLAN.json')}`,
-      '   它打印 live_evidence_request 行时：读该请求文件，逐条核对后在同目录先写临时文件再改名为同名 .result.json：',
-      '   {"type":"host_result","sessionId":"<抄请求>","callId":"<抄请求>","requestDigest":"<抄请求>","result":{"items":[{"requirement":"…","satisfied":true,"evidence":"…"}]}}']:[]),
-    '之后按驾驶员最后一行「[drive] 下一步：」行动；首轮审查要求修改时，改完写 answers/develop-a2.json 再 advance。',
-    ...(policy.qa==='disabled'?['注意：本运行不执行 QA；若这是功能的最后一个任务，会停在 qa_triggered，需要用户决定。']:[]),''].join('\n'));
+  output.write(nextSteps({definition,runDir,policy,obligations,reported,runtime:options.runtime}));
   return 0;
 }
 

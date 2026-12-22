@@ -9,7 +9,10 @@ import {LIVE_REQUEST_PREFIX} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const USAGE='用法: cm-drive-watch.mjs --output <后台驾驶员的输出文件> --plan <该驾驶员的 PLAN.json>\n'
-  +'只打印 live_evidence_request 行；驾驶员进程退出且输出读完后自行结束。';
+  +'只打印 live_evidence_request 行；驾驶员进程退出且输出读完后自行结束。\n'
+  +'--plan 要与启动驾驶员时写的是同一个绝对路径：找不到对应的驾驶员进程时打印一行说明并以退出码 1 结束。';
+const NOT_SEEN='[watch] 没看到用这份 PLAN 的驾驶员进程，监视已结束，之后的请求不会再报。它可能已经退出（看后台任务的结束通知）；'
+  +'若它还在运行，说明 --plan 与启动驾驶员时的写法不一致，两边改用同一个绝对路径后重新监视。';
 const POLL_MS=500,GRACE_MS=5000;
 
 function parse(argv){
@@ -20,12 +23,17 @@ function parse(argv){
   }
   return options.output&&options.plan?options:null;
 }
-// A driver for this plan: any *-drive.mjs process whose command line names the plan.
+// A driver for this plan: a *-drive.mjs command line whose --plan value is this very path
+// (absolute, or with links resolved), not a longer path that starts with it. A relative
+// --plan on the driver is not matched: it could be any run's, and the watch then says so.
 export function driverAlive(plan,{self=process.pid,list=()=>execFileSync('ps',['-axo','pid=,command='],{encoding:'utf8'})}={}){
-  const names=new Set([plan,path.resolve(plan)]);
+  const names=new Set([path.resolve(plan)]);
+  try{names.add(fs.realpathSync(plan));}catch{}
+  const literal=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const named=[...names].map(name=>new RegExp(`-drive\\.mjs["']?\\s+--plan[\\s=]["']?${literal(name)}["']?(\\s|$)`));
   return list().split('\n').some(row=>{
     const match=/^\s*(\d+)\s+(.*)$/.exec(row);
-    return match&&Number(match[1])!==self&&/-drive\.mjs(\s|$)/.test(match[2])&&[...names].some(name=>match[2].includes(name));
+    return match&&Number(match[1])!==self&&named.some(pattern=>pattern.test(match[2]));
   });
 }
 
@@ -51,6 +59,8 @@ async function main(){
     seen=seen||alive;
     if(!alive&&(seen||Date.now()-started>=GRACE_MS)){
       if(rest.startsWith(LIVE_REQUEST_PREFIX))process.stdout.write(rest+'\n');
+      // Never having seen the driver is ambiguous, so it is said out loud rather than ended quietly.
+      if(!seen){process.stdout.write(NOT_SEEN+'\n');process.exitCode=1;}
       return;
     }
     await new Promise(resolve=>setTimeout(resolve,POLL_MS));

@@ -57,13 +57,26 @@ test('a verdict-looking line in check output does not end the watch while the dr
   assert.equal(out,`${LIVE_REQUEST_PREFIX}/x/late.request.json\n`);
 });
 
-test('a driver that already exited leaves the watch to drain the file and end',async t=>{
+test('with no driver for the plan in sight the watch drains the file, says so, and ends with exit 1',async t=>{
   const sb=sandbox(t);
   fs.writeFileSync(sb.output,`[error] answers_missing\n${LIVE_REQUEST_PREFIX}/x/unterminated.request.json`);
   const {code,out,ms}=await watch(sb).done;
-  assert.equal(code,0);
-  assert.equal(out,`${LIVE_REQUEST_PREFIX}/x/unterminated.request.json\n`);
+  assert.equal(code,1);
+  const [request,notice,...rest]=out.split('\n');
+  assert.equal(request,`${LIVE_REQUEST_PREFIX}/x/unterminated.request.json`);
+  assert.match(notice,/^\[watch\] 没看到用这份 PLAN 的驾驶员进程，监视已结束/);
+  assert.deepEqual(rest,['']);
   assert.ok(ms<9000,`took ${ms} ms`);
+});
+
+// 防回归：驾驶员用相对路径启动、监视给绝对路径时，监视 5 秒后无声退出，之后的请求没人看到。
+test('a driver started with a different --plan spelling is reported, not silently given up on',async t=>{
+  const sb=sandbox(t);fs.writeFileSync(sb.output,'');
+  const driver=spawn(process.execPath,[sb.driver,'--plan','PLAN.json',sb.output,'7000',`${LIVE_REQUEST_PREFIX}/x/missed.request.json\n`],{cwd:sb.root,stdio:'ignore'});
+  const {code,out}=await watch(sb).done;
+  driver.kill();
+  assert.equal(code,1);
+  assert.match(out,/^\[watch\] 没看到用这份 PLAN 的驾驶员进程.*两边改用同一个绝对路径/);
 });
 
 test('another plan\'s driver and the watch itself do not count as this driver',()=>{
@@ -72,6 +85,21 @@ test('another plan\'s driver and the watch itself do not count as this driver',(
   assert.equal(driverAlive('/mine/PLAN.json',{self:1,list:()=>rows}),true);
   assert.equal(driverAlive('/mine/PLAN.json',{self:12,list:()=>rows}),false);
   assert.equal(driverAlive('/none/PLAN.json',{self:1,list:()=>rows}),false);
+  const alive=(plan,row)=>driverAlive(plan,{self:1,list:()=>row});
+  // The value of --plan has to be this path, not a longer one, nor a relative one that any run could own.
+  assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs --plan /mine/PLAN.json.bak advance'),false);
+  assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs --plan PLAN.json advance'),false);
+  assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs status --plan /mine/PLAN.json'),false);
+  assert.equal(alive('/my runs/PLAN.json',"  20 zsh -c node ~/.claude/scripts/cm-ai-drive.mjs --plan '/my runs/PLAN.json' advance > /t/out 2>&1"),true);
+  assert.equal(alive('/my runs/PLAN.json','  21 node /r/cm-ai-drive.mjs --plan /my runs/PLAN.json advance'),true);
+  assert.equal(alive('/mine/PLAN.json','  22 node /r/cm-fix-drive.mjs --plan=/mine/PLAN.json advance'),true);
+});
+
+test('a plan reached through a link is recognised under its real path',t=>{
+  const sb=sandbox(t),link=path.join(sb.root,'link');
+  fs.writeFileSync(sb.plan,'{}');fs.symlinkSync(sb.root,link);
+  const row=`  30 node /r/cm-ai-drive.mjs --plan ${sb.plan} advance`;
+  assert.equal(driverAlive(path.join(link,'PLAN.json'),{self:1,list:()=>row}),true);
 });
 
 test('missing arguments print usage and exit 2',async()=>{
