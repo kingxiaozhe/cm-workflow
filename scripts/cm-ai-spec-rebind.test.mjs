@@ -171,6 +171,33 @@ test('a change to what the run saw fails closed, names it, and both recovery exi
   assert.equal(redone.state,'fixture_completed',JSON.stringify(redone));
 });
 
+// dogfood 2026-12-22（#385 审查）：交付前核对拦下后，若出口是改本任务的要求，本运行不能接着 advance。
+// 被拦下的提示必须与这里的真实结果一致：重新批准后 status 是 spec_drift／none，换绑被拒。
+test('a delivery gate block followed by a change to this task requirement cannot resume the same run',async t=>{
+  const f=fixture(t);
+  const blockedGate={verificationGate:async()=>({satisfied:false,reason:'verification_precheck_failed: 恢复按钮色值为设计稿写的值'})};
+  const open=async(mode,options,run)=>{
+    const opened=await openControlRun(f.definition(),mode,{...executionFor(f),...blockedGate},options);
+    try{return await run(opened.host,f.identity());}finally{opened.close();}
+  };
+  await open('create',{},async(host,identity)=>{
+    const blocked=await ask(host,identity,'start');
+    assert.equal(blocked.state,'blocked',JSON.stringify(blocked));assert.equal(blocked.code,'verification_precheck_failed');
+    assert.equal(blocked.pendingAction,'resume');
+    assert.match(blocked.guidance.nextStep,/本任务的规格内容一变，本运行不能换绑、也不能直接 advance，届时按 status 给出的 spec_drift 出口处理/);
+  });
+  fs.writeFileSync(f.file('tasks.md'),'# tasks\n- [ ] T-001: 修改 a，色值取颜色表 [AC-001]\n- [ ] T-002: 新增 b\n\n- T-002 依赖 T-001\n');
+  reapprove(f);
+  await open('resume',{},async(host,identity)=>{
+    const status=await ask(host,identity,'status');
+    assert.equal(status.code,'spec_drift',JSON.stringify(status));assert.equal(status.pendingAction,'none');
+    assert.match(status.reason,/不能换绑/);
+    const advanced=await ask(host,identity,'advance');
+    assert.equal(advanced.code,'spec_drift',JSON.stringify(advanced));assert.notEqual(advanced.state,'awaiting_review');
+  });
+  await assert.rejects(open('resume',{specRebindReason:'想继续'},async()=>{}),error=>{
+    assert.equal(error.code,'spec_rebind_refused');return true;});
+});
 test('a rebind cannot carry changed content: a later content change still drifts',async t=>{
   const f=fixture(t);await awaitingReview(f);
   fs.writeFileSync(f.file('tasks.md'),'# tasks\n- [ ] T-001: 修改 a [AC-001]\n- [ ] T-002: 新增 b 改\n\n- T-002 依赖 T-001\n');reapprove(f);
