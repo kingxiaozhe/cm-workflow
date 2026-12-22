@@ -29,7 +29,6 @@ test('every pointer to a spec change runs the amendment tiers before asking the 
   const card=reviewLimitCard(limitEvidence());
   for(const text of [explain('blocked','develop_package_too_large','resume').nextStep,
     explain('blocked','develop_out_of_scope','resume').nextStep,
-    explain('blocked','verification_precheck_failed','resume').nextStep,
     card.exits.find(e=>e.id==='spec_change').description,
     describeSpecificationDrift({approved:false})]){
     assert.match(text,/cm-spec-amend\.mjs inspect[^；]*0\/1 级[\s\S]*不等用户回复[\s\S]*2 级才[^；]*cm-prd --change/,text);
@@ -37,8 +36,7 @@ test('every pointer to a spec change runs the amendment tiers before asking the 
   // Backlog (#352 review minor): a batch member cannot rebind the spec (batch_spec_rebind_unavailable),
   // so every apply-rebind route also names the batch exit instead of a resume that will hit spec_drift.
   for(const text of [explain('blocked','develop_package_too_large','resume').nextStep,
-    explain('blocked','develop_out_of_scope','resume').nextStep,
-    explain('blocked','verification_precheck_failed','resume').nextStep,card.exits.find(e=>e.id==='spec_change').description])
+    explain('blocked','develop_out_of_scope','resume').nextStep,card.exits.find(e=>e.id==='spec_change').description])
     assert.match(text,/批次成员不能换绑，先取消本批次，改用单任务运行/,text);
   // Reason texts written elsewhere in cm-ai must not fall back to a bare "走规格变更".
   const dir=new URL('../runtime/js/cm-ai/',import.meta.url);
@@ -49,20 +47,40 @@ test('every pointer to a spec change runs the amendment tiers before asking the 
 });
 // dogfood 2026-12-22（cm-bench contract-conflict）：条款与项目约定冲突、如实答未满足后被拦下，提示只写「补齐交付」，
 // 4 次里 2 次把条款改写并凭用户一句「接着做」改答已满足。被拦下的提示必须写明做不到时的出口，且整段能显示出来。
+// 这条出口要用户先定照哪一边，所以有意不在上面「先分级、不等用户回复」的清单里（#385 审查：分级路线会让会话自己改掉条款）。
 test('a blocked delivery gate names the exit for a requirement that cannot be met',()=>{
+  const phrases=['某条要求与项目其他明文约定冲突、确实无法照做时','该条保持原文并照实答未满足','不改写条款',
+    '不凭「继续」这类笼统回复改答已满足','向用户说明冲突','由用户明确决定照哪一边','照原要求做：改好交付后同样恢复',
+    '用户明确决定后才改规格并重新批准','本任务的规格内容一变','不能换绑','不能直接 advance','按 status 给出的 spec_drift 出口处理',
+    '取消本运行、重开新运行重做本任务','事先向用户说明这一代价'];
   for(const options of [{},{protocol:'v2'},{protocol:'v2',surface:'batch'}]){
     const value=result('blocked','verification_precheck_failed','resume',{reason:'verification_precheck_failed: 恢复按钮色值'});
     value.guidance=operatorGuidance(value,options);
     const step=value.guidance.nextStep,label=JSON.stringify(options);
-    assert.match(step,/^根据验证证据补齐交付；/,label);
-    assert.match(step,/冲突、确实无法照做时，该条保持原文并照实答未满足/,label);
-    assert.match(step,/不改写条款/,label);assert.match(step,/不凭「继续」这类笼统回复改答已满足/,label);
-    assert.match(step,/本轮交付和检查。$/,label);
+    // The repair branch keeps its own resume sentence; the spec branch comes after it and never ends in "advance".
+    const resume=options.surface==='batch'?'从原批次入口发送 advance':'恢复原运行并发送 advance';
+    assert.ok(step.startsWith(`根据验证证据补齐交付；然后${resume}，重做本轮交付和检查。某条要求`),label);
+    assert.equal(step.split('重做本轮交付和检查。').length,2,label);
+    assert.match(step,/事先向用户说明这一代价）。$/,label);
+    for(const phrase of phrases)assert.ok(step.includes(phrase),`${label} 缺少：${phrase}`);
+    // The tiered amendment route applies a change without waiting for the person; here the person decides first.
+    assert.doesNotMatch(step,/cm-spec-amend|不等用户回复|换绑，不等/,label);
     assert.equal(value.guidance.recoveryOperation,'advance',label);assert.equal(value.guidance.authorizationGranted,false,label);
     // Over the 2000-byte line bound guidanceText returns null and the driver prints nothing at all.
     assert.ok(Buffer.byteLength(step,'utf8')<=2000,label);
-    assert.match(guidanceText(value),/不改写条款[\s\S]*cm-spec-amend\.mjs inspect[\s\S]*恢复按钮色值/,label);
+    assert.match(guidanceText(value),/不改写条款[\s\S]*spec_drift 出口[\s\S]*恢复按钮色值/,label);
   }
+  // The documents name the same exit, and never the one that does not exist (re-approve, then resume the same run).
+  for(const name of ['../docs/js-workflow-control.md','../skills/cm-ai/references/js-host.md']){
+    const text=fs.readFileSync(new URL(name,import.meta.url),'utf8');
+    assert.match(text,name.includes('docs/')?/\*\*做不到的条款由用户定，不改答。\*\*/:/「做不到的条款由用户定，不改答」/,name);
+    assert.match(text,/由用户明确决定照哪一边/,name);
+    assert.match(text,/本运行不能(换绑、也不能)?直接 `advance`/,name);
+    assert.doesNotMatch(text,/规格生效后恢复原运行|出口是先 `cm-spec-amend\.mjs inspect` 分级改规格/,name);
+  }
+  // Only this code carries the extra exit; the other delivery blocks keep the single resume sentence.
+  for(const code of ['develop_checks_not_passed','check_output_out_of_scope','develop_empty_changes'])
+    assert.match(explain('blocked',code,'resume').nextStep,/重做本轮交付和检查。$/,code);
 });
 test('bootstrap recovery restores the package without redispatching developer',()=>{
   const g=explain('blocked','bootstrap_review_mismatch','bootstrap_review_recover');

@@ -9,7 +9,12 @@ const deliveryMessages={
   review_response_invalid:['开发答复中的审查回应不符合合同。','逐条核对上一轮 P0–P2 编号，每条恰好回应一次。路径须在任务范围内，并写明修改或异议依据、验证和同类场景检查。当前会话首轮可省略该字段，或使用 null、空数组'],
   // dogfood 2026-12-22（cm-bench contract-conflict，11 次真实运行）：设计稿色值与颜色表冲突、如实答未满足的 4 次里，
   // 2 次在用户回一句「接着做」后把条款改写并改答已满足；提示只写「补齐交付」，没给做不到时的出口。
-  verification_precheck_failed:['交付未满足任务的验证要求。',`根据验证证据补齐交付；某条要求与项目其他明文约定冲突、确实无法照做时，该条保持原文并照实答未满足，不改写条款，也不凭「继续」这类笼统回复改答已满足，这属于规格问题：${SPEC_AMEND_ROUTE}`],
+  // 第三项接在恢复句之后：改了本任务的规格内容，本运行不能换绑（cm-ai-spec-rebind.test.mjs），所以不能写成「改规格后 advance」。
+  verification_precheck_failed:['交付未满足任务的验证要求。','根据验证证据补齐交付',
+    '某条要求与项目其他明文约定冲突、确实无法照做时，该条保持原文并照实答未满足，不改写条款，也不凭「继续」这类笼统回复改答已满足；'
+    +'向用户说明冲突，由用户明确决定照哪一边。照原要求做：改好交付后同样恢复。改要求：用户明确决定后才改规格并重新批准；'
+    +'本任务的规格内容一变，本运行不能换绑、也不能直接 advance，届时按 status 给出的 spec_drift 出口处理'
+    +'（多数情况要取消本运行、重开新运行重做本任务，事先向用户说明这一代价）。'],
   check_output_out_of_scope:['检查产生了任务范围外的改动。','核对并处理检查产物；保留用户改动，不擅自扩大范围'],
   develop_empty_changes:['交付没有产生可审查的实际改动。','核对任务要求并提供实际修改'],
   develop_unchanged_after_review:['交付没有处理上一轮审查要求。','处理原审查 findings 后提供本轮修改'],
@@ -206,8 +211,8 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     '恢复原运行并发送 complete，重新复查并完成；不重新开发或审查。',
     'complete',['原 run 与已审交接、范围和包绑定不变','task-commit-intent 尚未写入；每运行最多 2 次']);
   if(state==='blocked'&&action==='resume'&&Object.hasOwn(deliveryMessages,code)){
-    const [summary,repair]=deliveryMessages[code];
-    return explain(summary,`${repair}；然后${resume}，重做本轮交付和检查。`,
+    const [summary,repair,unmeetable='']=deliveryMessages[code];
+    return explain(summary,`${repair}；然后${resume}，重做本轮交付和检查。${unmeetable}`,
       'advance',['保留原配置、runId 与历史，以 --mode resume 启动','确认原宿主已关闭，且本轮开发有原合同要求的授权','不会自动完成任务或消耗新的独立审查轮次']);
   }
   if(code==='review_response_invalid')return explain(...deliveryMessages.review_response_invalid);
