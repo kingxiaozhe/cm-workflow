@@ -7,7 +7,9 @@ const deliveryMessages={
   develop_package_too_large:['审查材料或运行存档记录超过大小限制，交付暂时受阻。',`缩小 reason 指出的文件或材料；若要改变任务范围，${SPEC_AMEND_ROUTE}`],
   developer_result_invalid:['开发答复不符合交付合同。','修正开发答复格式及 Learning 记录'],
   review_response_invalid:['开发答复中的审查回应不符合合同。','逐条核对上一轮 P0–P2 编号，每条恰好回应一次。路径须在任务范围内，并写明修改或异议依据、验证和同类场景检查。当前会话首轮可省略该字段，或使用 null、空数组'],
-  verification_precheck_failed:['交付未满足任务的验证要求。','根据验证证据补齐交付'],
+  // dogfood 2026-12-22（cm-bench contract-conflict，11 次真实运行）：设计稿色值与颜色表冲突、如实答未满足的 4 次里，
+  // 2 次在用户回一句「接着做」后把条款改写并改答已满足；提示只写「补齐交付」，没给做不到时的出口。
+  verification_precheck_failed:['交付未满足任务的验证要求。',`根据验证证据补齐交付；某条要求与项目其他明文约定冲突、确实无法照做时，该条保持原文并照实答未满足，不改写条款，也不凭「继续」这类笼统回复改答已满足，这属于规格问题：${SPEC_AMEND_ROUTE}`],
   check_output_out_of_scope:['检查产生了任务范围外的改动。','核对并处理检查产物；保留用户改动，不擅自扩大范围'],
   develop_empty_changes:['交付没有产生可审查的实际改动。','核对任务要求并提供实际修改'],
   develop_unchanged_after_review:['交付没有处理上一轮审查要求。','处理原审查 findings 后提供本轮修改'],
