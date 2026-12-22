@@ -186,6 +186,55 @@ Claude-specific workflow fork is installed.
 
 这只是启动命令的建议规则，不是 CM 的运行授权；计划文件里的操作与权限仍须逐项审查。覆盖旧审查证据的 `--supersede-reviewed-evidence`、保留前驱代码漂移的 `--accept-superseded-code-drift`、SwiftPM 的 `--disable-sandbox`、QA 重跑的 `--rerun-unknown-qa`／`--rerun-blocked-qa`、放弃审查的 `--allow-abandon-review`，以及修改权限配置，都应由用户针对本次动作确认。尤其 `--supersede-reviewed-evidence` 和 `--accept-superseded-code-drift` 可以写在驱动的 `PLAN.permissions` 中，单凭上面的 Bash 通配规则无法识别；无法逐次审阅计划时，不要启用这些通配规则。要试改驱动脚本，请把副本放在项目或临时工作目录，不在 `~/.claude/scripts/` 原地编辑。若组织级权限策略继续拒绝，即使项目规则允许也应遵循该策略。
 
+### 可选：PreToolUse 硬护栏
+
+`scripts/cm-pretool-guard.mjs` 是一个可选钩子：模型调用写文件或命令工具之前先判断，越界就拒绝。安装器只复制脚本，不启用它；不执行 `enable` 就没有任何影响。
+
+```bash
+node ~/.claude/scripts/cm-pretool-guard.mjs status
+```
+
+```bash
+node ~/.claude/scripts/cm-pretool-guard.mjs enable
+```
+
+```bash
+node ~/.claude/scripts/cm-pretool-guard.mjs disable
+```
+
+`enable` 先问一次，只在 `$CLAUDE_HOME/settings.json` 的 `hooks.PreToolUse` 加一条，其他设置不动；非交互环境要加 `--yes`，否则只打印手工步骤。文件无法解析、结构不认识，或另一个 CM 程序正在改它时，不写入。写入的是当前 `node` 的绝对路径，换了 Node 安装位置后重跑一次 `enable` 即可更新。卸载 CM 前先 `disable`。
+
+| 层 | 何时生效 | 拦什么 |
+| ---- | ---- | ---- |
+| 常驻层 | 启用后一直生效 | 用文件工具，或用 `>`、`>>`、`tee`、`cp`、`mv`、`sed -i`、`truncate` 写脚本专属账本：`.reviews/*-baseline.json`、`.reviews/.execution/`、`运行日志.jsonl`、`.cm-run.json`、`.cm-run.lock`、`$CM_WORKFLOW_HOME/guard-leases/` |
+| 范围租约 | 建了 `scope` 租约，且没过期 | 文件工具写允许清单以外的项目文件；`git commit --no-verify`、`git reset --hard`、`git checkout -- …`、`git restore`、`git clean -f` |
+| 只读租约 | 建了 `readonly` 租约，且没过期 | 文件工具写项目里的任何文件；上面的 git 命令；`git add`／`git commit`；安装依赖；jest／vitest／playwright 更新快照 |
+
+没有租约时，日常编码不受限制。租约是「这个项目这段时间只许改哪些文件」的记录，存在 `$CM_WORKFLOW_HOME/guard-leases/`，不在项目里新建文件，也不影响同仓库的其他 worktree（放在项目目录里面的也一样，要管它就给它单独建租约）。项目以外的路径不归租约管。默认 4 小时过期，过期就当不存在。CM 的流程不会自动建租约，由你手动建和清除：
+
+```bash
+node ~/.claude/scripts/cm-pretool-guard.mjs lease set --project ~/projects/app --task T-002 --tasks-file ~/projects/app-specs/1.todos/tasks.md
+```
+
+```bash
+node ~/.claude/scripts/cm-pretool-guard.mjs lease set --project ~/projects/app --mode readonly --ttl-min 60
+```
+
+```bash
+node ~/.claude/scripts/cm-pretool-guard.mjs lease clear --project ~/projects/app
+```
+
+`--tasks-file` 读取该任务的 `- 范围:`；没写范围或写了「串行」会报错，不会建出空清单。也可以用 `--allow src/a.js src/b.js` 直接列文件。规格目录在项目内时，交接文件、审查文件和 `.cm-status.json` 也在清单以外：开发结束后先 `lease clear`，再写这些证据。
+
+**Antigravity**：`print-antigravity` 只打印片段，不写文件。把它合并进项目的 `.agents/hooks.json` 或全局的 `~/.gemini/config/hooks.json`（格式见 [Antigravity 钩子文档](https://antigravity.google/docs/hooks)）。片段按该文档编写，未在真实 Antigravity 里验证。
+
+**保证边界**：它防手滑，不是沙箱。
+
+- 任何内部错误、读不懂的输入或未知工具一律放行，并在标准错误留一行说明，不会把仓库锁死。
+- 命令只认上表的写法。脚本内部写盘、`bash -c "…"`、`xargs`、变量拼出的路径、双引号里 `$(…)` 的命令、`npm test -- -u`、不带参数的 `yarn`、写在含引号或分号的算术位移（如 `for ((i=1; i<=8; i<<=1))`）之后的命令都认不出；`git checkout .`、`git switch -f`、`git stash`、`git --work-tree=…`、删除或移走账本不在拦截清单里；租约也不拦用命令改清单外的普通文件。这些由任务门禁的 `capture-baseline` 在事后核对。
+- 同名文件一律当成账本。要给账本留副本，换个文件名。
+- 模型仍能运行本脚本的 `lease clear` 或 `disable`。
+
 ## Local edits, install lock and known limitations
 
 Applies to `install.sh` and `install-codex.sh` (not `install.ps1`).

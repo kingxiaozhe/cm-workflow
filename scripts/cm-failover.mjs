@@ -75,7 +75,7 @@ function parseHandoff(file){
 }
 
 // Review evidence carries a closed YAML header; only the verdict is needed here.
-function parseReviewVerdict(file){
+export function parseReviewVerdict(file){
   const lines=readTextFile(file,'review evidence').split(/\r\n|[\n\r]/);
   if(lines[0]===undefined||lines[0].trim()!=='---')return null;
   const end=lines.findIndex((line,index)=>index>0&&line.trim()==='---');

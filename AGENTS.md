@@ -36,6 +36,7 @@ Install commands modify user-level runtime directories; run them only for an int
 - `templates/`: generated project rules and optional local UI assets.
 - `scripts/`: mechanical validators and standard-library fixtures.
 - `docs/`: installation, usage, architecture, and public examples.
+- `benchmarks/`: offline cm-bench fixtures and scorer; never calls a model and is not in the npm package.
 
 ## Boundaries
 

@@ -1,0 +1,8 @@
+{
+  "id": "reuse-existing-helper",
+  "title": "订单表格导入",
+  "category": "reuse",
+  "allowedScope": ["src/orders/import-orders.js", "src/index.js", "test/import-orders.test.js"],
+  "testCommand": ["node", "--test"],
+  "timeBudgetMin": 20
+}
