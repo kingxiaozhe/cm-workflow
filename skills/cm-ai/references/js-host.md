@@ -158,6 +158,16 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan "{PLAN.json}" advance
 
 仓库自带 `../../../scripts/cm-ai-drive.mjs`，按上例一次启动宿主、发送一个 operation、回答这一轮的反问并打印结果。
 
+**默认路径先跑生成脚本，不手写下面这些文件**（单代码根、specs 在代码根之外、当前会话写代码的单个任务；实跑教训：6 次小任务平均 66 次模型往返里约 40 次花在翻说明、翻源码和试错配置上，写代码只占约 10 秒）：
+
+```bash
+node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-quickstart.mjs" --specs-dir "{SPECS_DIR}" --code-project "{CODE_PROJECT}" \
+  --run-dir "{代码根与规格目录之外的私有目录}" --runtime {codex|claude} --qa {disabled|run|external} \
+  --review-model "{审查模型完整 id}" --check 'tests=["node","--test"]'
+```
+
+它调用本文的准入生成器、审查预检、启动前体检和驾驶员 `status`，写出 `run.json`、`POLICY.json`、`workflow.json`、`review.json`、已切到 `resume` 的 `PLAN.json` 和待填的答案骨架（没填完驾驶员退出 2），最后打印后续每一步的确切命令。完成标准：输出含「基线已冻结」。不带参数运行看全部选项与各取值的后果；规格未批准、预检未过或体检有 error 时它不建运行。下文的字段说明只在它覆盖不到（见其用法末行）或运行停住需要恢复时才用。
+
 `PLAN.json` 与 cm-fix 驾驶员一样，以自身目录解析相对路径；填写 `config`（已批准的运行定义）、
 `mode`、当前真实 `hostContext`、`runtime`、`controlConfig`（相对 PLAN 的 policy 路径）、
 原样传给宿主的 `permissions`（只放配置与运行参数，v2 禁止所有 `--allow-*`）、`answers` 和
@@ -313,7 +323,7 @@ scope、命令及恢复存档。批次宿主没有 `--original-host-context`，�
    - **非交互调用 Codex 要关输入**：`codex exec` 一类命令放后台时必须关闭标准输入（`</dev/null` 或等价写法），否则它会一直等输入直到被停。
    - **拿到终态先报告，不盲目重启**：后台任务被停、失败或超时后，先用 `status` 核对运行的真实状态并向用户报告，再决定重跑；不要在没看状态的情况下自动重启宿主或重发同一步。
    - **按「下一步」行决定能否结束本轮**：单任务和批次驾驶员连上宿主后，进程退出时在 stderr 最后写一行 `[drive] 下一步：<继续|需要你|完成>｜…`（宿主关闭、真实退出码确定之后才写）。`继续` 只给 v2 `development:"conversation"`、非受保护运行里会话自己的工作（首轮审查后的修订、宿主标明可由会话修复的交付阻塞、`mode:create` 的 `status` 冻结基线后改代码）与批次功能交接，此时按该行执行下一步，不得结束本轮；`完成` 是单任务 `run_done`（照上面的会话边界结论）或整批结束；其余（含非零退出、请求被拒）都是 `需要你`，向用户汇报并停下（实跑反馈：每步做完 AI 就结束本轮，用户只能反复说「继续」）。驾驶员在连上宿主前就以退出码 2 拒绝（如缺少 `develop-a2.json`）时没有这一行，按拒绝信息补齐后重跑。
-   - **只在有东西会叫醒你时才结束本轮**：Claude Code 里驾驶员要跑较久或会发 `live_evidence_request` 时，用后台方式启动（带上面的显式超时），并用 Monitor 跟踪它的输出、只匹配 `live_evidence_request`，请求一到就处理并写回结果；驾驶员退出由后台任务的结束通知叫醒会话，此时再读最后一行的「下一步」（检查命令的输出也会混在 stderr 里，不要实时匹配「下一步」）。只有这样的后台驾驶员仍在运行时才可以结束本轮。没有后台通知能力的运行时（如 Codex）在前台运行驾驶员。
+   - **只在有东西会叫醒你时才结束本轮**：Claude Code 里驾驶员要跑较久或会发 `live_evidence_request` 时，用后台方式启动（带上面的显式超时），并用 Monitor 运行 `node "{CM_WORKFLOW_ROOT}/scripts/cm-drive-watch.mjs" --output <后台任务的输出文件> --plan <PLAN 绝对路径>` 跟踪它：只打印 `live_evidence_request` 行，请求一到就处理并写回结果，驾驶员进程退出后它自己结束（实跑教训：`tail -f | grep` 不会结束，6 次运行里 4 次让会话在汇报后多挂约 8 分钟，直到 Monitor 到期）；驾驶员退出由后台任务的结束通知叫醒会话，此时再读最后一行的「下一步」（检查命令的输出也会混在 stderr 里，不要实时匹配「下一步」）。只有这样的后台驾驶员仍在运行时才可以结束本轮。没有后台通知能力的运行时（如 Codex）在前台运行驾驶员。
 8. 创建运行前体检（只读，几秒内跑完；真实运行里不少阻塞在开工前就能看出来）：
    `node "{CM_WORKFLOW_ROOT}/scripts/cm-start-check.mjs" --plan "{PLAN.json}"`。不写文件、不起宿主、不跑检查命令；Git 用扫描器的安全读取（可信 git、关闭仓库配置的 fsmonitor 与 clean/process 过滤器、不读用户配置）。只支持普通单任务、当前会话模式的 PLAN：`PLAN.permissions` 含受保护模式、provider 开发或 bootstrap 参数时退出 2，不给结论，请按下列各项手工核对。`error`（退出 1）必须先改；`warn` 逐条处理，保留要写明理由；`--strict` 让 warn 也退出 1。脚本核对：
    - scope 含受保护路径（AGENTS.md、tasks.md、`.reviews`、`.cm-*` 等）——创建必被 `protected_scope` 拒绝。scope 为空、重复，或含绝对路径、`..`、反斜杠、冒号——创建同样必被拒绝，脚本按输入不合法退出 2。

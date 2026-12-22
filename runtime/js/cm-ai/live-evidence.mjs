@@ -112,7 +112,9 @@ export function qaAnswerWindowShortfall(qa,live,kinds){
     +'宿主会先超时，把还在走查的用例判 BLOCKED。把 qa.timeoutMs 调到实际走查耗时（最多 3600000），或把 liveEvidence.timeoutMs 调到不超过它';
 }
 
+// The stderr line a session (or cm-drive-watch.mjs) matches to find a live request.
+export const LIVE_REQUEST_PREFIX='[drive] live_evidence_request: ';
 export function driverLiveEvidence(plan,options){
   return createLiveEvidence(plan.liveEvidence,{...options,notify:file=>process.stderr.write(
-    `[drive] live_evidence_request: ${file}\n[drive] Read the live request, execute its task, then atomically write the matching .result.json host_result.\n`)});
+    `${LIVE_REQUEST_PREFIX}${file}\n[drive] Read the live request, execute its task, then atomically write the matching .result.json host_result.\n`)});
 }

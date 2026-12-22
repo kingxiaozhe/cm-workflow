@@ -74,6 +74,7 @@ macOS/Linux 的历史 `/cm:*` 别名包装。
 - 公开包检查: `python3 scripts/validate-public-repo.py`
 - 安全扫描: `python3 scripts/scan-public-safety.py`
 - JS runtime 兼容夹具: `node --test experiments/js-orchestration/*.test.mjs`（完整宿主验证要求支持原生沙箱的平台与 Node.js 24.14+；历史夹具通过不等于真实模型验收）
+- 单任务一键启动: `node scripts/cm-ai-quickstart.mjs`（不带参数看用法）生成运行文件并冻结基线，不批准规格；后台驾驶员的监视用 `scripts/cm-drive-watch.mjs`，驾驶员退出即结束。定点测试 `node --test scripts/cm-ai-quickstart.test.mjs scripts/cm-drive-watch.test.mjs`。
 - JS 单任务入口: `node scripts/cm-ai-host.mjs --help`；默认当前会话，Codex 同仓 specs 可显式选 `--protected-config`；v2 用策略启用开发与常规审查，legacy 保留原按轮选项；原 workflow 配置接受保护 QA 与审前文档，安装与真实模型验收另验
 - JS 多任务入口: `node scripts/cm-ai-batch-host.mjs --help`；复用原 batch/单任务宿主，Codex/Claude 可选 `--protected-conversation-config` 同仓文本提案/沙箱；v2 常规 Review 自动至两轮，legacy 保留按 feature/task/轮次授权
 - 当前会话执行证据：四驾驶员可显式配置 `liveEvidence`，合同与不可用恢复见 `docs/live-evidence-drivers.md`；静态文件不能代替实际执行。
