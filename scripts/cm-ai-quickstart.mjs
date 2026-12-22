@@ -21,7 +21,7 @@ import {startCheck} from './cm-start-check.mjs';
 const SCRIPTS=path.dirname(fileURLToPath(import.meta.url));
 const USAGE=`用法: cm-ai-quickstart.mjs --specs-dir <规格目录> --code-project <代码根> --run-dir <本次运行的私有目录>
          --runtime <codex|claude> --qa <disabled|run|external> --check '<id>=<JSON argv>' [--check …]
-         (--review-model <完整模型 id> | --external-provider <codex|claude> [--external-models-config <文件>])
+         (--review-model <完整模型 id> | --external-provider <与 --runtime 相同> [--external-models-config <文件>])
          [--task T-xxx] [--feature N.slug] [--scope a,b] [--requirements c,d] [--run-id ID] [--repository-id ID]
          [--host-context <当前会话 ID>] [--verification <precheck|auto|disabled>] [--check-timeout-ms N]
          [--qa-environment '<JSON>'] [--workflow-config <文件>]
@@ -61,6 +61,7 @@ function parse(argv){
   if(!options.check.length)stop(`至少给一条 --check\n${USAGE}`,2);
   if(Boolean(options['review-model'])===Boolean(options['external-provider']))stop('--review-model 与 --external-provider 必须且只能给一个',2);
   if(options['external-models-config']&&!options['external-provider'])stop('--external-models-config 只能与 --external-provider 同用',2);
+  if(options['external-provider']&&options['external-provider']!==options.runtime)stop('--external-provider 要与 --runtime 相同：外部模型运行由同一个运行时审查',2);
   if(options['workflow-config']&&options['qa-environment'])stop('--workflow-config 与 --qa-environment 只能给一个',2);
   if(options.qa==='run'&&!options['workflow-config']&&!options['qa-environment'])stop('--qa run 需要 --qa-environment（或自备 --workflow-config）',2);
   if(options.qa!=='run'&&options['qa-environment'])stop('--qa-environment 只在 --qa run 时有意义',2);
@@ -169,6 +170,10 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   try{validateRunDefinition(definition);assertCreatableRunId(definition.identity);}
   catch(error){stop(`运行定义不能用来建运行：${error.code??error.message}。runId 要 8–128 位（字母、数字、._-），用 --run-id 指定；repositoryId 不合法时用 --repository-id。`);}
 
+  // The default runId is the same for every attempt at a task, so an earlier run is the common case here.
+  const store=path.join(specsDir,'.reviews','.execution',definition.identity.runId);
+  if(fs.existsSync(store))stop(`运行 ${definition.identity.runId} 已有存档（${store}），这个任务建过运行，本次什么都没建。`
+    +'接着做：回到建它的运行目录，用那里的 PLAN.json。重开同一任务要先处置旧运行，不在本脚本覆盖范围，按 skills/cm-ai/references/js-host-recovery.md 处理。',2);
   let material;
   try{material=captureSpecificationMaterial({specsRoot:specsDir,feature:definition.feature,taskId:definition.identity.taskId});}
   catch(error){stop(`读不出该任务的已批准规格材料：${error.code??error.message}`);}
@@ -225,9 +230,10 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   if(frozen.status!==0){
     const reason=`\n${frozen.stderr.trim().slice(-3000)}`,code=frozen.status??1;
     // Without a store the host refused before creating anything: same as a failed start check.
-    if(!fs.existsSync(path.join(specsDir,'.reviews','.execution',definition.identity.runId)))
-      refuse(`驾驶员拒绝建运行（退出码 ${code}），运行没有建。按下面的原因改掉后重跑本命令：${reason}`,code);
-    stop(`驾驶员没能冻结基线（退出码 ${code}），但运行存档已经存在。${file('PLAN.json')} 留作现场（mode 仍是 create）；先用它跑 status 核对运行状态，不要直接重跑本命令：${reason}`,code);
+    if(!fs.existsSync(store))refuse(`驾驶员拒绝建运行（退出码 ${code}），运行没有建。按下面的原因改掉后重跑本命令：${reason}`,code);
+    // The store did not exist before this call, so this very plan created it: resume is how to look at it.
+    fs.writeFileSync(file('PLAN.json'),JSON.stringify({...plan,mode:'resume'},null,1)+'\n');
+    stop(`驾驶员建了运行存档但没能冻结基线（退出码 ${code}）。${file('PLAN.json')} 已改成 resume 留作现场：用它跑 status 核对运行状态，不要重跑本命令。原因：${reason}`,code);
   }
   // Resume reads the frozen model snapshot; naming the file again is refused.
   const at=plan.permissions.indexOf('--external-models-config');

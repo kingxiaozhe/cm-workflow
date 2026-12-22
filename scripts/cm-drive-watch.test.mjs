@@ -89,7 +89,9 @@ test('another plan\'s driver and the watch itself do not count as this driver',(
   // The value of --plan has to be this path, not a longer one, nor a relative one that any run could own.
   assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs --plan /mine/PLAN.json.bak advance'),false);
   assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs --plan PLAN.json advance'),false);
-  assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs status --plan /mine/PLAN.json'),false);
+  assert.equal(alive('/mine/PLAN.json','  20 node /r/cm-ai-drive.mjs advance --plan /mine/PLAN.json'),true);
+  assert.equal(alive('/a.b/PLAN.json','  20 node /r/cm-ai-drive.mjs --plan /aXb/PLAN.json advance'),false);
+  assert.equal(alive('/mine/PLAN.json','  20 node /r/notes.mjs --plan /mine/PLAN.json'),false);
   assert.equal(alive('/my runs/PLAN.json',"  20 zsh -c node ~/.claude/scripts/cm-ai-drive.mjs --plan '/my runs/PLAN.json' advance > /t/out 2>&1"),true);
   assert.equal(alive('/my runs/PLAN.json','  21 node /r/cm-ai-drive.mjs --plan /my runs/PLAN.json advance'),true);
   assert.equal(alive('/mine/PLAN.json','  22 node /r/cm-fix-drive.mjs --plan=/mine/PLAN.json advance'),true);

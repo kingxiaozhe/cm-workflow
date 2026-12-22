@@ -166,7 +166,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-quickstart.mjs" --specs-dir "{SPECS_DIR}"
   --review-model "{审查模型完整 id}" --check 'tests=["node","--test"]'
 ```
 
-它调用本文的准入生成器、审查预检、启动前体检和驾驶员 `status`，写出 `run.json`、`POLICY.json`、`workflow.json`、`review.json`、已切到 `resume` 的 `PLAN.json` 和待填的答案骨架，最后打印后续每一步的确切命令。骨架里要会话下的结论都是尖括号占位，留着时驾驶员退出 2；逐条要求清单只在宿主以它为准时才列进 `develop.json`（`verification:"auto"`，或有必验条款且闸门关闭），其余情况在验证请求里作答。完成标准：输出含「基线已冻结」。不带参数运行看全部选项与各取值的后果；规格未批准、预检未过或体检有 error 时它不建运行。下文的字段说明只在它覆盖不到（见其用法末行）或运行停住需要恢复时才用。
+它调用本文的准入生成器、审查预检、启动前体检和驾驶员 `status`，写出 `run.json`、`POLICY.json`、`workflow.json`、`review.json`、已切到 `resume` 的 `PLAN.json` 和待填的答案骨架，最后打印后续每一步的确切命令。骨架里要会话下的结论都是尖括号占位，留着时驾驶员退出 2；逐条要求清单只在宿主以它为准时才列进 `develop.json`（`verification:"auto"`，或有必验条款且闸门关闭）；`precheck` 下在验证请求里作答。完成标准：输出含「基线已冻结」。不带参数运行看全部选项与各取值的后果；规格未批准、预检未过或体检有 error 时它不建运行。下文的字段说明只在它覆盖不到（见其用法末行）或运行停住需要恢复时才用。
 
 `PLAN.json` 与 cm-fix 驾驶员一样，以自身目录解析相对路径；填写 `config`（已批准的运行定义）、
 `mode`、当前真实 `hostContext`、`runtime`、`controlConfig`（相对 PLAN 的 policy 路径）、

@@ -83,6 +83,13 @@ test('one command leaves a run the real driver takes from frozen baseline to an 
   const review=fs.readFileSync(path.join(f.specsDir,'.reviews','work-T-001-r1.md'),'utf8');
   assert.match(review,/^verdict: approved$/m);
   assert.match(fs.readFileSync(path.join(f.specsDir,'1.work/tasks.md'),'utf8'),/- \[x\] T-001/);
+
+  // 防回归（审查 r2）：同一任务再跑一次必然撞上已有存档；以前留下一份 create 的 PLAN 并让人跑必然失败的 status。
+  const again=path.join(f.root,'second run');
+  const repeated=spawnSync(process.execPath,[QUICKSTART,...f.base.map((value,index)=>f.base[index-1]==='--run-dir'?again:value),'--qa','disabled'],{encoding:'utf8',env:f.env});
+  assert.equal(repeated.status,2);
+  assert.match(repeated.stderr,/运行 quickstart-run-1 已有存档.*本次什么都没建.*回到建它的运行目录/);
+  assert.deepEqual(fs.readdirSync(again),[]);
 });
 
 test('the default asks for the verification answer through a private exchange and points at the self-ending watch',t=>{
@@ -142,9 +149,11 @@ test('options that shape the plan and the skeletons reach them, and a config the
     ['a duplicate check id',['--check',`syntax=${JSON.stringify(['true'])}`],/检查命令/],
     ['a check id with a space',['--check',`my tests=${JSON.stringify(['true'])}`],/检查命令/],
     ['an incomplete QA environment',['--qa-environment',JSON.stringify({kind:'library'})],/--qa-environment 要恰好四项/],
-    ['a mismatched QA carrier',['--qa-environment',JSON.stringify({kind:'library',carrier:'browser',target:'x',scope:'local'})],/--qa-environment 要恰好四项/]]){
+    ['a mismatched QA carrier',['--qa-environment',JSON.stringify({kind:'library',carrier:'browser',target:'x',scope:'local'})],/--qa-environment 要恰好四项/],
+    ['a reviewer provider other than the runtime',['--external-provider','claude'],/要与 --runtime 相同/]]){
     f=fixture(t);
-    run=f.start('--qa',extra[0]==='--qa-environment'?'run':'disabled',...extra);
+    const args=extra[0]==='--external-provider'?f.base.filter((value,index)=>value!=='--review-model'&&f.base[index-1]!=='--review-model'):f.base;
+    run=spawnSync(process.execPath,[QUICKSTART,...args,'--qa',extra[0]==='--qa-environment'?'run':'disabled',...extra],{encoding:'utf8',env:f.env,timeout:120000});
     assert.equal(run.status,2,`${label}: ${run.stderr}`);
     assert.match(run.stderr,pattern,label);
     assert.equal(fs.existsSync(path.join(f.runDir,'PLAN.json')),false,label);

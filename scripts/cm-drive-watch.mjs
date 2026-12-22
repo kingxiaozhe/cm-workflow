@@ -23,17 +23,17 @@ function parse(argv){
   }
   return options.output&&options.plan?options:null;
 }
-// A driver for this plan: a *-drive.mjs command line whose --plan value is this very path
-// (absolute, or with links resolved), not a longer path that starts with it. A relative
-// --plan on the driver is not matched: it could be any run's, and the watch then says so.
+// A driver for this plan: a *-drive.mjs command line whose --plan value, wherever it sits,
+// is this very path (absolute, or with links resolved), not a longer path that starts with it.
+// A relative --plan on the driver is not matched: it could be any run's, and the watch then says so.
 export function driverAlive(plan,{self=process.pid,list=()=>execFileSync('ps',['-axo','pid=,command='],{encoding:'utf8'})}={}){
   const names=new Set([path.resolve(plan)]);
   try{names.add(fs.realpathSync(plan));}catch{}
   const literal=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  const named=[...names].map(name=>new RegExp(`-drive\\.mjs["']?\\s+--plan[\\s=]["']?${literal(name)}["']?(\\s|$)`));
+  const named=[...names].map(name=>new RegExp(`\\s--plan[\\s=]["']?${literal(name)}["']?(\\s|$)`));
   return list().split('\n').some(row=>{
     const match=/^\s*(\d+)\s+(.*)$/.exec(row);
-    return match&&Number(match[1])!==self&&named.some(pattern=>pattern.test(match[2]));
+    return match&&Number(match[1])!==self&&/-drive\.mjs["']?(\s|$)/.test(match[2])&&named.some(pattern=>pattern.test(match[2]));
   });
 }
 
