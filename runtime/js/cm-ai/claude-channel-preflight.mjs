@@ -6,7 +6,7 @@
 // No sandbox, no forwarding, no grant. The receipt keeps no prompt, answer, stderr or credential.
 import {spawn} from 'node:child_process';
 import {VERIFICATION_TOOLS} from '../cm-fix/review-verification-contract.mjs';
-import {claudeReviewArgs,claudeEnvironment} from './worker-claude.mjs';
+import {claudeReviewArgs,claudeReviewEnvironment} from './worker-claude.mjs';
 import {createClaudeModelMarkerDetector} from './claude-tool-preview.mjs';
 import {ownedProcessCleanup} from './owned-process-cleanup.mjs';
 
@@ -39,7 +39,7 @@ export async function previewClaudeChannel({cwd,model,effort,cli,fingerprint,spa
   let modelMarker=null,spawnFailed=false,timedOut=false,earlyStop=null,cleanupFailed=false,exitCode=null,exitSignal=null;
   await new Promise(resolve=>{
     let child;
-    try{child=spawnProcess(cli,args,{cwd:verificationTransport?.cwd??cwd,env:claudeEnvironment(),
+    try{child=spawnProcess(cli,args,{cwd:verificationTransport?.cwd??cwd,env:claudeReviewEnvironment(),
       stdio:['pipe','pipe','pipe'],detached:true});}
     catch{spawnFailed=true;resolve();return;}
     let settled=false,buffer='',bytes=0;

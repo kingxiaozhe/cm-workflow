@@ -124,6 +124,47 @@ test('probe accepts only empty tools or one internal StructuredOutput tool',
     }
   });
 
+// 防回归（2026-12-22，Claude CLI 2.1.353）：命令行默认在每个请求里加一个 DeferredToolPlaceholder 工具，
+// 严格探测每次都不过，会话只好改用证据较弱的 channel 重做。审查进程关掉按需加载工具后请求里只剩 StructuredOutput。
+test('a CLI that keeps on-demand tool loading on is still refused; the reviewer environment switches it off',
+  {skip:process.platform!=='darwin'},async()=>{
+    // Stands in for the CLI: the placeholder goes out unless the variable is the literal string "false".
+    const source=`let input='';process.stdin.on('data',s=>input+=s);process.stdin.on('end',async()=>{
+      const tools=[...(process.env.ENABLE_TOOL_SEARCH==='false'?[]:[{name:'DeferredToolPlaceholder',defer_loading:true}]),{name:'StructuredOutput'}];
+      const response=await fetch(process.env.ANTHROPIC_BASE_URL+'/v1/messages',{method:'POST',
+        headers:{'x-api-key':'cm-synthetic-local-probe'},
+        body:JSON.stringify({model:'fixture',messages:[{role:'user',content:input}],tools})});
+      await response.text();process.exit(1);
+    });`;
+    const probe=change=>previewClaudeTools({cwd:process.cwd(),model:'fixture',
+      spawnProcess:(command,args,options)=>spawn(command,[...args.slice(0,2),process.execPath,'-e',source],{...options,env:change(options.env)})});
+    const asLaunched=await probe(env=>env);
+    assert.equal(asLaunched.preflight.passed,true);
+    assert.equal(asLaunched.preflight.request_checks[0].tools_allowed,true);
+    const withoutSwitch=await probe(({ENABLE_TOOL_SEARCH:_,...env})=>env);
+    assert.equal(withoutSwitch.preflight.passed,false);
+    assert.equal(withoutSwitch.preflight.request_checks[0].tools_allowed,false);
+  });
+
+// 防回归（2026-12-22，Claude CLI 2.1.353）：探测以 400 拒绝时，命令行会减少 beta 特性把同一请求重发，
+// 停止信号生效前最多发出 4 个，超过允许的 2 个，严格探测每次都不过。
+test('the probe stops a CLI that resends a refused request without drawing those resends',
+  {skip:process.platform!=='darwin'},async()=>{
+    // Stands in for the CLI: a 400 is sent again three more times, a server error is not (retries are off).
+    // SIGTERM is ignored so every resend is observed instead of racing the probe's stop.
+    const source=`process.on('SIGTERM',()=>{});let input='';process.stdin.on('data',s=>input+=s);process.stdin.on('end',async()=>{
+      const post=()=>fetch(process.env.ANTHROPIC_BASE_URL+'/v1/messages',{method:'POST',headers:{'x-api-key':'cm-synthetic-local-probe'},
+        body:JSON.stringify({model:'fixture',messages:[{role:'user',content:input}],tools:[{name:'StructuredOutput'}]})});
+      const first=await post();await first.text();
+      if(first.status===400)for(let i=0;i<3;i++)await(await post()).text();
+      process.exit(1);
+    });`;
+    const {preflight}=await previewClaudeTools({cwd:process.cwd(),model:'fixture',
+      spawnProcess:(command,args,options)=>spawn(command,[...args.slice(0,2),process.execPath,'-e',source],options)});
+    assert.equal(preflight.message_requests,1);
+    assert.equal(preflight.passed,true);
+  });
+
 test('probe accepts at most two compliant requests and validates every request',
   {skip:process.platform!=='darwin'},async t=>{
     const empty={model:'fixture',tools:[]};
