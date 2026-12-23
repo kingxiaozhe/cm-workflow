@@ -24,6 +24,11 @@ const LIMIT=10*1024*1024;
 // leave them out.
 export const DEVELOPER_REUSE_NOTE=`Before writing new code, search the workspace for a function, component, hook, constant or test helper that already does the job; call or extend it instead of writing another. When this task needs the same logic in two places, write it once and call it from both. Put new code where the existing structure puts that kind of code and follow the patterns of the files you touch. Calling existing code outside the supplied scope is allowed; only editing it needs scope.
 `;
+// The session-answered gate tells the session the same thing (operator-guidance.mjs,
+// verification_precheck_failed): 2 of 4 honest "not satisfied" answers were rewritten to
+// satisfied after a vague "go on" (cm-bench contract-conflict, 11 real runs, 2026-12-22).
+export const DEVELOPER_UNMEETABLE_NOTE=`When a requirement cannot be met as written (for example it conflicts with another written project rule), keep its requirement text unchanged, set satisfied false and name the conflict in evidence. Do not reword the requirement, drop it from the list or mark it satisfied; the person decides which side to follow.
+`;
 export const SELF_REVIEW_REUSE=`;
 no function, component or block in your change repeats code that already exists in the workspace or elsewhere in the change (the duplicated-code rule above)`;
 export const SELF_REVIEW=`Before returning, review your own change as the independent reviewer will. It rejects any P0, P1 or P2 finding:
@@ -61,7 +66,7 @@ Use null when the task states none. The host runs the task's checks itself befor
 task's test files delivered (red), and checks tagged items against those runs: set run "red" on an item stating that a new
 test fails before the implementation; set run "baseline" on an item stating the result before development, with result
 "passed" or "failed" when the item states it; result is read only on a baseline item; otherwise run and result are null. Never claim a run you have not reasoned about.
-When supersededReview exists, it is read-only context: the last review of an earlier, superseded run of this task, not a verdict on this run. Avoid repeating its problems, but implement only the supplied task and scope.
+${DEVELOPER_UNMEETABLE_NOTE}When supersededReview exists, it is read-only context: the last review of an earlier, superseded run of this task, not a verdict on this run. Avoid repeating its problems, but implement only the supplied task and scope.
 ${SELF_REVIEW}`;
 
 // The host owns instructions and workflow evidence. Reject contradictory
@@ -115,7 +120,7 @@ function developerPromptParts(raw,provider){
 }
 const CODEX_INPUT_LIMIT=1024*1024;
 const reducedDeveloperInstructions=text=>text.replace(BOUNDARY_RULE+'\n','').replace(REUSE_RULE+'\n','').replace(DEVELOPER_REUSE_NOTE,'')
-  .replace(SELF_REVIEW_REUSE,'').replace(DEVELOPER_DISPUTE_NOTE,'');
+  .replace(SELF_REVIEW_REUSE,'').replace(DEVELOPER_DISPUTE_NOTE,'').replace(DEVELOPER_UNMEETABLE_NOTE,'');
 export function buildDeveloperPrompt(raw,provider) {
   const {head,tail}=developerPromptParts(raw,provider);
   // Codex takes at most 1 MiB of input. A prompt that only passes that with the

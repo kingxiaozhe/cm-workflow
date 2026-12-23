@@ -131,6 +131,32 @@ def fail(message: str, failures: list[str]) -> None:
     failures.append(message)
 
 
+# Release checklist places that repeat VERSION outside the manifests (docs/next-steps.md).
+# 0.16.0-0.16.2 shipped with the README "最近更新" section still describing 0.15.5.
+# every=True checks each occurrence (a second, stale pinned command must not slip by);
+# every=False checks only the first match, where older entries legitimately follow.
+VERSION_MENTIONS = (
+    ("README.md", r"npx @aibyzero/cm-workflow@(\d[^\s`]*) install", "a pinned install command", True),
+    ("README.md", r"^## 最近更新\n+\*\*([^*\n]+)\*\*", "the first version under「最近更新」", False),
+    ("docs/installation.md", r"npx @aibyzero/cm-workflow@(\d[^\s`]*) install", "a pinned install command", True),
+    ("CHANGELOG.md", r"^## (\d+\.\d+\.\d+\S*)", "the newest version heading", False),
+)
+
+
+def check_version_mentions(version: str, failures: list[str]) -> None:
+    for relative, pattern, label, every in VERSION_MENTIONS:
+        try:
+            text = (ROOT / relative).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            fail(f"{relative} is not readable: {error}", failures)
+            continue
+        found = re.findall(pattern, text, re.MULTILINE)
+        if not found:
+            fail(f"{relative}: {label} was not found; keep it so VERSION {version} can be checked against it", failures)
+        for other in sorted(set(found if every else found[:1]) - {version}):
+            fail(f"{relative}: {label} says {other}, VERSION says {version}; update {relative} to {version}", failures)
+
+
 def frontmatter(path: Path) -> dict[str, str]:
     lines = path.read_text(encoding="utf-8").splitlines()
     if not lines or lines[0] != "---":
@@ -178,6 +204,7 @@ def main() -> int:
         fail("Pi package name must be @aibyzero/cm-workflow", failures)
     if package.get("version") != version:
         fail(f"Pi package version {package.get('version')} != VERSION {version}", failures)
+    check_version_mentions(version, failures)
     keywords = package.get("keywords", [])
     if not isinstance(keywords, list) or "pi-package" not in keywords:
         fail("Pi package keywords must include pi-package", failures)

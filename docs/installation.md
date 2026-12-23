@@ -226,7 +226,7 @@ node ~/.claude/scripts/cm-pretool-guard.mjs lease clear --project ~/projects/app
 
 `--tasks-file` 读取该任务的 `- 范围:`；没写范围或写了「串行」会报错，不会建出空清单。也可以用 `--allow src/a.js src/b.js` 直接列文件。规格目录在项目内时，用 `--tasks-file` 建的租约会同时放行其中的证据文件：`.reviews/` 下的文件和规格目录顶层的文件（如 `.cm-status.json`、`METRICS.md`）；各功能目录里的规格正文和审批文件仍然拦。用 `--allow` 建的租约没有这项放行。
 
-租约生效期间，模型直接运行 `lease set`、`lease clear`、`disable`，或用 `rm`、`unlink`、`mv` 删除、移走租约和账本，都会被拒；换成护栏认不出的写法（如 `bash -c "…"`、`find … -delete`）仍可能绕开，见下文「保证边界」。需要时由你在自己的终端里执行，终端命令不经过护栏。
+租约生效期间，模型直接运行 `lease set`、`lease clear`、`disable`，或用 `rm`、`unlink`、`mv` 删除、移走租约和账本，都会被拒；删除账本所在的整个目录、用通配符删除租约目录不在其内，换成护栏认不出的写法（如 `bash -c "…"`、`find … -delete`）也仍可能绕开，见下文「保证边界」。需要时由你在自己的终端里执行，终端命令不经过护栏。
 
 **Antigravity（实验性，未实机验证，可能完全不起作用）**：`print-antigravity` 只打印片段，不写文件。把它合并进项目的 `.agents/hooks.json` 或全局的 `~/.gemini/config/hooks.json`（格式见 [Antigravity 钩子文档](https://antigravity.google/docs/hooks)）。片段只按该文档编写；启用后先试一次越界写入，确认会被拦下再依赖它。
 
