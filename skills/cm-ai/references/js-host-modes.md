@@ -15,7 +15,7 @@ v2 新运行使用 `--control-config POLICY.json`，恢复保持同一策略；�
 
 单任务、批次和修复的外部 CLI 可显式启用[按 provider 的单组模型配置](../../../docs/external-models.md)：
 宿主会话保持当前模型，外部调用共用 provider pair，独立审查仍需新上下文。cm-ai 在本次已确认的发送范围内常规两轮直接推进；cm-fix 保留原审查参数合同。
-外部模型/执行策略的未知调用禁止直接 abandon／重派，恢复只读原快照。v2 只在有真实可对账回执时按 R 携带固定 wire target 执行 reconcile_review；status 给出 `pendingAction: abandon_review`（审查进程已证明退出、没有最终消息、没有回执）时按 R 显式放弃后 advance 重派；两者都没有则保留 unknown，按 reason 交维护者，不换 provider、切 legacy 或走未开放的 supersede。R/Q 的一般重试不能覆盖这个限制。
+外部模型/执行策略的未知调用禁止直接 abandon／重派，恢复只读原快照。v2 只在有真实可对账回执时按 R 携带固定 wire target 执行 reconcile_review；status 给出 `pendingAction: abandon_review`（审查进程已证明退出、没有最终消息、没有回执）时按 R 显式放弃后 advance 重派；两者都没有则保留 unknown，按 reason 交维护者，不换 provider、切 legacy 或用 supersede 绕过。R/Q 的一般重试不能覆盖这个限制。
 
 ## bootstrap 规范任务用单步驾驶员
 

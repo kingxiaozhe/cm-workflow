@@ -280,9 +280,9 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 
 ### 第三次受控审查（试点）
 
-新版（control policy v2）单任务、当前会话开发、未受保护、单代码根的运行，与一次 a2 开发续次一样不需要创建时开关：
-是否可用由运行历史推导。批次成员（按批次固定的 `task-` 运行号识别，两代成员都算）、旧入口、provider/外部模型、
-范围追加或开发续次之后都不提供。
+只有同时满足这些条件的新版（control policy v2）单任务运行才提供：当前会话开发、`bootstrap:"disabled"` 且没有 bootstrap 配置、
+未受保护、单代码根、没有外部模型、没有执行策略。它与一次 a2 开发续次一样不需要创建时开关，是否可用由运行历史推导。
+批次成员（按批次固定的 `task-` 运行号识别，两代成员都算）、旧入口、provider 开发都不提供；做过范围追加或开发续次的运行也不再提供。
 两轮独立审查都要求修改、停在 `blocked/review_limit` 后，先读决策卡（`reviewLimitCard`）。续审只修实现，审查仍以已批准规格为准；意见指向规格本身时改走决策卡 `spec_change`（先规格变更再重开）；升级前停在 `review_limit` 的旧运行也显示这条只读指引，不改状态或授权。用户批准续审后，
 把原 `status.launchControlTarget` 保存为文件，以原配置 `serve --mode resume --expected-control FILE
 --review-continuation --review-continuation-reason REASON` 启动一次。原因须为非空单行（最多 500 UTF-8 字节）。

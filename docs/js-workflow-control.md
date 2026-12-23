@@ -15,9 +15,9 @@
 导出的库函数默认保持原返回字段和报错，不核对这份清单；JS runner、cm-fix、cm-refactor
 使用各自审查包基线，宿主和驾驶员行为不受影响。
 
-cm-ai 第二轮审查未过：新版（control v2）单任务、当前会话开发、单代码根的运行停在 `review_limit` 时，有每任务一次的「第三次受控审查」，
-经显式授权或由策略 `reviewContinuation:"auto"` 自动授权，见 [控制策略 v2](cm-control-policy-v2.md#第三次受控审查试点)；
-停在 `review_blocked` 的运行、批次成员、旧协议（legacy）、provider／外部模型、bootstrap 和受保护运行没有。人工补正和 v2 受控补正只适用于没有 JS 运行存档的兼容任务，不能用来完成 cm-ai run。
+cm-ai 第二轮审查未过：符合条件的 v2 单任务运行停在 `review_limit` 时，有每任务最多一次的「第三次受控审查」，
+经显式授权或由策略 `reviewContinuation:"auto"` 自动授权，完整条件见 [控制策略 v2](cm-control-policy-v2.md#第三次受控审查试点)；
+停在 `review_blocked` 的运行、批次成员和旧协议（legacy）运行没有。人工补正和 v2 受控补正只适用于没有 JS 运行存档的兼容任务，不能用来完成 cm-ai run。
 
 下文原 `cm-ai` 能力开关和请求 `version:1` 示例用于未启用 v2 的旧运行、旧 PLAN 或原进程内接线。
 cm-ai 新旧入口均直接审查，不再使用逐轮审查参数。v2 使用上方文档中的策略与固定恢复目标。

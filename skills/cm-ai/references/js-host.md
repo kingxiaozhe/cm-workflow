@@ -423,8 +423,8 @@ JS 返回阻断、待授权、失败、取消、unknown 或补正要求时，报
 只有原 finalizer 的 run_done 且本次必需业务证据齐备，才报告该运行完成；报告该运行完成时先按 N8 §3.5
 做复盘提示（只读 `status`，不运行、不安装作者技能）并写出 `🔁 复盘` 行，再照 N8「输出总结」最后三行给出会话边界结论。
 整批结束同样处理一次；单个 task 完成不做。
-cm-ai 第二轮审查未过：新版（control v2）单任务、当前会话开发、单代码根的运行停在 `review_limit` 时，有每任务一次的「第三次受控审查」（见 `docs/cm-control-policy-v2.md`）；
-停在 `review_blocked` 的运行、批次成员、旧协议（legacy）、provider／外部模型、bootstrap 和受保护运行没有。人工补正和 v2 受控补正只适用于没有 JS 运行存档的兼容任务，不能用来完成 cm-ai run；JS journal/run/unknown 证据禁止兼容 writer，不删证据或手改状态绕过。
+cm-ai 第二轮审查未过：符合条件的 v2 单任务运行停在 `review_limit` 时，有每任务最多一次的「第三次受控审查」，完整条件见 `docs/cm-control-policy-v2.md`
+「第三次受控审查」；停在 `review_blocked` 的运行、批次成员和旧协议（legacy）运行没有。人工补正和 v2 受控补正只适用于没有 JS 运行存档的兼容任务，不能用来完成 cm-ai run；JS journal/run/unknown 证据禁止兼容 writer，不删证据或手改状态绕过。
 目前 CLI 有本地真实工具与合成 reviewer 组合证据，没有完整真实双宿主业务验收。
 本参考已接单/批双端源入口，但不证明已安装 Skill 已加载、真实模型Review或完整双宿主验收。
 普通布局权限、完整 N6 修复/重测、bootstrap、度量与其他入口的业务迁移仍按当前证据报告。

@@ -57,7 +57,7 @@
 
 不满足 1 级的任何改动，包括：改需求或验收标准、改设计、删或弱化用例、改视觉基准、作废任务。
 
-例外：常设授权开着、且变更提案通过 `cm-autonomy.mjs check-proposal`（不改需求、不减弱验收）时，由常设授权批准，不等回复「开始」。见 `skills/cm-prd/references/js-change-recovery.md`「一次确认」。
+例外：常设授权开着、且变更提案通过 `cm-autonomy.mjs check-proposal`（不改需求、不增删功能、不减弱验收）时，由常设授权批准，不等回复「开始」。见 `skills/cm-prd/references/js-change-recovery.md`「一次确认」。
 
 ## 授权从哪来
 
