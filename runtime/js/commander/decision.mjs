@@ -24,7 +24,7 @@ const decide=(decision,needsApproval,why,steps,candidates=[])=>({decision,
 export function decideRecovery({state=null,code=null,pending=null,verified=true}={}){
   if(!verified)return decide('read_status',false,'本版本回放不了这条运行的记录，状态未校验',[]);
   if(pending)return decide('wait',false,`记录里有未结的 ${pending}，可能仍在执行`,['确认执行它的宿主或会话是否还在；还在就等，不重派']);
-  if(code==='spec_drift')return decide('spec_change',true,'已批准规格被改动，运行被挡住',['规格改动需用户确认：还原，或重新批准后按 status 给出的换绑出口处理']);
+  if(code==='spec_drift')return decide('spec_change',true,'已批准规格被改动，运行被挡住',['规格改动需用户确认：还原，或重新批准后按 status 给出的出口处理']);
   if(code==='protected_scope')return decide('human_sync',true,'scope 含受保护路径，开发不能写它',['由用户走人工通道同步受保护文件，再把它移出 scope']);
   if(DEFECT.has(code)||state==='unknown')return decide('escalate',true,`${code??state} 不是靠重试能解决的，可能是工作流缺陷`,
     ['保留原运行与记录，交维护者排查；不重派、不改写历史']);

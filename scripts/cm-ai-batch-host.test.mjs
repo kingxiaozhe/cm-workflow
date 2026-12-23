@@ -573,6 +573,7 @@ test('Q24 batch host recovers a serial member stopped at develop_redo and contin
     for(const [flag,code] of [['--revise-qa-config','batch_qa_revision_unavailable'],['--rebind-spec-material','batch_spec_rebind_unavailable']]){
       const unsupported=spawnSync(process.execPath,[cli,...f.args,flag,'x'],{env:f.env,encoding:'utf8',timeout:5000});
       assert.equal(unsupported.status,1);assert.match(unsupported.stderr,new RegExp(code));assert.match(unsupported.stderr,/出口/);
+      if(code==='batch_spec_rebind_unavailable')assert.match(unsupported.stderr,/去掉这两个参数重新启动批次宿主，按 advance 返回的该成员 reason 处理.*尚未进入合并的并行成员会在这次 advance 被批次改排/);
     }
     const recovered=await execute(f,{args:['--allow-develop-redo','1.work/T-001'],
       operations:[redo,{operation:'advance',requestId:'advance'}]});
