@@ -313,6 +313,8 @@ test(`closeout real driver completes the original workflow with ${mode}`,t=>{
   assert.equal(result.state,'run_done',JSON.stringify(result));
   // The real driver prints the session-boundary verdict itself at run_done.
   assert.match(last.stderr,/会话边界：换新会话。\n新会话里运行：无，1\.work 的任务已全部完成/);
+  // The time bill read from the run's real log rows ends the same block.
+  assert.match(last.stderr,/本运行收尾：.*\n耗时｜准备与读规则：无记录\n耗时｜写代码与跑检查：.*秒.*\n耗时｜审查与打回返工：.*审查 1 次/);
   // run_done writes this run's handoff over the previous one and names it in the verdict.
   assert.match(last.stderr,/交接摘要：\S*\/\.reviews\/session-handoff\.md（/);
   const written=fs.readFileSync(handoff,'utf8');

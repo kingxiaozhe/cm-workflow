@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {cmAiSessionBoundary,cmFixSessionBoundary,openTasks} from '../runtime/js/session-boundary.mjs';
+import {closeoutTimeLines} from '../runtime/js/run-analysis.mjs';
 import {handoffPath,printHandoff,readHandoff,writeHandoff} from '../runtime/js/session-handoff.mjs';
 
 const specs=t=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'cm-boundary-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -167,4 +168,65 @@ test('reading refuses a linked .reviews directory and a hard-linked handoff, wit
   fs.rmSync(path.join(root,'.reviews'));fs.mkdirSync(path.join(root,'.reviews'));
   fs.linkSync(path.join(outside,'session-handoff.md'),handoffPath(root));
   assert.throws(()=>readHandoff(root),{code:'handoff_invalid'});
+});
+
+// Closeout time bill: three lines after the completion summary, from the run log only.
+const LOG='运行日志.jsonl',at=time=>`2026-01-01T${time}Z`;
+const logRow=(time,extra)=>({run_id:'run-7',workflow:'cm-ai',feature:'1.slug',task:'T-002',attempt:1,at:at(time),...extra});
+const step=(id,stage,start,end,attempt=1)=>[
+  logRow(start,{event:'progress',phase:'start',operation_id:id,phase_name:stage,attempt}),
+  ...(end?[logRow(end,{event:'progress',phase:'complete',operation_id:id,phase_name:stage,attempt,outcome:'returned'})]:[])];
+const handed=(time,kind,attempt=1)=>logRow(time,{event:'session_handoff',phase:'handed_over',work_kind:kind,attempt});
+const summary=version=>({version,binding:{identity,feature:'1.slug'},task:{status:'completed',review:{status:'passed'}},
+  feature:{status:'passed',tasks:{total:1,completed:1,open:[]},qa:{status:'passed'}},
+  project:{status:'completed',totalFeatures:1,completedFeatures:1,pendingTasks:0},run:{status:'finalized'}});
+const closeout=(root,version=1)=>cmAiSessionBoundary({workflow:'cm-ai',state:'run_done',completion:summary(version)},
+  {specsDir:root,feature:'1.slug',identity,write:()=>'handoff'}).split('\n');
+const writeLog=(root,rows)=>fs.writeFileSync(path.join(root,LOG),rows.map(row=>JSON.stringify(row)+'\n').join(''));
+const reworked=[handed('08:00:00','develop'),...step('d1','developing','08:10:00','08:10:00'),...step('c1','checking','08:10:00','08:12:05'),
+  ...step('r1','review_starting','08:12:05','08:20:05'),handed('08:20:05','revision',2),
+  ...step('d2','developing','08:25:05','08:25:05',2),...step('c2','checking','08:25:05','08:27:05',2),...step('r2','review_starting','08:27:05','09:30:05',2)];
+
+test('closeout appends three time lines: preparation is not recorded, rework is counted apart from the first round',t=>{
+  const root=specs(t);writeLog(root,[...reworked,...step('other','checking','10:00:00','11:00:00').map(row=>({...row,run_id:'run-8'}))]);
+  const before=fs.readFileSync(path.join(root,LOG)),shown=closeout(root);
+  assert.deepEqual(shown.slice(-3),['耗时｜准备与读规则：无记录','耗时｜写代码与跑检查：12 分 5 秒（含会话停下等人的时间）',
+    '耗时｜审查与打回返工：1 小时 18 分（审查 2 次）；QA 和收尾不在这三行内']);
+  assert.match(shown.at(-4),/^本运行收尾：/,'the bill follows the completion summary');
+  assert.deepEqual(fs.readFileSync(path.join(root,LOG)),before);assert.deepEqual(fs.readdirSync(root).sort(),['1.slug',LOG].sort());
+});
+
+test('a part without timed steps says so; steps without both times are counted, never estimated',t=>{
+  const root=specs(t);writeLog(root,[...step('c1','checking','08:00:00','08:00:40'),...step('r1','review_starting','08:01:00')]);
+  assert.deepEqual(closeoutTimeLines({specs:root,runId:'run-7'}),['耗时｜准备与读规则：无记录',
+    '耗时｜写代码与跑检查：40 秒（如果代码是在当前会话里写的，首轮写代码的时间没有记录，未计入）',
+    '耗时｜审查与打回返工：无记录（另有 1 步缺起止时间，未计入）；QA 和收尾不在这三行内']);
+  writeLog(root,[...step('r1','review_starting','08:00:00','08:00:00'),handed('08:01:00','develop')]);
+  assert.deepEqual(closeoutTimeLines({specs:root,runId:'run-7'}).slice(1),['耗时｜写代码与跑检查：无记录（另有 1 步缺起止时间，未计入）',
+    '耗时｜审查与打回返工：不到 1 秒（审查 1 次）；QA 和收尾不在这三行内']);
+});
+
+test('overlapping steps are counted once',t=>{
+  const root=specs(t);writeLog(root,[...step('a','checking','08:00:00','08:01:00'),...step('b','verifying','08:00:30','08:01:30')]);
+  assert.match(closeoutTimeLines({specs:root,runId:'run-7'})[1],/：1 分 30 秒（/);
+});
+
+test('the summary prints unchanged when the log is missing, damaged, changes while read, or has no timed step',t=>{
+  const root=specs(t),plain=closeout(root);assert.match(plain.at(-1),/^本运行收尾：/);
+  writeLog(root,[handed('08:00:00','develop')]);assert.deepEqual(closeout(root),plain);
+  writeLog(root,step('other','checking','10:00:00','11:00:00').map(row=>({...row,run_id:'run-8'})));assert.deepEqual(closeout(root),plain);
+  fs.writeFileSync(path.join(root,LOG),'not json\n');assert.deepEqual(closeout(root),plain);
+  writeLog(root,reworked);assert.equal(closeout(root).length,plain.length+3);
+  const read=fs.readSync;let changed=false;
+  fs.readSync=(...args)=>{const size=read(...args);if(!changed){changed=true;fs.appendFileSync(path.join(root,LOG),'{}\n');}return size;};
+  try{assert.deepEqual(closeout(root),plain);}finally{fs.readSync=read;}
+  assert(changed);
+});
+
+test('no bill without a version 1 summary or a run id, and none of it starts a process',t=>{
+  const root=specs(t);writeLog(root,reworked);
+  assert.doesNotMatch(closeout(root,2).join('\n'),/耗时｜/);
+  assert.deepEqual(closeoutTimeLines({specs:root}),[]);
+  const saved=process.env.PATH;process.env.PATH='';
+  try{assert.equal(closeoutTimeLines({specs:root,runId:'run-7'}).length,3);}finally{process.env.PATH=saved;}
 });
