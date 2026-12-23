@@ -51,6 +51,7 @@ test('every pointer to a spec change runs the amendment tiers before asking the 
 test('a blocked delivery gate names the exit for a requirement that cannot be met',()=>{
   const phrases=['某条要求与项目其他明文约定冲突、确实无法照做时','该条保持原文并照实答未满足','不改写条款',
     '不凭「继续」这类笼统回复改答已满足','向用户说明冲突','由用户明确决定照哪一边','照原要求做：改好交付后同样恢复',
+    '要改项目约定或扩任务范围才能照做的，同样算改要求',
     '用户明确决定后才改规格并重新批准','本任务的规格内容一变','不能换绑','不能直接 advance','按 status 给出的 spec_drift 出口处理',
     '取消本运行、重开新运行重做本任务','事先向用户说明这一代价'];
   for(const options of [{},{protocol:'v2'},{protocol:'v2',surface:'batch'}]){
@@ -76,6 +77,13 @@ test('a blocked delivery gate names the exit for a requirement that cannot be me
     assert.match(text,name.includes('docs/')?/\*\*做不到的条款由用户定，不改答。\*\*/:/「做不到的条款由用户定，不改答」/,name);
     assert.match(text,/由用户明确决定照哪一边/,name);
     assert.match(text,/本运行不能(换绑、也不能)?直接 `advance`/,name);
+    // Each sentence of the rule is pinned: deleting any one of them used to leave this test green.
+    const sentences=name.includes('docs/')?['不改写这条的 `requirement`，也不凭用户「继续」「接着做」这类笼统回复改答 `true`',
+      '- **照原要求做**：改好交付后恢复原运行、`advance`，重答闸门。','要改项目约定或扩任务范围才能照做的，同样算改要求','`develop_out_of_scope`',
+      '- **改要求**：用户明确决定后才改规格并重新批准。','条款确实做不到时的出口同上节「做不到的条款由用户定，不改答」：开发结果里该条照实写未满足',
+      '该条保持原文并答 `satisfied:false`','多数情况要 `cancel` 本运行、重开新运行重做本任务，事先向用户说明这一代价','或被独立审查以违反约定打回']
+      :['照实答未满足，不改写条款、不凭笼统的「继续」改答已满足'];
+    for(const sentence of sentences)assert.ok(text.includes(sentence),`${name} 缺少：${sentence}`);
     assert.doesNotMatch(text,/规格生效后恢复原运行|出口是先 `cm-spec-amend\.mjs inspect` 分级改规格/,name);
   }
   // Only this code carries the extra exit; the other delivery blocks keep the single resume sentence.

@@ -86,7 +86,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
   // need a specification-excluded condition at P3 and the reviewer was told about the
   // approved requirements text (requirementsExcerpt), and again when the second round was told to
   // report unnamed input variants as P3 scope questions (VARIANT_NOTE), and again when a copy of code the package
-  // itself shows became a P2 finding and the developer was told to search before writing (REUSE_RULE); receipt and schema bytes are unchanged.
+  // itself shows became a P2 finding and the developer was told to search before writing (REUSE_RULE),
+  // and again for the developer prompt only when it was told that a requirement that cannot be met stays as written and unsatisfied
+  // (DEVELOPER_UNMEETABLE_NOTE; review prompts and the fallback wording did not move); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -120,7 +122,7 @@ test('legacy review and developer presentation, schema and receipt have frozen b
       '6bf2b0486e4de8c239160cc8048cd1d8d41a99c66358b553a2253287f271e237');
   }
   assert.deepEqual(legacy,{review:[...review,...review],
-    developers:Array(2).fill('1a95a5c307f183d38b7269f421b45e59c4fcce0eed72301ed2dfd37009a77700'),
+    developers:Array(2).fill('d1aab5c0f610c5cd942c9adcacad2a36d5f23b690ae6c2a943c5b900f5c309da'),
     receipt:'3afd7ea6595f60b64b8c3a9c110fa99db03389fed771f343d89c6edbc8e1f275',
     schema:[
       'b0adb2dc6d67fe71fea5ca776194bed4d43daa74dd6151f25e33094b0519b988',
@@ -667,7 +669,8 @@ test('new developer prompt snapshot follows self review for Codex and Claude',()
     assert(prompt.indexOf('Review accounting v1:')>prompt.indexOf('When priorReview exists, resolve every finding'));
     const data=JSON.parse(prompt.split('<cm-developer-data-json>\n')[1]);
     assert.deepEqual(data,{identity:request.identity,...request.payload});
-    assert.equal(sha(prompt),'603ad5e685e90252f2d11646df09c8bf1cb6082d1cf88f1414c68ea8b7266115',provider);
+    // Re-pinned for DEVELOPER_UNMEETABLE_NOTE; the fallback hash above did not move.
+    assert.equal(sha(prompt),'118cb0eabcfd1493cd8ec0de87a966ff20cabea69900829d261d355d643d96ab',provider);
   }
 });
 

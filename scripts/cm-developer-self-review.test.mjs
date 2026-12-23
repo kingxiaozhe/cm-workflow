@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 // Load the runner first: it reaches the developer adapter through an import cycle.
 import '../runtime/js/cm-ai/task-runner.mjs';
 import fs from 'node:fs';
-import {SELF_REVIEW,DEVELOPER_REUSE_NOTE,SELF_REVIEW_REUSE,buildDeveloperPrompt,buildReducedDeveloperPrompt} from '../runtime/js/cm-ai/developer-adapter.mjs';
+import {SELF_REVIEW,DEVELOPER_REUSE_NOTE,SELF_REVIEW_REUSE,DEVELOPER_UNMEETABLE_NOTE,buildDeveloperPrompt,buildReducedDeveloperPrompt} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {VERDICT_RULES,REUSE_RULE} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 
@@ -50,6 +50,25 @@ test('duplicated code is a named verdict rule the developer sees, with its evide
   assert.ok(SELF_REVIEW.includes(SELF_REVIEW_REUSE),'and checks its own change against it before returning');
 });
 
+// The developer answers the delivery gate itself under verification:"auto"; the session-answered
+// gate carries the same rule in operator-guidance.mjs (verification_precheck_failed).
+test('developer prompt says a requirement that cannot be met stays as written and unsatisfied; the fallback omits it',()=>{
+  for(const provider of ['codex','claude']){
+    const raw=request({scope:['src/a.js'],requirements:[],priorReview:null});raw.provider=provider;
+    const {requestDigest,...body}=raw;const bound={...body,requestDigest:digest(body)};
+    const prompt=buildDeveloperPrompt(bound,provider);
+    assert.ok(prompt.includes(DEVELOPER_UNMEETABLE_NOTE),provider);
+    assert.ok(prompt.indexOf(DEVELOPER_UNMEETABLE_NOTE)<prompt.indexOf('<cm-developer-data-json>'),'before the data block');
+    // It closes the requirements instructions, where the developer is told how to fill satisfied and evidence.
+    assert.ok(prompt.includes('Never claim a run you have not reasoned about.\n'+DEVELOPER_UNMEETABLE_NOTE+'When supersededReview exists'),provider);
+    for(const phrase of ['cannot be met as written','keep its requirement text unchanged','set satisfied false','name the conflict in evidence',
+      'Do not reword the requirement, drop it from the list or mark it satisfied','the person decides which side to follow'])
+      assert.ok(DEVELOPER_UNMEETABLE_NOTE.includes(phrase),phrase);
+    const reduced=buildReducedDeveloperPrompt(bound,provider);
+    assert.ok(!reduced.includes('cannot be met as written'),provider+' fallback keeps its earlier bytes');
+    assert.ok(reduced.includes('Never claim a run you have not reasoned about.\nWhen supersededReview exists'),'the lines it was spliced between are adjacent again');
+  }
+});
 test('developer prompt asks for the workspace search before writing; the fallback wording keeps its earlier bytes',()=>{
   for(const provider of ['codex','claude']){
     const raw=request({scope:['src/a.js'],requirements:[],priorReview:null});raw.provider=provider;
