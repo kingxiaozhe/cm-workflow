@@ -408,11 +408,12 @@ export function closeoutTimeLines({specs,runId}){
       const shown=[...notes,...(session?['含会话停下等人的时间']:[]),...(missing?[`另有 ${missing} 步缺起止时间，未计入`]:[])];
       return `耗时｜${name}：${intervals.length?durationText(unionDuration(intervals)):'无记录'}${shown.length?`（${shown.join('；')}）`:''}`;
     };
-    // Only a returned call gave a verdict; failed, aborted or unfinished ones are named apart.
+    // The log shows only whether a review call returned, never whether it returned a
+    // verdict: a worker that could not start also returns, with a failed status.
     const returned=reviews.items.filter(item=>item.outcome==='returned').length,without=reviews.items.length-returned;
     return [line('准备与读规则',{intervals:[],missing:0}),
       line('写代码与跑检查',code,code.intervals.length&&!firstRoundTimed?['如果代码是在当前会话里写的，首轮写代码的时间没有记录，未计入']:[]),
-      line('审查与打回返工',rework,rework.intervals.length||without?[`审查 ${returned} 次${without?`，另有 ${without} 次没有结论`:''}`]:[])+'；QA 和收尾不在这三行内'];
+      line('审查与打回返工',rework,rework.intervals.length||without?[`审查调用返回 ${returned} 次${without?`，另有 ${without} 次没有返回`:''}`]:[])+'；QA 和收尾不在这三行内'];
   }catch{return [];}
 }
 export function runAnalysisLines(report){
