@@ -58,7 +58,10 @@ export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:task
 // - a parallel member stopped before its merge is rescheduled serially by the next
 //   advance (or stopped with the batch's own exits), so this text then only lands in
 //   the log row and WIP commit; one already in its merge is never rescheduled and
-//   this text is the batch result, so it still names the spec revert.
+//   this text is the batch result, so it still names the spec revert (or, halted,
+//   that no batch operation continues it);
+// - a parallel group's status carries no member reason, so the text never sends
+//   the reader to status for it.
 const SPEC_REVERT='还原这些规格改动并重新批准后继续本批次';
 const REDO_REST='完成后提交代码，剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续';
 const MEMBER_REDO={
@@ -70,12 +73,12 @@ function memberSpecDriftReason(result,{parallel,protocol}){
   const {kind,cause}=result.specificationDrift,redo=MEMBER_REDO[protocol==='v2'?'v2':'legacy'];
   if(kind==='halted'){
     const what='规格在该成员运行执行中途变化，运行已停在 blocked/spec_drift；还原规格也不能让它继续，批次成员不能换绑。';
-    return parallel?`${what}${PARALLEL_STOPPED}。`
+    return parallel?`${what}${PARALLEL_STOPPED}，批次也没有能让它继续的操作：保留原批次、运行与记录，交维护者处理。`
       :`${what}出口：先让规格处于已批准状态（重新批准这次变更，或还原），再${redo}。`;
   }
   const stopped=parallel&&memberRunStopped(result);
   if(kind==='unapproved')return `${cause}。出口：把规格还原成批准时的内容后继续本批次；或按 cm-spec-amend.mjs inspect 的分级完成补正或重新批准。`
-    +'批次成员不能换绑：重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift，届时按 status 给出的出口处理。'
+    +'批次成员不能换绑：重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift，届时按批次 advance 返回的 reason 处理。'
     +(stopped?`不还原就 advance 时：${PARALLEL_STOPPED}，仍停在这里。`:'');
   const revert=`${kind==='rebindable'?`${cause}批次成员不能换绑。`:cause}出口：${SPEC_REVERT}`;
   if(stopped)return `${revert}。不还原就 advance 时：${PARALLEL_STOPPED}，仍停在这里。`;

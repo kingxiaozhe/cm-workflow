@@ -574,7 +574,10 @@ test('batch member spec drift: the text follows kind, protocol and whether a par
       const stopped=/尚未进入合并的并行成员，下一次 advance 由批次按原始存档改排为串行第二代重做.*已进入合并的成员不会改排/.test(output.reason);
       assert.equal(stopped,parallel&&state==='blocked',label);
       if(stopped&&kind!=='halted')assert.match(output.reason,/不还原就 advance 时：.*仍停在这里。$/,label);
-      if(kind==='unapproved')assert.match(output.reason,/重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift/,label);
+      if(kind==='unapproved')assert.match(output.reason,/重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift，届时按批次 advance 返回的 reason 处理/,label);
+      // A parallel group's status carries no member reason: nothing may send the reader there.
+      assert.doesNotMatch(output.reason,/按 status/,label);
+      if(parallel&&kind==='halted')assert.match(output.reason,/已进入合并的成员不会改排，批次也没有能让它继续的操作：保留原批次、运行与记录，交维护者处理。$/,label);
       if(parallel&&state!=='blocked'&&kind!=='unapproved')assert.match(output.reason,/并行组成员没有单独重做的出口/,label);
     }
   // Unclassified results keep their reason, but never advertise the rebind.
@@ -585,7 +588,8 @@ test('batch member spec drift: the text follows kind, protocol and whether a par
   const document=fs.readFileSync(fileURLToPath(new URL('../docs/js-workflow-control.md',import.meta.url)),'utf8');
   for(const sentence of ['`cancel` 本运行、supersede 本运行都不是批次操作','还原成批准时的内容就能继续',
     '完成后自己提交代码（主目录不干净时新批次会以 `batch_main_dirty` 拒绝），剩余任务用新的批次 ID 重新生成批次',
-    'v2 批次同样走得通，按「卡死任务重开：v2 create supersede」带 `--supersede-target`','还原规格也不能继续，只剩批次外重做，而且要先让规格回到已批准状态',
+    'v2 批次同样走得通，按「卡死任务重开：v2 create supersede」带 `--supersede-target`','串行成员在执行中途因规格变化停在 `blocked/spec_drift` 时，还原规格也不能继续，只剩批次外重做，而且要先让规格回到已批准状态',
+    '已进入合并的并行成员中途停下时，批次不会改排，也没有能让它继续的操作，保留原批次、运行与记录交维护者处理','并行批次的 `status` 不带成员的 `reason`，要看 `advance` 的返回',
     '尚未进入合并的，下一次 `advance` 由批次按原始存档改排为串行第二代重做','已进入合并的不会改排，成员的 `reason` 就是批次结果，仍写还原规格这条出口',
     '`kind` 为 `unapproved`（未批准）、`rebindable`（只动了别的任务）、`changed`（本任务内容变了）或 `halted`（中途停下）'])
     assert.ok(document.includes(sentence),sentence);

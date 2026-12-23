@@ -160,6 +160,7 @@ export async function batchFixture(mode,options={}){
         }})},
       check:async()=>{
         const key=definition.identity.taskId,count=(checkCalls.get(key)??0)+1;checkCalls.set(key,count);
+        options.setupFixture?.duringCheck?.(definition,count);
         if(options.mergeChecks==='count'){
           const [executable,...args]=tracedCheck.command;
           const result=spawnSync(executable,args,{cwd:definition.codeProject,encoding:'utf8'});

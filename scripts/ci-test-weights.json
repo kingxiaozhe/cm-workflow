@@ -13,7 +13,7 @@
   "cm-ai-batch-run-parallel.test.mjs": 338,
   "cm-ai-batch-run-reschedule.test.mjs": 436,
   "cm-ai-batch-run.test.mjs": 260,
-  "cm-ai-batch-spec-drift.test.mjs": 85,
+  "cm-ai-batch-spec-drift.test.mjs": 110,
   "cm-ai-bootstrap-driver-preflight.test.mjs": 1,
   "cm-ai-bootstrap-flow.test.mjs": 11,
   "cm-ai-bootstrap-merge.test.mjs": 3,

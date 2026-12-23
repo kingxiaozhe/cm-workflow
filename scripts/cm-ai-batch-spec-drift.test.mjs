@@ -75,3 +75,25 @@ test('parallel member stopped after its merge, then its spec changes: it is not 
     for(let count=0;count<4&&result?.state!=='run_done';count++)result=await advance(`finish-${count}`);
     assert.equal(result.state,'run_done',JSON.stringify(result));
   }}));
+
+// Review 2026-12-23 round 2: halted inside its completion, after the merge. Nothing in
+// the batch continues it, and the text says so instead of naming an unwalked redo.
+test('parallel member halted by a spec change during its completion, after its merge: no reschedule, no revert, handed to the maintainer',()=>{
+  let changed=false,target=null;
+  return scenario('parallel',{
+    duringCheck:(definition,count)=>{
+      if(changed||definition.identity.taskId!=='T-002'||count!==2)return;changed=true;
+      fs.writeFileSync(path.join(target.specsDir,target.feature,'design.md'),'# Fixture\nchanged during completion\n');reapprove(target.specsDir);
+    },
+    exercise:async context=>{
+      target=context;
+      const {specsDir,feature,open}=context,design=path.join(specsDir,feature,'design.md');
+      const stop=/执行中途变化.*还原规格也不能让它继续.*已进入合并的成员不会改排，批次也没有能让它继续的操作：保留原批次、运行与记录，交维护者处理。$/;
+      const check=result=>{assert.equal(result.code,'spec_drift',JSON.stringify(result));assert.match(result.reason,stop);assert.doesNotMatch(result.reason,SINGLE_TASK_ONLY);};
+      check(await open().handle({operation:'advance',requestId:'first'}));
+      assert.ok(changed);assert.ok(rows(specsDir).some(row=>row.phase==='batch_merge_verified'&&row.from_key===`${feature}/T-002`));
+      fs.writeFileSync(design,'# Fixture\n');reapprove(specsDir);
+      check(await open().handle({operation:'advance',requestId:'after-revert'}));
+      assert.equal(rows(specsDir).some(row=>row.phase==='batch_member_blocked'),false);
+    }});
+});
