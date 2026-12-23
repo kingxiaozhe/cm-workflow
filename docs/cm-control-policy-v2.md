@@ -280,9 +280,9 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 
 ### 第三次受控审查（试点）
 
-新版（control policy v2）单任务、当前会话开发、未受保护、单代码根的运行，与一次 a2 开发续次一样不需要创建时开关：
-是否可用由运行历史推导。批次成员（按批次固定的 `task-` 运行号识别，两代成员都算）、旧入口、provider/外部模型、
-范围追加或开发续次之后都不提供。
+只有同时满足这些条件的新版（control policy v2）单任务运行才提供：当前会话开发、`bootstrap:"disabled"` 且没有 bootstrap 配置、
+未受保护、单代码根、没有外部模型、没有执行策略。它与一次 a2 开发续次一样不需要创建时开关，是否可用由运行历史推导。
+批次成员（按批次固定的 `task-` 运行号识别，两代成员都算）、旧入口、provider 开发都不提供；做过范围追加或开发续次的运行也不再提供。
 两轮独立审查都要求修改、停在 `blocked/review_limit` 后，先读决策卡（`reviewLimitCard`）。续审只修实现，审查仍以已批准规格为准；意见指向规格本身时改走决策卡 `spec_change`（先规格变更再重开）；升级前停在 `review_limit` 的旧运行也显示这条只读指引，不改状态或授权。用户批准续审后，
 把原 `status.launchControlTarget` 保存为文件，以原配置 `serve --mode resume --expected-control FILE
 --review-continuation --review-continuation-reason REASON` 启动一次。原因须为非空单行（最多 500 UTF-8 字节）。
@@ -327,8 +327,8 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 
 ## 兼容 taskgate 的一次受控补正
 
-**仅支持没有 JS ownership 的兼容 taskgate 任务。** cm-ai 新单任务和批次的第二轮仍正式 blocked；
-唯一的 runner-owned 用法是上文经显式授权的「第三次受控审查」，由原运行自己准备和封存，不经这里的命令行。它们不能通过这里的 prepare/publish/mark-done 完成原 run。
+**仅支持没有 JS ownership 的兼容 taskgate 任务。** cm-ai 运行第二轮审查未过时，这里不提供出口；
+唯一的 runner-owned 用法是上文经显式授权或策略自动授权的「第三次受控审查」，由原运行自己准备和封存，不经这里的命令行。它们不能通过这里的 prepare/publish/mark-done 完成原 run。
 存在保留的 JS journal、JS run 或 unknown ownership 证据时，兼容 writer 正式拒绝；不得删证据、手改 journal/batch 或改走兼容 writer 绕过 owner。
 准备前先核对该任务没有 JS ownership，准备入口也必须在发现这种证据时拒绝，不能先生成无法完成的半套补正材料。
 兼容 writer 自己会拒绝的残留（空数据库、缺少或不匹配的 `writer-ready.json`、孤立证书）同样在准备前拒绝，不自动修复或重新初始化。
@@ -425,7 +425,7 @@ owner 仍活跃或无法核实是否退出时保留锁与证据，不删锁重�
 这里说明源入口的控制合同。源文件更新不表示已安装插件、当前会话已加载新版 Skill 或真实模型可用。
 本地合成/临时目录检查、实际 provider 调用、独立 Review、安装与生产发布分别报告。
 定向夹具和源码审查结果见本轮交接记录；本文示例不等于真实 provider 或业务运行验收。
-cm-ai 新单任务/批次的 r2 blocked correction completion 未支持；上方独立 taskgate 补正不提供原 runner 或 batch 的完成路径。
+cm-ai 运行第二轮审查未过时，只有上文「第三次受控审查」列明的单任务运行有续审出口，批次成员没有；上方独立 taskgate 补正不提供原 runner 或 batch 的完成路径。
 本次本地方案不包含安装、提交、push、发布、部署或资金动作。
 
 

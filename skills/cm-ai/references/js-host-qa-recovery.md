@@ -6,9 +6,9 @@ N6 新决定按固定检查点和 `qa.criticalPaths` 登记匹配；`qa_assess` 
 
 ## v2 与 legacy 的恢复分界
 
-目标缺失或结构不符使用 `invalid_input`，目标过期使用 `snapshot_changed`；混入旧权限使用 `invalid_arguments`，策略/入口不匹配使用 `fingerprint_mismatch`，未开放的 supersede 使用 `supersede_unavailable`。拒绝后不自动刷新目标或换协议。
+目标缺失或结构不符使用 `invalid_input`，目标过期使用 `snapshot_changed`；混入旧权限使用 `invalid_arguments`，策略/入口不匹配使用 `fingerprint_mismatch`，不满足重开前提的 supersede 使用 `supersede_unavailable`。拒绝后不自动刷新目标或换协议。
 
-v2 使用冻结的 `--control-config`、请求 version 2，禁止所有 `--allow-*`。下文旧权限、version 1、supersede 和旧按轮授权示例仅属 legacy，不能用于恢复 v2；用例、报告、进程清理、轮次与漂移条件仍共用。
+v2 使用冻结的 `--control-config`、请求 version 2，禁止所有 `--allow-*`。下文旧权限、version 1、不带 `--supersede-target` 的 supersede 和旧按轮授权示例仅属 legacy，不能用于恢复 v2；用例、报告、进程清理、轮次与漂移条件仍共用。
 单任务启动型 QA 重跑/配置修订先只读 status，展示操作，再将此前完整 `launchControlTarget` 保存为普通 JSON 文件；启动带 `--expected-control FILE`。
 文件须为严格 UTF-8、普通单链接 JSON，拒绝重复键、软链接或硬链接。它不能被 wire 的 `controlTarget` 代替，目标陈旧时不自动更新重试。普通 advance/finish 不带目标。完整合同见 [control policy v2](../../../docs/cm-control-policy-v2.md)。
 

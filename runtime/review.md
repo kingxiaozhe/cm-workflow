@@ -194,10 +194,13 @@ require `"Blocking findings."`. Fixed historical P2 belongs only in
 or a mismatched count. This structured-body rule does not change legacy human
 correction review bodies.
 This slice connects only owner-free compatibility taskgate correction evidence
-and the exact task checkbox. cm-ai v2 single-task and batch round-two runs remain
-formally blocked; no runner-owned correction completion entrance exists. Even
-prepared/published taskgate evidence cannot complete a JS-owned run. No original
-batch restoration, N6/N7/N8 advance or `run_done` follows this compatibility
+and the exact task checkbox. An eligible cm-ai v2
+single-task run stopped on `review_limit` has at most one runner-owned third
+controlled review per task; the full conditions are in
+`docs/cm-control-policy-v2.md`. Runs stopped on `review_blocked`, batch members
+and legacy runs have none.
+Even prepared/published compatibility taskgate evidence cannot complete a
+JS-owned run. No original batch restoration, N6/N7/N8 advance or `run_done` follows this compatibility
 protocol. Do not hand-edit journal or batch state to claim workflow completion.
 It is not attempt 3, does not reset a host journal, and cannot coexist with the
 legacy human continuation. Source labels, model output and V3 grants do not expand

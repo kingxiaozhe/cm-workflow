@@ -3,10 +3,13 @@
 The accepted `cm-ai` implementation source now lives only in
 `runtime/js/cm-ai/`, which is shipped with the shared runtime. Matching `.mjs`
 files here are compatibility re-exports so historical tests and evidence paths
-remain valid; they are not a second implementation. The new formal host API is
-still inactive: this directory's tests, demos, and prior approvals do not prove
-installed host activation, provider execution, real task completion, platform
-support, or release.
+remain valid; they are not a second implementation. The formal host built from
+that source is now the default execution layer for new `cm-ai` tasks, through
+`scripts/cm-ai-host.mjs` and `scripts/cm-ai-batch-host.mjs` (see
+`skills/cm-ai/SKILL.md`). This directory adds no evidence for it: its tests,
+demos, and prior approvals do not prove installed host activation, provider
+execution, real task completion, platform support, or release. The slice notes
+below describe the state when each slice was written, not the current host.
 
 The older B1 demo assets below remain opt-in experiments and are not installed:
 

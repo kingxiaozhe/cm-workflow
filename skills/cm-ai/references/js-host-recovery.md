@@ -6,10 +6,10 @@ N6 新决定按固定检查点和 `qa.criticalPaths` 登记匹配；`qa_assess` 
 
 ## 先确认原运行协议
 
-目标缺失或结构不符使用 `invalid_input`，目标过期使用 `snapshot_changed`；混入旧权限使用 `invalid_arguments`，策略/入口不匹配使用 `fingerprint_mismatch`，未开放的 supersede 使用 `supersede_unavailable`。拒绝后不自动刷新目标或换协议。旧 grant 审查登记在配置指纹检查前以 `runner_invocation` 拒绝，提示「旧授权协议不支持恢复」。保留 journal，使用 `node scripts/cm-ai-run.mjs inspect-history --config 原run.json` 只读查看经摘要校验的历史类型、序号与指纹；该命令不打开 writer、不回放授权、不调用模型。旧 `createCodexExecution` 组装的 `--protected-config` CLI 恢复入口已停用。没有 grant 登记时不能仅凭指纹识别旧运行；该路径仍返回 `fingerprint_mismatch` 并说明这个边界。属于旧组装时不要重复原参数；现代 provider 运行仍须核对原配置漂移。
+目标缺失或结构不符使用 `invalid_input`，目标过期使用 `snapshot_changed`；混入旧权限使用 `invalid_arguments`，策略/入口不匹配使用 `fingerprint_mismatch`，不满足重开前提的 supersede 使用 `supersede_unavailable`。拒绝后不自动刷新目标或换协议。旧 grant 审查登记在配置指纹检查前以 `runner_invocation` 拒绝，提示「旧授权协议不支持恢复」。保留 journal，使用 `node scripts/cm-ai-run.mjs inspect-history --config 原run.json` 只读查看经摘要校验的历史类型、序号与指纹；该命令不打开 writer、不回放授权、不调用模型。旧 `createCodexExecution` 组装的 `--protected-config` CLI 恢复入口已停用。没有 grant 登记时不能仅凭指纹识别旧运行；该路径仍返回 `fingerprint_mismatch` 并说明这个边界。属于旧组装时不要重复原参数；现代 provider 运行仍须核对原配置漂移。
 
 原运行有 control policy v2 时，恢复继续提供相同 `--control-config`，请求为 `version:2`，不传任何 `--allow-*`。
-旧运行/不含 `controlConfig` 的旧 PLAN 沿 legacy，不能为恢复换协议。下文旧 `--allow-*`、version 1 与 supersede 参数只属 legacy；业务范围、进程退出、预算、漂移和独立审查条件仍需核对。
+旧运行/不含 `controlConfig` 的旧 PLAN 沿 legacy，不能为恢复换协议。下文旧 `--allow-*`、version 1 与不带 `--supersede-target` 的 supersede 示例只属 legacy；业务范围、进程退出、预算、漂移和独立审查条件仍需核对。
 启动目标文件须为严格 UTF-8、普通单链接 JSON，拒绝重复键、软链接或硬链接。完整配置见 [control policy v2](../../../docs/cm-control-policy-v2.md)。按下表取得实际预览，再固定目标；缺失、过期或不匹配都停止，不自动读新目标重试。
 
 | v2 恢复类型 | 取得与携带目标 |
@@ -34,7 +34,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
 收到 host_ready 后先请求 status，再用实际展示过的固定目标发送所选恢复操作。
 驾驶员 PLAN 带原 `controlConfig`、`mode:"resume"`、配置参数及 `reason`，固定 `expectedControl` 后调用相应 operation；reconcile_review 改用原 invocationId，不添加 reason。
 换会话额外使用 `originalHostContext`；当前 `hostContext` 仍是真实会话。普通 `advance/complete/finish` 不带恢复目标。
-v2 当前不开放 supersede 或原 r2 blocked 的 runner-owned correction 完成；这些卡点保留旧证据、报告限制，不改 journal/tasks、不切 legacy。
+cm-ai 第二轮审查未过：符合条件的 v2 单任务运行停在 `review_limit` 时，有每任务最多一次的「第三次受控审查」，完整条件见 `docs/cm-control-policy-v2.md`「第三次受控审查」；停在 `review_blocked` 的运行、批次成员和旧协议（legacy）运行没有。v2 重开（supersede）按下文「已审交接后的任务重跑」的 v2 段。没有出口的卡点保留旧证据、报告限制，不改 journal/tasks、不切 legacy。
 
 ## 开发交付阻断与存档限额
 
@@ -81,7 +81,7 @@ requirements 与树中全部 AGENTS.md 正文）合计超过 2 MiB 或 256 个�
 
 ## 应答缺失、无效或迟到
 
-**v2：**`pendingAction=resume/complete` 的本节可重试阻断仍用普通 `advance/complete`。`pendingAction=develop_redo` 则先确认写入停止，使用固定 `status.controlTarget` 的 version 2 `develop_redo`，随后普通 `advance`；文档同步重做同样处理。恢复名额用完需 supersede 的出口在 v2 未开放，保留现场，不能借 legacy 参数新建运行。
+**v2：**`pendingAction=resume/complete` 的本节可重试阻断仍用普通 `advance/complete`。`pendingAction=develop_redo` 则先确认写入停止，使用固定 `status.controlTarget` 的 version 2 `develop_redo`，随后普通 `advance`；文档同步重做同样处理。恢复名额用完后按下文「已审交接后的任务重跑」的 v2 段核对能否重开；保留现场，不能借 legacy 参数新建运行。
 
 会话没给出可用应答时，宿主不再停在 `unknown/reconcile`，而是给出可重试的阻断；旧运行恢复后按原 journal 同样投影，原记录不改写，新记录只追加。
 每种出口每运行最多 2 次；用满后同样的卡点显示为明确的上限阻断（`check_answer_retry_limit`、`complete_recheck_limit`、`develop_redo_limit`、`documentation_sync_retry_limit`，`pendingAction=none`），legacy 的 reason 写明剩下的出口：查清根因后用 `--supersede-reviewed-evidence` 新建运行，本运行留在盘上的改动需还原或加 `--accept-superseded-code-drift`。上限阻断由 journal 推导，不另写记录。所有提问都有应答期限（`CM_HOST_ANSWER_TIMEOUT_MINUTES`，见 `docs/user-guide.md`），到期后才到的应答一律拒收为 `host_response_late`。
@@ -119,15 +119,15 @@ requirements 与树中全部 AGENTS.md 正文）合计超过 2 MiB 或 256 个�
 
 新建运行第一次完成时，代码与已审一致且只有命令检查就复用已审检查，不会出现完成前复查阻断；下文适用于旧运行、含视觉检查、开发检查改动过已有文件、已有完成结果或创建时设了 `CM_AI_COMPLETION_CHECK_REUSE=off` 的运行。
 
-**v2：**本节可恢复的 `completion_checks_changed/completion_package_changed` 用原配置 resume 后 `complete/advance`，不带 token、不重审已接受包。终态 `develop_retry_limit/completion_retry_limit/package_mismatch` 不可无限重试；v2 supersede 未开放，不删记录或改用 legacy。
+**v2：**本节可恢复的 `completion_checks_changed/completion_package_changed` 用原配置 resume 后 `complete/advance`，不带 token、不重审已接受包。终态 `develop_retry_limit/completion_retry_limit/package_mismatch` 不可无限重试；能否重开按下文「已审交接后的任务重跑」的 v2 段核对，不删记录或改用 legacy。
 
 一个运行最多 6 次计数调用（本地拒绝的开发结果、自动重派的审查和被放弃的调用不计）和 6 个计数 effect（只有 develop、review；complete、
 QA、文档与收尾不占名额；本地拒绝的开发结果、检查产物越界、自动重派的审查和被放弃的审查结果不计）。经授权的第三次受控审查从授权时起另有开发、审查各一次名额（上限取原上限与「授权时已用 + 2」中的大者）。任何可重试的开发阻断反复出现、
 剩余调用或 effect 名额已不够再交付一次并送审时，运行器在派发开发前写入 `develop-retry-limit` 并停在终态
-`blocked/develop_retry_limit`（`pendingAction: none`）；按 reason 中的上次阻断原因修好根因后，legacy 可用 supersede 新建运行；v2 保留原终态并停止。
+`blocked/develop_retry_limit`（`pendingAction: none`）；按 reason 中的上次阻断原因修好根因后，legacy 可用 supersede 新建运行；v2 按下文「已审交接后的任务重跑」的 v2 段核对。
 `evidence` 摘要文字变化且检查 `id/command/outcome/exitCode` 不变时可完成；代码、handoff 漂移（reason 列出路径）或 Learning handoff 核对不一致为终态 `blocked/package_mismatch`，越界 scope/需求漂移保持 `blocked/out_of_scope`。完成复查答复的检查清单（编号或命令）与审查包不同、或仅 `outcome/exitCode` 变化时为可恢复的 `blocked/completion_checks_changed`，reason 写明两边的检查编号。#160 之后的旧版本把检查清单差异记成原因只有 `package_mismatch` 的终态（如 picks-feed-T-001-r2），回放时投影为 `completion_checks_changed`；更早没有原因的形状（如 bootstrap-T-001-r6，#160 前比对了检查证据文字，但同一形状也可能是 Learning handoff 不一致或代码漂移）无法证明只是检查差异，仍是终态，按原样 supersede；"handoff 文件名不带 runId 导致串号"的推断已排除（两次都是检查清单或证据差异）。处理方式：先修好检查环境，再用原 runId、原配置 `--mode resume` 执行 `advance`（或 `complete`）；新 complete effect id 重跑检查，原 Review 回执与 packageDigest 不变，不新开 run 或重审。complete 本身不占六个 effect 名额，审查已批准的运行总能进入完成；这类完成前复查阻断（含 `completion_package_changed`）
 单独最多重试 3 次；第 4 次仍被拦下时运行器写入 `completion-retry-limit`，停在终态 `blocked/completion_retry_limit`（`pendingAction: none`），
-先修好检查环境；legacy 可用 supersede 新建运行，v2 保留原终态并停止。旧 journal 按原格式回放。
+先修好检查环境；legacy 可用 supersede 新建运行，v2 按下文「已审交接后的任务重跑」的 v2 段核对。旧 journal 按原格式回放。
 
 ## 恢复参数与跨会话接手
 
@@ -164,7 +164,7 @@ Claude 诊断只做回环请求捕获，`stopped_by_probe` 表示诊断自身终
 
 ## 规格漂移、代码漂移与审查失败
 
-**v2：**只有本任务材料不变且 `pendingAction=spec_rebind` 的单任务能用固定 `launchControlTarget` 启动换绑；带 `--mode resume --expected-control FILE --rebind-spec-material --spec-rebind-reason REASON`，同一 control policy 与原配置，不带旧权限。其他规格漂移先还原；批次换绑和 v2 supersede 均未开放。已接受审查的代码漂移清理后普通 advance 不重派；无结论重派与放弃按下面各节。
+**v2：**只有本任务材料不变且 `pendingAction=spec_rebind` 的单任务能用固定 `launchControlTarget` 启动换绑；带 `--mode resume --expected-control FILE --rebind-spec-material --spec-rebind-reason REASON`，同一 control policy 与原配置，不带旧权限。其他规格漂移先还原；不还原的，按 `docs/js-workflow-control.md`「任务进行中规格变更并重新批准」列的出口重做。批次成员不能换绑。已接受审查的代码漂移清理后普通 advance 不重派；无结论重派与放弃按下面各节。
 
 规格经补正分级换绑或 `cm-prd --change` 重新批准后，在途运行的 `status` 报 `spec_drift` 并列出变化文件：只动了其他任务的条目、依赖或用例
 （requirements.md、design.md 整份未变，本任务条目含续行未变）时
@@ -231,7 +231,7 @@ Codex 审查返回 429／Too Many Requests／rate limit 时同样记为 `reviewe
 
 ### 每轮无结论重派
 
-**v2：**自动可重试结束仍在原 attempt 普通 `advance`；状态要求 `abandon_review` 时先核对旧进程已停，带固定 wire target 显式发送，然后 `advance` 自动派发新绑定的 fresh Review。共用本节预算，不传旧审查/放弃旗标。外部模型/执行策略需对账的状态只用已支持的 version 2 `reconcile_review` 与目标；无可用回执时，只有审查进程已证明退出且没有最终消息的结束可以 `abandon_review`（见本节末），其余保留 unknown，不能把它当未调用。预算用尽后的 supersede 在 v2 未开放。
+**v2：**自动可重试结束仍在原 attempt 普通 `advance`；状态要求 `abandon_review` 时先核对旧进程已停，带固定 wire target 显式发送，然后 `advance` 自动派发新绑定的 fresh Review。共用本节预算，不传旧审查/放弃旗标。外部模型/执行策略需对账的状态只用已支持的 version 2 `reconcile_review` 与目标；无可用回执时，只有审查进程已证明退出且没有最终消息的结束可以 `abandon_review`（见本节末），其余保留 unknown，不能把它当未调用。预算用尽后按下文「已审交接后的任务重跑」的 v2 段核对能否重开。
 
 一轮审查（attempt）最多无结论重派 **2 次**，单独计数，不算两轮审查轮次，也不占调用与 effect 名额；重派只在本轮没有接收任何结论时发生，所以不会出现第三份结论。三种来源共用这 2 次：
 
@@ -280,7 +280,7 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 ## 放弃审查调用与 effect
 
-**v2：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后的 v2 supersede 未开放。
+**v2：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后按下文「已审交接后的任务重跑」的 v2 段核对能否重开。
 
 单任务 V3 的审查调用若已登记（可能已 started）但没有 result，或如上所述已有未被接收的结果，操作员先确认旧 host 与 Review 进程都退出，
 再用原 runId 恢复并显式放弃该调用：
@@ -340,7 +340,7 @@ worker 异常、超时或传输歧义仍是 `unknown`，旧 unknown 历史不自
 
 ## bootstrap 规范任务的恢复
 
-**v2：**规则配置继续由 `bootstrap:"write"` 和原 `--bootstrap-config` 提供，不传旧 bootstrap 权限。检查失败/核验失败按本节允许状态普通 advance。需要 `bootstrap_review_recover` 时只在原支持的 attempt 1，先固定 wire target，再发送 version 2 操作与 reason；不读取答案、不重派规则写入。成功后普通 advance 自动进入独立审查；生成后漂移仍拒绝，不能为采用新提交走未开放的 supersede。
+**v2：**规则配置继续由 `bootstrap:"write"` 和原 `--bootstrap-config` 提供，不传旧 bootstrap 权限。检查失败/核验失败按本节允许状态普通 advance。需要 `bootstrap_review_recover` 时只在原支持的 attempt 1，先固定 wire target，再发送 version 2 操作与 reason；不读取答案、不重派规则写入。成功后普通 advance 自动进入独立审查；生成后漂移仍拒绝，不能为采用新提交改走 supersede 绕过（bootstrap 运行能否 supersede 重开未核实）。
 
 恢复：`init-verify` 命令未通过或改动了绑定文件时，驾驶员不发送操作并关闭宿主。`mode:resume` 的运行存档不变，修正后原样重跑；`mode:create` 时宿主已建好运行（`ready`，只有 init 记录、未执行开发步骤），修正后把 PLAN.mode 改为 `resume` 重跑。规范写入后若 `PLAN.checks` 未通过，宿主停在可重试的 `blocked/develop_checks_not_passed`，规范文件保留在磁盘上：修好检查环境后在原运行 `advance`（`mode:resume`），同一轮以同一组答案重试，宿主把本运行已记录的写入当作起点，不另建运行。
 
@@ -371,7 +371,7 @@ worker 异常、超时或传输歧义仍是 `unknown`，旧 unknown 历史不自
 
 ## 已审交接后的任务重跑
 
-**v2：**单任务 supersede 已开放，须带 `--supersede-target FILE`（旧运行 `cm-ai-run.mjs inspect-history` 返回的 `supersedeTarget`），合同见 `docs/cm-control-policy-v2.md`「卡死任务重开」；批次成员仍不支持。旧运行仍有合法恢复入口（QA 恢复、abandon、develop_redo 等）时先用原入口，不为重开手改 tasks。
+**v2：**单任务 supersede 已开放，须带 `--supersede-target FILE`（旧运行 `cm-ai-run.mjs inspect-history` 返回的 `supersedeTarget`），合同见 `docs/cm-control-policy-v2.md`「卡死任务重开」。批次里不能直接重开成员：串行成员要先取消整个批次（取消后不能再恢复），再用单任务入口按同一合同重做。因规格变动停住时，这条路有测试走通（`scripts/cm-ai-spec-rebind.test.mjs` 的 `v2 batch member` 用例）；其他停住原因以批次返回的 `reason` 与 `guidance` 为准，没有写出这条出口的按未核实处理，保留原批次与记录。并行成员按文末规则处理。旧运行仍有合法恢复入口（QA 恢复、abandon、develop_redo 等）时先用原入口，不为重开手改 tasks。
 
 同名 handoff 已被审查回执消费时，新运行在创建 store 和开发前就拒绝 `handoff_exists`，错误的 `reason` 保留恢复提示。QA 配置错误用 [QA 恢复](js-host-qa-recovery.md#qa-配置修订) 的 `--revise-qa-config` 恢复原运行；宿主或环境证据不足用 `--rerun-blocked-qa` 恢复原运行。确需重新开发同一任务时，使用新的 runId 和下列显式授权：
 
@@ -396,7 +396,7 @@ node scripts/cm-ai-host.mjs serve --config run-new.json --mode create \
 
 ## 批次成员的恢复操作
 
-**v2：**仅对当前停住成员，先使用批次 status 返回的完整 target，version 2 请求带原 `taskKey`、`expectedControl` 和 reason，操作为 `develop_redo/abandon_effect/abandon_review/bootstrap_review_recover`，有真实对账条件时还可 reconcile_review（另带原 invocationId，不带 reason）。批次启动继续原 policy 与配置，不加下面表中的成员权限参数；下面 action_not_current/unavailable、进程退出与预算约束仍适用。批次 QA 启动型重跑、QA 配置修订、规格换绑未开放；单任务 launch target 不能用于批次。并行 unknown 保留 worktree；需要 supersede 的出口在 v2 未开放，不取消后换 legacy。
+**v2：**仅对当前停住成员，先使用批次 status 返回的完整 target，version 2 请求带原 `taskKey`、`expectedControl` 和 reason，操作为 `develop_redo/abandon_effect/abandon_review/bootstrap_review_recover`，有真实对账条件时还可 reconcile_review（另带原 invocationId，不带 reason）。批次启动继续原 policy 与配置，不加下面表中的成员权限参数；下面 action_not_current/unavailable、进程退出与预算约束仍适用。批次 QA 启动型重跑、QA 配置修订、规格换绑未开放；单任务 launch target 不能用于批次。并行 unknown 保留 worktree；需要重开的按上文「已审交接后的任务重跑」的 v2 段，不取消后换 legacy。
 
 批次宿主 `cm-ai-batch-host.mjs` 以前只收 `advance`、`status`、`cancel`、`reconcile_review` 和两个 QA 重跑开关，成员停在下面这些状态时整批卡住。
 现在批次把单任务宿主的同名恢复操作转给**当前停住的那个成员**的运行（同一 cm-ai 入口；legacy 只带这一项权限，v2 带固定成员目标），不跨成员：

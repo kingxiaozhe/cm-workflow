@@ -289,7 +289,7 @@ scanner configuration are never executed. Symlinks/protected paths/limits are ex
 gaps. The current host reviews business boundaries and checks the source digest again;
 scanner output is candidate evidence, never a task-completion or release gate.
 
-人工补正合同：`docs/human-correction.md`。第二轮 blocked 后，仅经明确人审范围的一次性 task-gate 入口可封存独立补正审查；原证据与普通 attempt 上限保留，宿主 journal 不自动重开。
+人工补正合同：`docs/human-correction.md`。兼容任务第二轮 blocked 后，仅经明确人审范围的一次性 task-gate 入口可封存独立补正审查；原证据与普通 attempt 上限保留，宿主 journal 不自动重开。cm-ai 运行不用这个入口，见 `docs/cm-control-policy-v2.md`「第三次受控审查」。
 
 Explicit completed-run integration uses reviewed-integration.mjs and the read-only cm-ai-integration-preview.mjs. The existing owner accepts a fixed independently reviewed plan under its original writer lock; ordinary discovery, history and budgets stay authoritative. See [the integration contract](reviewed-integration.md).
 
