@@ -308,13 +308,23 @@ export function inspectSpecificationDrift(baseline){
   return freeze({approved:true,files,fields,rebindable:fields.length===0,sources:current.sources});
 }
 
-export function describeSpecificationDrift(drift){
-  if(!drift.approved)return '规格当前未处于已批准且与批准清单一致的状态（cm-prd 变更尚未重新批准，或规格文件被直接修改）；'
-    +'先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级按 N1「执行中补正分级」apply 换绑，不等用户回复；2 级才完成 cm-prd --change 并重新批准；之后按 status 提示继续。';
+// What kind of drift this is and what changed, without any exit: the single-task
+// text below and a batch member (cm-ai-batch-run.mjs batchMemberResult) each add
+// the exits their own entry really has.
+export const specificationDriftKind=drift=>!drift.approved?'unapproved':drift.rebindable?'rebindable':'changed';
+export function specificationDriftCause(drift){
+  if(!drift.approved)return '规格当前未处于已批准且与批准清单一致的状态（cm-prd 变更尚未重新批准，或规格文件被直接修改）';
   const files=drift.files.join('、');
-  if(drift.rebindable)return `规格已重新批准，变更文件：${files}；只有其他任务的条目、依赖或用例变了，requirements.md、design.md 与本任务相关内容均未变。`
+  if(drift.rebindable)return `规格已重新批准，变更文件：${files}；只有其他任务的条目、依赖或用例变了，requirements.md、design.md 与本任务相关内容均未变。`;
+  return `规格已变更：${files}；以下与本任务相关的内容已变或无法证明未变：${drift.fields.join('、')}，不能换绑。`;
+}
+export function describeSpecificationDrift(drift){
+  const cause=specificationDriftCause(drift);
+  if(!drift.approved)return `${cause}；`
+    +'先只读运行 cm-spec-amend.mjs inspect 分级：0/1 级按 N1「执行中补正分级」apply 换绑，不等用户回复；2 级才完成 cm-prd --change 并重新批准；之后按 status 提示继续。';
+  if(drift.rebindable)return cause
     +'用 --mode resume --rebind-spec-material --spec-rebind-reason 原因 重开本运行即可显式换绑，已有开发与审查结论保留。';
-  return `规格已变更：${files}；以下与本任务相关的内容已变或无法证明未变：${drift.fields.join('、')}，不能换绑。`
+  return cause
     +'出口：还原这些规格改动并重新批准后本运行可继续；或 cancel 本运行，还原本运行改动的代码后用 '
     +'--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做。';
 }

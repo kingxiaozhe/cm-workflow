@@ -44,10 +44,40 @@ const WORKTREE_PREPARED='batch_worktree_prepared';
 const key=task=>`${task.feature}/${task.taskId}`;
 // Generation-1 member run id; the batch host uses it to tell a new batch from a resumed one.
 export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:taskKey}).slice(0,48)}`;
-// A spec rebind is a single-task resume flag; batch members cannot take it, so
-// never advertise it for them. Name the exits that do exist instead. An idle
-// cancel of a parallel group does not end its member runs, so a parallel
-// member cannot be superseded afterwards and only the spec revert applies.
+// A member stopped on spec_drift never repeats the single-task reason: a spec rebind
+// is a single-task resume flag, and "cancel this run / supersede it" are not batch
+// operations. The member names what changed (specificationDrift, from the runner)
+// and this adds the exits the batch really has. Each one is walked on a real batch
+// (cm-ai-spec-rebind.test.mjs serial and v2, cm-ai-batch-spec-drift.test.mjs parallel);
+// do not add an exit here without walking it:
+// - reverting the spec (and re-approving) lets the same member continue, except a
+//   member that halted in the middle of an effect (stored blocked/spec_drift);
+// - a serial member is redone by the single-task host after the batch is cancelled,
+//   and the rest is planned as a new batch;
+// - an idle cancel of a parallel group does not end its member runs, so a parallel
+//   member has no redo of its own; one stopped in a terminal state never shows this
+//   text as the batch result: the batch reschedules it serially or stops with its own
+//   exits (parallelGroup), and the text only lands in the log row and WIP commit;
+// - a v2 batch has no supersede operation.
+const SPEC_REVERT='还原这些规格改动并重新批准后继续本批次';
+export const BATCH_MEMBER_REDO='取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务；'
+  +'完成后提交代码，剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续';
+const V2_NO_REDO='v2 批次不提供作废旧证据后重做的出口；保留原记录，不改走旧入口。';
+function memberSpecDriftReason(result,{parallel,protocol}){
+  const {kind,cause}=result.specificationDrift;
+  const halted='规格在该成员运行执行中途变化，运行已停在 blocked/spec_drift；还原规格也不能继续，批次成员不能换绑。';
+  const what=kind==='halted'?halted:kind==='unapproved'?`${cause}。`:kind==='rebindable'?`${cause}批次成员不能换绑。`:cause;
+  if(parallel&&memberRunStopped(result))
+    return `${what}并行成员停在终态，下一次 advance 由批次按它的原始存档决定：改排为串行第二代重做，或停下并在批次结果里给出出口。`;
+  if(kind==='unapproved')return `${what}出口：把规格还原成批准时的内容后继续本批次；或按 cm-spec-amend.mjs inspect 的分级完成补正或重新批准。`
+    +'批次成员不能换绑：重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift，届时按 status 给出的出口处理。';
+  if(kind==='halted')return protocol==='v2'
+    ?`${what}v2 批次没有能继续或重做该成员的操作；保留原批次与运行记录，交由维护者处理，不改走旧入口。`
+    :`${what}出口：${BATCH_MEMBER_REDO}。`;
+  if(protocol==='v2')return `${what}出口：${SPEC_REVERT}。${V2_NO_REDO}`;
+  if(parallel)return `${what}出口：${SPEC_REVERT}。并行组成员没有单独重做的出口。`;
+  return `${what}出口：${SPEC_REVERT}；或${BATCH_MEMBER_REDO}。`;
+}
 export function batchMemberResult(result,{parallel=false,taskKey=null,protocol='legacy'}={}){
   const decorate=value=>{
     // The batch entry has no third-review grant: a member's card never offers it.
@@ -57,13 +87,10 @@ export function batchMemberResult(result,{parallel=false,taskKey=null,protocol='
     const guidance=batchOperatorGuidance(value,{taskKey,protocol});
     return guidance?Object.freeze({...value,guidance}):value;
   };
-  if(result?.pendingAction!=='spec_rebind')return decorate(result);
-  const files=/变更文件：([^；]+)/.exec(result.reason??'')?.[1]??'规格文件';
-  const revert=`规格已重新批准（变更：${files}，只动了其他任务），但批次成员不能换绑。出口：还原这些规格改动并重新批准后继续本批次`;
-  return decorate(Object.freeze({...result,pendingAction:'none',
-    reason:protocol==='v2'?`${revert}。v2 不支持作废旧证据后新建运行；保留原记录，不改走旧入口。`
-      :parallel?`${revert}。并行组成员没有单独重做的出口。`
-      :`${revert}；或取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务。`}));
+  // spec_rebind is never advertised for a member, whatever else the result carries.
+  const unbound=result?.pendingAction==='spec_rebind'?Object.freeze({...result,pendingAction:'none'}):result;
+  if(unbound?.code!=='spec_drift'||!unbound.specificationDrift)return decorate(unbound);
+  return decorate(Object.freeze({...unbound,pendingAction:'none',reason:memberSpecDriftReason(unbound,{parallel,protocol})}));
 }
 // Q24: single-task recovery operations a batch forwards to the member run it is
 // stopped on, through the same cm-ai entry. option is the openControlRun one-shot
@@ -1090,7 +1117,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       :!['blocked','cancelled','unknown','fixture_completed'].includes(history.state.state)?`supersede 不接受原始状态 ${raw}`
       :`外部运行守卫会拒绝在这个代码根上新建运行（原严格运行仍为 ${raw} 或有未对账的调用），原调用对账也不可用`;
     const exit=`只读核对 ${key} 原运行的记录、进程与 worktree（${location(key).worktree}）；`
-      +(controlPolicy?'v2 不支持作废旧证据后新建运行；保留原批次、运行与 worktree，核对原调用与 reason 后交由维护者处理，不改走旧入口'
+      +(controlPolicy?'v2 批次不提供作废旧证据后重做的出口；保留原批次、运行与 worktree，核对原调用与 reason 后交由维护者处理，不改走旧入口'
         :supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，用单任务宿主 cm-ai-host.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务`
         :`批次与单任务宿主目前都没有能处理它的操作：${why}${original}。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理`);
     return Object.freeze({outcome:'blocked',state:'blocked',code:'batch_parallel_member_unresolved',batchId:config.batchId,

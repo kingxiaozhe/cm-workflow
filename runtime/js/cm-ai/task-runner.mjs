@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {verifySpecificationMaterial,boundSpecificationMaterial,inspectSpecificationDrift,describeSpecificationDrift,
-  readSpecificationRebind} from './specification-material.mjs';
+  readSpecificationRebind,specificationDriftKind,specificationDriftCause} from './specification-material.mjs';
 import {SYMLINK_BASELINE_VERSION} from './symlink-material.mjs';
 import { captureReviewBaseline, captureScopeRevisionSources, captureReviewInventory, compareReviewInventoryToBaseline, readHandoffSnapshot, reviewPackageFileIdentities, compareReviewBaseline, createReviewPackage, leanReviewPackage, verifyReviewPackage, verifyCompletionReviewPackage, validChecks, readReviewSourceFiles } from './review-package.mjs';
 import { digest,need,shape,id,text,json,freeze,arrayItems,validIdentity,validTaskLearningInput,validCallTimeout,requestFor,terminalFor,failureCode,
@@ -796,7 +796,8 @@ export function createTaskRunner(options) {
     if(!busy&&!poisoned&&specificationLive(current.state,current.code)){
       const drift=inspectSpecificationDrift(original);
       if(drift)return freeze({...current,code:'spec_drift',reason:describeSpecificationDrift(drift),
-        specificationRebind:drift.rebindable?'available':'unavailable'});
+        specificationRebind:drift.rebindable?'available':'unavailable',
+        specificationDrift:freeze({kind:specificationDriftKind(drift),cause:specificationDriftCause(drift)})});
     }
     if(current.state==='blocked'&&current.code==='spec_drift'&&!current.reason)
       return freeze({...current,reason:HALTED_SPEC_DRIFT});

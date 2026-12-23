@@ -548,31 +548,131 @@ test('an approval binds the grammar its publication carried: 2 stays 2, 3 stays 
   }
 });
 
-test('a parallel batch member is offered only the spec revert exit',async()=>{
+// A batch member stopped on spec_drift names batch exits, never the single-task ones
+// (dogfood 2026-12-22: the member repeated "cancel 本运行…--supersede-reviewed-evidence"
+// and "--rebind-spec-material", neither of which a batch entry has). The text is chosen
+// from the runner's specificationDrift, not parsed out of the single-task reason.
+const SINGLE_TASK_ONLY=/--rebind-spec-material|cancel 本运行|本运行可继续|apply 换绑|--accept-superseded-code-drift/;
+test('batch member spec drift: the text follows kind, protocol and whether a parallel member stopped',async()=>{
   const {batchMemberResult}=await import('./cm-ai-batch-run.mjs');
-  const drift={state:'blocked',code:'spec_drift',pendingAction:'spec_rebind',reason:'变更文件：1.work/tasks.md；需要换绑'};
-  const parallel=batchMemberResult(drift,{parallel:true}),serial=batchMemberResult(drift);
-  assert.equal(parallel.pendingAction,'none');assert.match(parallel.reason,/还原这些规格改动/);
-  assert.match(parallel.reason,/并行组成员没有单独重做的出口/);assert.doesNotMatch(parallel.reason,/--supersede-reviewed-evidence|取消本批次/);
-  assert.match(serial.reason,/--supersede-reviewed-evidence/);
+  const member=(kind,extra={})=>({state:'blocked',code:'spec_drift',pendingAction:kind==='rebindable'?'spec_rebind':'none',
+    reason:'single-task text: cancel 本运行 --rebind-spec-material',
+    specificationDrift:kind==='halted'?{kind}:{kind,cause:kind==='unapproved'?'规格未批准':`规格变了（${kind}）。`},...extra});
+  for(const kind of ['unapproved','rebindable','changed','halted'])for(const protocol of ['legacy','v2'])for(const parallel of [false,true])
+    for(const state of ['blocked','awaiting_review']){
+      if(kind==='halted'&&state!=='blocked')continue;
+      const output=batchMemberResult(member(kind,{state}),{parallel,protocol}),label=`${kind}/${protocol}/${parallel}/${state}`;
+      assert.equal(output.pendingAction,'none',label);assert.doesNotMatch(output.reason,SINGLE_TASK_ONLY,label);
+      // A parallel member in a terminal state is the batch's to reschedule or stop: no exit is promised here.
+      if(parallel&&state==='blocked'){assert.match(output.reason,/并行成员停在终态.*改排为串行第二代/,label);assert.doesNotMatch(output.reason,/出口：/,label);continue;}
+      const redo=/取消本批次.*--supersede-reviewed-evidence.*提交代码.*新的批次 ID/.test(output.reason),revert=/还原.*继续本批次/.test(output.reason);
+      assert.equal(revert,kind!=='halted',label);
+      assert.equal(redo,protocol==='legacy'&&!parallel&&['rebindable','changed','halted'].includes(kind),label);
+      if(kind==='unapproved')assert.match(output.reason,/重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift/,label);
+      if(protocol==='v2'&&kind!=='unapproved')assert.match(output.reason,/v2 批次/,label);
+      if(parallel&&protocol==='legacy'&&kind!=='unapproved')assert.match(output.reason,/并行组成员没有单独重做的出口/,label);
+    }
+  // Unclassified results keep their reason, but never advertise the rebind.
+  const bare=batchMemberResult({state:'blocked',code:'spec_drift',pendingAction:'spec_rebind',reason:'原文'});
+  assert.equal(bare.pendingAction,'none');assert.equal(bare.reason,'原文');
   const other={state:'awaiting_review',pendingAction:'none'};assert.equal(batchMemberResult(other,{parallel:true}),other);
+  // The control document states the same exits; a reworded exit must be changed in both.
+  const document=fs.readFileSync(fileURLToPath(new URL('../docs/js-workflow-control.md',import.meta.url)),'utf8');
+  for(const sentence of ['`cancel` 本运行、supersede 本运行都不是批次操作','还原成批准时的内容就能继续',
+    '完成后自己提交代码（主目录不干净时新批次会以 `batch_main_dirty` 拒绝），剩余任务用新的批次 ID 重新生成批次',
+    '还原规格也不能继续，只剩批次外重做','改排为串行第二代重做（新运行绑定重新批准后的规格）',
+    '**v2 批次**不提供作废旧证据后重做的出口','`kind` 为 `unapproved`（未批准）、`rebindable`（只动了别的任务）、`changed`（本任务内容变了）或 `halted`（中途停下）'])
+    assert.ok(document.includes(sentence),sentence);
 });
-// Batch members cannot take --rebind-spec-material (a single-task resume flag),
-// so the batch never advertises spec_rebind; it names the exits that exist.
-test('a batch member never advertises spec_rebind and names the real exits',async t=>{
-  const f=fixture(t),{createCmAiBatch}=await import('./cm-ai-batch-run.mjs');
-  const git=args=>assert.equal(spawnSync('git',['-C',f.codeProject,...args],{encoding:'utf8'}).status,0);
-  git(['init','-q','-b','main']);git(['config','user.name','F']);git(['config','user.email','f@example.invalid']);
-  git(['add','-A']);git(['commit','-qm','base']);
-  const batch=()=>createCmAiBatch({configuration:{version:1,repositoryId:'rebind-fixture',batchId:'rebind-batch-1',
-    specsDir:f.specsDir,codeProject:f.codeProject,tasks:['T-001','T-002'].map(taskId=>({feature:f.feature,taskId,
-      scope:[taskId==='T-001'?'a.mjs':'b.mjs'],requirements:['requirements.md']}))},
-  executionFor:async()=>({...executionFor(f),check:createHostCheck({cwd:f.codeProject,commands:[{id:'hold',command:[process.execPath,'-e','process.exit(1)']}]})}),logHome:path.join(f.root,'batch-logs')});
-  const first=await batch().handle({operation:'advance',requestId:'batch-advance'});
-  assert.equal(first.state,'blocked',JSON.stringify(first));assert.equal(first.code,'develop_checks_not_passed');
-  fs.writeFileSync(f.file('tasks.md'),'# tasks\n- [ ] T-001: 修改 a [AC-001]\n- [ ] T-002: 新增 b 改\n\n- T-002 依赖 T-001\n');reapprove(f);
-  const status=await batch().handle({operation:'status',requestId:'batch-status'});
-  assert.equal(status.code,'spec_drift');assert.equal(status.pendingAction,'none');
-  assert.match(status.reason,/1\.work\/tasks\.md/);assert.match(status.reason,/批次成员不能换绑/);
-  assert.match(status.reason,/--supersede-reviewed-evidence/);assert.doesNotMatch(status.reason,/--rebind-spec-material/);
+// The real batch below: T-001 then T-002, serial, in the main checkout.
+async function serialBatch(t,{hold=true,onDevelop=()=>{},v2=false}={}){
+  const f=fixture(t),{createCmAiBatch,batchTaskRunId}=await import('./cm-ai-batch-run.mjs');
+  const git=(...args)=>{const result=spawnSync('git',['-C',f.codeProject,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);return result.stdout;};
+  git('init','-q','-b','main');git('config','user.name','F');git('config','user.email','f@example.invalid');git('add','-A');git('commit','-qm','base');
+  const checks={hold};
+  const batch=(batchId='rebind-batch-1',tasks=['T-001','T-002'])=>createCmAiBatch({configuration:{version:1,repositoryId:'rebind-fixture',batchId,
+    specsDir:f.specsDir,codeProject:f.codeProject,...(v2?{controlPolicy:{version:2,development:'provider',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'}}:{}),
+    tasks:tasks.map(taskId=>({feature:f.feature,taskId,scope:[taskId==='T-001'?'a.mjs':'b.mjs'],requirements:['requirements.md']}))},
+  executionFor:async()=>({...executionFor(f,{onDevelop}),check:createHostCheck({cwd:f.codeProject,
+    commands:[{id:'hold',command:[process.execPath,'-e',`process.exit(${checks.hold?1:0})`]}]})}),logHome:path.join(f.root,'batch-logs')});
+  let count=0;
+  const send=(operation,open=batch)=>open().handle({...(v2?{version:2}:{}),operation,requestId:`${operation}-${++count}`});
+  const raw=()=>{const records=JSON.parse(fs.readFileSync(stateFile(f,batchTaskRunId('rebind-batch-1',`${f.feature}/T-001`)),'utf8')).records;
+    const {state}=readRunnerHistory(records,records[0].payload.config,records[0].payload.version);return `${state.state}/${state.code}`;};
+  return {f,git,batch,send,raw,checks};
+}
+const drifted=(result,pattern)=>{assert.equal(result.code,'spec_drift',JSON.stringify(result));assert.equal(result.pendingAction,'none');
+  assert.match(result.reason,pattern);assert.doesNotMatch(result.reason,SINGLE_TASK_ONLY);
+  assert.match(result.guidance.nextStep,/按 reason 核对原批次可用出口/);};
+const changeDesign=(f,text='# Design\nsimple, now with a cache\n')=>{fs.writeFileSync(f.file('design.md'),text);reapprove(f);};
+const restoreDesign=f=>changeDesign(f,'# Design\nsimple\n');
+// The redo exit, walked: cancel the batch, restore the code, redo the task with the
+// single-task host, commit, and plan the rest as a new batch.
+async function redoOutsideBatch(b){
+  const {f,git,batch,send,checks}=b;
+  await send('cancel');
+  for(const operation of ['status','advance'])assert.equal((await send(operation)).code,'cancelled');
+  git('checkout','--','a.mjs');checks.hold=false;
+  const redone=await withRun(f,'create',{decision:{status:'approved'},supersedeReason:'规格变更后重做'},
+    (host,identity)=>ask(host,identity,'advance'),'rebind-run-redo');
+  assert.equal(redone.state,'fixture_completed',JSON.stringify(redone));
+  assert.match(fs.readFileSync(f.file('tasks.md'),'utf8'),/- \[x\] T-001/);
+  const rest=()=>batch('rebind-batch-2',['T-002']);
+  // The redone task's code is not committed by anyone else: a new batch refuses a dirty main checkout.
+  assert.equal((await send('advance',rest)).code,'batch_main_dirty');
+  git('add','-A');git('commit','-qm','T-001 redone');
+  const next=await send('advance',rest);
+  assert.equal(next.identity.taskId,'T-002',JSON.stringify(next));assert.notEqual(next.code,'spec_drift');
+}
+test('batch member, only other tasks changed: no rebind is offered; reverting the spec continues the batch',async t=>{
+  const b=await serialBatch(t),{f,send,raw}=b;
+  assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  const tasks=fs.readFileSync(f.file('tasks.md'),'utf8');
+  fs.writeFileSync(f.file('tasks.md'),tasks.replace('新增 b','新增 b 改'));reapprove(f);
+  for(const operation of ['status','advance'])drifted(await send(operation),/1\.work\/tasks\.md.*批次成员不能换绑。出口：还原.*继续本批次；或取消本批次/);
+  assert.equal(raw(),'blocked/develop_checks_not_passed');
+  fs.writeFileSync(f.file('tasks.md'),tasks);reapprove(f);
+  assert.equal((await send('advance')).code,'develop_checks_not_passed');
+});
+test('batch member, this task changed: reverting the spec continues; otherwise the task is redone outside the batch',async t=>{
+  const b=await serialBatch(t),{f,send}=b;
+  assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  changeDesign(f);
+  drifted(await send('status'),/1\.work\/design\.md.*设计摘录，不能换绑。出口：还原.*继续本批次；或取消本批次.*cm-ai-host\.mjs.*新的批次 ID/);
+  restoreDesign(f);assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  changeDesign(f);drifted(await send('advance'),/不能换绑/);
+  await redoOutsideBatch(b);
+});
+test('batch member, spec not approved: restoring the approved content continues; a re-approved change still stops it',async t=>{
+  const {f,send}=await serialBatch(t);
+  assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  fs.writeFileSync(f.file('design.md'),'# Design\nedited without approval\n');
+  for(const operation of ['status','advance'])drifted(await send(operation),/未处于已批准.*出口：把规格还原成批准时的内容后继续本批次；或按 cm-spec-amend\.mjs inspect 的分级/);
+  fs.writeFileSync(f.file('design.md'),'# Design\nsimple\n');
+  assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  changeDesign(f);drifted(await send('status'),/不能换绑。出口：还原/);
+});
+test('batch member halted by a spec change mid-develop: the first result names the redo; reverting does not continue',async t=>{
+  let changed=false,fixtureRef;
+  const b=await serialBatch(t,{hold:false,onDevelop:()=>{if(!changed){changed=true;changeDesign(fixtureRef,'# Design\nchanged mid-develop\n');}}});
+  const {f,send,raw}=b;fixtureRef=f;
+  const halted=/执行中途变化.*还原规格也不能继续，批次成员不能换绑。出口：取消本批次.*cm-ai-host\.mjs.*新的批次 ID/;
+  drifted(await send('advance'),halted);assert.equal(raw(),'blocked/spec_drift');
+  restoreDesign(f);
+  for(const operation of ['status','advance'])drifted(await send(operation),halted);
+  await redoOutsideBatch(b);
+});
+test('v2 batch member: reverting the spec continues; no supersede is named, a halted member goes to the maintainer',async t=>{
+  const {f,send}=await serialBatch(t,{v2:true});
+  assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  changeDesign(f);
+  const status=await send('status');
+  drifted(status,/不能换绑。出口：还原.*继续本批次。v2 批次不提供作废旧证据后重做的出口/);assert.doesNotMatch(status.reason,/--supersede-reviewed-evidence/);
+  restoreDesign(f);assert.equal((await send('advance')).code,'develop_checks_not_passed');
+  let changed=false,fixtureRef;
+  const second=await serialBatch(t,{v2:true,hold:false,onDevelop:()=>{if(!changed){changed=true;changeDesign(fixtureRef,'# Design\nchanged mid-develop\n');}}});
+  fixtureRef=second.f;
+  const stop=/执行中途变化.*v2 批次没有能继续或重做该成员的操作；保留原批次与运行记录，交由维护者处理/;
+  drifted(await second.send('advance'),stop);
+  restoreDesign(second.f);drifted(await second.send('advance'),stop);
 });

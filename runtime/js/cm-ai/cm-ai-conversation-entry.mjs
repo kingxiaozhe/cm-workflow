@@ -115,11 +115,23 @@ export const developFailureClass=status=>{
   const code=status?.calls?.at(-1)?.failureCode;
   return ['blocked','unknown'].includes(status?.state)&&typeof code==='string'&&/^developer_[a-z_]{1,48}$/.test(code)?code:null;
 };
+// Why a run reports spec_drift, as a fixed word plus what changed, so a batch names
+// its own exits without parsing the single-task reason. The runner sets it while the
+// bound specification is still inspected (task-runner.mjs status); a run stored at
+// blocked/spec_drift carries none: it halted in the middle of an effect.
+const DRIFT_KINDS=new Set(['unapproved','rebindable','changed']);
+const specificationDrift=status=>{
+  if(status.code!=='spec_drift')return null;
+  const {kind,cause}=status.specificationDrift??{};
+  if(DRIFT_KINDS.has(kind)&&typeof cause==='string')return freeze({kind,cause});
+  return status.state==='blocked'?freeze({kind:'halted'}):null;
+};
 const summary=(operation,status,outcome)=>freeze({version:1,workflow:'cm-ai',operation:operation.operation,
   requestDigest:digest(operation),identity:status.identity,outcome,state:status.state,code:status.code??null,
   packageDigest:status.packageDigest??null,pendingAction:pendingAction(status),completion:{task:taskCompletion(status)},
   ...(status.reviewReconciliation?{reviewReconciliation:status.reviewReconciliation}:{}),
   ...(status.effectiveScope?{effectiveScope:status.effectiveScope}:{}),
+  ...(specificationDrift(status)?{specificationDrift:specificationDrift(status)}:{}),
   ...(status.acceptedIntegrationDigest?{acceptedIntegrationDigest:status.acceptedIntegrationDigest}:{}),
   ...(status.developRedoRequired===true?{developRedoRequired:true}:{}),
   ...(status.documentationSyncPending===true?{documentationSyncPending:true}:{}),

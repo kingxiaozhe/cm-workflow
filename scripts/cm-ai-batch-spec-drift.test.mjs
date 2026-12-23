@@ -1,0 +1,54 @@
+// A parallel batch member that stops on spec_drift in a terminal state is the batch's
+// to resolve: the next advance reschedules it as a serial second generation (bound to
+// the re-approved spec), so the member's own text is never the batch result. It only
+// lands in the batch_member_blocked log row and the WIP commit, and must not name a
+// single-task exit there either. Serial and v2 members: cm-ai-spec-rebind.test.mjs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
+import {buildManifest} from './cm-spec-manifest.mjs';
+
+const SINGLE_TASK_ONLY=/--rebind-spec-material|cancel 本运行|本运行可继续|apply 换绑|--supersede-reviewed-evidence/;
+// Re-approval as the approval gate records it: the manifest follows the files.
+function reapprove(specsDir){
+  const file=path.join(specsDir,'.cm-specs-status'),status=JSON.parse(fs.readFileSync(file,'utf8'));
+  status.specFiles=buildManifest(specsDir);fs.writeFileSync(file,JSON.stringify(status));
+}
+const rows=specsDir=>fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+const scenario=(mode,fixture)=>batchFixture(mode,{setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},...fixture}});
+async function finishes({specsDir,feature,open,codeProject,git},rescheduled){
+  const key=`${feature}/T-002`;
+  assert.equal(rescheduled.code,'batch_member_rescheduled',JSON.stringify(rescheduled));assert.ok(rescheduled.rescheduled.includes(key));
+  const blocked=rows(specsDir).find(row=>row.phase==='batch_member_blocked'&&row.from_key===key);
+  assert.equal(blocked.code,'spec_drift');assert.equal(blocked.generation,2);
+  assert.match(blocked.reason,/并行成员停在终态.*改排为串行第二代/);assert.doesNotMatch(blocked.reason,SINGLE_TASK_ONLY);
+  assert.doesNotMatch(git(codeProject,['log','-1','--format=%B',blocked.branch]),SINGLE_TASK_ONLY);
+  let result=rescheduled;
+  for(let count=0;count<4&&result.state!=='run_done';count++)result=await open().handle({operation:'advance',requestId:`finish-${count}`});
+  assert.equal(result.state,'run_done',JSON.stringify(result));
+  assert.doesNotMatch(fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8'),/- \[ \]/);
+}
+
+test('parallel member stopped on a check, then its spec changes: the batch reschedules it and finishes on the new spec',()=>
+  scenario('parallel-develop-check-retry',{exercise:async context=>{
+    const {specsDir,feature,open}=context;
+    const first=await open().handle({operation:'advance',requestId:'first'});
+    assert.equal(first.code,'develop_checks_not_passed',JSON.stringify(first));
+    fs.writeFileSync(path.join(specsDir,feature,'design.md'),'# Fixture\nchanged design\n');reapprove(specsDir);
+    await finishes(context,await open().handle({operation:'advance',requestId:'second'}));
+  }}));
+
+test('parallel member halted by a spec change mid-develop: the batch reschedules it and finishes on the new spec',()=>{
+  let changed=false,target=null;
+  return scenario('parallel',{
+    duringDevelop:definition=>{
+      if(changed||definition.identity.taskId!=='T-002')return;changed=true;
+      fs.writeFileSync(path.join(target.specsDir,target.feature,'design.md'),'# Fixture\nchanged mid-develop\n');reapprove(target.specsDir);
+    },
+    exercise:async context=>{
+      target=context;
+      await finishes(context,await context.open().handle({operation:'advance',requestId:'first'}));
+    }});
+});
