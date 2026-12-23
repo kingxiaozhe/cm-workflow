@@ -34,7 +34,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-host.mjs" serve \
 收到 host_ready 后先请求 status，再用实际展示过的固定目标发送所选恢复操作。
 驾驶员 PLAN 带原 `controlConfig`、`mode:"resume"`、配置参数及 `reason`，固定 `expectedControl` 后调用相应 operation；reconcile_review 改用原 invocationId，不添加 reason。
 换会话额外使用 `originalHostContext`；当前 `hostContext` 仍是真实会话。普通 `advance/complete/finish` 不带恢复目标。
-v2 当前不开放 supersede 或原 r2 blocked 的 runner-owned correction 完成；这些卡点保留旧证据、报告限制，不改 journal/tasks、不切 legacy。
+cm-ai 第二轮审查未过：新版（control v2）单任务、当前会话开发、单代码根的运行停在 `review_limit` 时，有每任务一次的「第三次受控审查」（见 `docs/cm-control-policy-v2.md`）；停在 `review_blocked` 的运行、批次成员、旧协议（legacy）、provider／外部模型、bootstrap 和受保护运行没有。v2 的 supersede 重开只对单任务开放，批次成员不支持。没有出口的卡点保留旧证据、报告限制，不改 journal/tasks、不切 legacy。
 
 ## 开发交付阻断与存档限额
 
@@ -81,7 +81,7 @@ requirements 与树中全部 AGENTS.md 正文）合计超过 2 MiB 或 256 个�
 
 ## 应答缺失、无效或迟到
 
-**v2：**`pendingAction=resume/complete` 的本节可重试阻断仍用普通 `advance/complete`。`pendingAction=develop_redo` 则先确认写入停止，使用固定 `status.controlTarget` 的 version 2 `develop_redo`，随后普通 `advance`；文档同步重做同样处理。恢复名额用完需 supersede 的出口在 v2 未开放，保留现场，不能借 legacy 参数新建运行。
+**v2：**`pendingAction=resume/complete` 的本节可重试阻断仍用普通 `advance/complete`。`pendingAction=develop_redo` 则先确认写入停止，使用固定 `status.controlTarget` 的 version 2 `develop_redo`，随后普通 `advance`；文档同步重做同样处理。恢复名额用完时，v2 单任务可按下文 supersede 重开，批次成员不支持；保留现场，不能借 legacy 参数新建运行。
 
 会话没给出可用应答时，宿主不再停在 `unknown/reconcile`，而是给出可重试的阻断；旧运行恢复后按原 journal 同样投影，原记录不改写，新记录只追加。
 每种出口每运行最多 2 次；用满后同样的卡点显示为明确的上限阻断（`check_answer_retry_limit`、`complete_recheck_limit`、`develop_redo_limit`、`documentation_sync_retry_limit`，`pendingAction=none`），legacy 的 reason 写明剩下的出口：查清根因后用 `--supersede-reviewed-evidence` 新建运行，本运行留在盘上的改动需还原或加 `--accept-superseded-code-drift`。上限阻断由 journal 推导，不另写记录。所有提问都有应答期限（`CM_HOST_ANSWER_TIMEOUT_MINUTES`，见 `docs/user-guide.md`），到期后才到的应答一律拒收为 `host_response_late`。
@@ -119,7 +119,7 @@ requirements 与树中全部 AGENTS.md 正文）合计超过 2 MiB 或 256 个�
 
 新建运行第一次完成时，代码与已审一致且只有命令检查就复用已审检查，不会出现完成前复查阻断；下文适用于旧运行、含视觉检查、开发检查改动过已有文件、已有完成结果或创建时设了 `CM_AI_COMPLETION_CHECK_REUSE=off` 的运行。
 
-**v2：**本节可恢复的 `completion_checks_changed/completion_package_changed` 用原配置 resume 后 `complete/advance`，不带 token、不重审已接受包。终态 `develop_retry_limit/completion_retry_limit/package_mismatch` 不可无限重试；v2 supersede 未开放，不删记录或改用 legacy。
+**v2：**本节可恢复的 `completion_checks_changed/completion_package_changed` 用原配置 resume 后 `complete/advance`，不带 token、不重审已接受包。终态 `develop_retry_limit/completion_retry_limit/package_mismatch` 不可无限重试；v2 单任务可按下文 supersede 重开，批次成员不支持，不删记录或改用 legacy。
 
 一个运行最多 6 次计数调用（本地拒绝的开发结果、自动重派的审查和被放弃的调用不计）和 6 个计数 effect（只有 develop、review；complete、
 QA、文档与收尾不占名额；本地拒绝的开发结果、检查产物越界、自动重派的审查和被放弃的审查结果不计）。经授权的第三次受控审查从授权时起另有开发、审查各一次名额（上限取原上限与「授权时已用 + 2」中的大者）。任何可重试的开发阻断反复出现、
@@ -164,7 +164,7 @@ Claude 诊断只做回环请求捕获，`stopped_by_probe` 表示诊断自身终
 
 ## 规格漂移、代码漂移与审查失败
 
-**v2：**只有本任务材料不变且 `pendingAction=spec_rebind` 的单任务能用固定 `launchControlTarget` 启动换绑；带 `--mode resume --expected-control FILE --rebind-spec-material --spec-rebind-reason REASON`，同一 control policy 与原配置，不带旧权限。其他规格漂移先还原；批次换绑和 v2 supersede 均未开放。已接受审查的代码漂移清理后普通 advance 不重派；无结论重派与放弃按下面各节。
+**v2：**只有本任务材料不变且 `pendingAction=spec_rebind` 的单任务能用固定 `launchControlTarget` 启动换绑；带 `--mode resume --expected-control FILE --rebind-spec-material --spec-rebind-reason REASON`，同一 control policy 与原配置，不带旧权限。其他规格漂移先还原；批次换绑和批次成员的 supersede 均未开放。已接受审查的代码漂移清理后普通 advance 不重派；无结论重派与放弃按下面各节。
 
 规格经补正分级换绑或 `cm-prd --change` 重新批准后，在途运行的 `status` 报 `spec_drift` 并列出变化文件：只动了其他任务的条目、依赖或用例
 （requirements.md、design.md 整份未变，本任务条目含续行未变）时
@@ -231,7 +231,7 @@ Codex 审查返回 429／Too Many Requests／rate limit 时同样记为 `reviewe
 
 ### 每轮无结论重派
 
-**v2：**自动可重试结束仍在原 attempt 普通 `advance`；状态要求 `abandon_review` 时先核对旧进程已停，带固定 wire target 显式发送，然后 `advance` 自动派发新绑定的 fresh Review。共用本节预算，不传旧审查/放弃旗标。外部模型/执行策略需对账的状态只用已支持的 version 2 `reconcile_review` 与目标；无可用回执时，只有审查进程已证明退出且没有最终消息的结束可以 `abandon_review`（见本节末），其余保留 unknown，不能把它当未调用。预算用尽后的 supersede 在 v2 未开放。
+**v2：**自动可重试结束仍在原 attempt 普通 `advance`；状态要求 `abandon_review` 时先核对旧进程已停，带固定 wire target 显式发送，然后 `advance` 自动派发新绑定的 fresh Review。共用本节预算，不传旧审查/放弃旗标。外部模型/执行策略需对账的状态只用已支持的 version 2 `reconcile_review` 与目标；无可用回执时，只有审查进程已证明退出且没有最终消息的结束可以 `abandon_review`（见本节末），其余保留 unknown，不能把它当未调用。预算用尽后 v2 单任务可按下文 supersede 重开，批次成员不支持。
 
 一轮审查（attempt）最多无结论重派 **2 次**，单独计数，不算两轮审查轮次，也不占调用与 effect 名额；重派只在本轮没有接收任何结论时发生，所以不会出现第三份结论。三种来源共用这 2 次：
 
@@ -280,7 +280,7 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 ## 放弃审查调用与 effect
 
-**v2：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后的 v2 supersede 未开放。
+**v2：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后 v2 单任务可按下文 supersede 重开，批次成员不支持。
 
 单任务 V3 的审查调用若已登记（可能已 started）但没有 result，或如上所述已有未被接收的结果，操作员先确认旧 host 与 Review 进程都退出，
 再用原 runId 恢复并显式放弃该调用：

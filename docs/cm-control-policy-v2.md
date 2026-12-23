@@ -327,8 +327,8 @@ v2 策略随新运行持久化并纳入新版执行指纹。旧 metadata 中该�
 
 ## 兼容 taskgate 的一次受控补正
 
-**仅支持没有 JS ownership 的兼容 taskgate 任务。** cm-ai 新单任务和批次的第二轮仍正式 blocked；
-唯一的 runner-owned 用法是上文经显式授权的「第三次受控审查」，由原运行自己准备和封存，不经这里的命令行。它们不能通过这里的 prepare/publish/mark-done 完成原 run。
+**仅支持没有 JS ownership 的兼容 taskgate 任务。** cm-ai 运行第二轮审查未过时，这里不提供出口；
+唯一的 runner-owned 用法是上文经显式授权或策略自动授权的「第三次受控审查」，由原运行自己准备和封存，不经这里的命令行。它们不能通过这里的 prepare/publish/mark-done 完成原 run。
 存在保留的 JS journal、JS run 或 unknown ownership 证据时，兼容 writer 正式拒绝；不得删证据、手改 journal/batch 或改走兼容 writer 绕过 owner。
 准备前先核对该任务没有 JS ownership，准备入口也必须在发现这种证据时拒绝，不能先生成无法完成的半套补正材料。
 兼容 writer 自己会拒绝的残留（空数据库、缺少或不匹配的 `writer-ready.json`、孤立证书）同样在准备前拒绝，不自动修复或重新初始化。
@@ -425,7 +425,7 @@ owner 仍活跃或无法核实是否退出时保留锁与证据，不删锁重�
 这里说明源入口的控制合同。源文件更新不表示已安装插件、当前会话已加载新版 Skill 或真实模型可用。
 本地合成/临时目录检查、实际 provider 调用、独立 Review、安装与生产发布分别报告。
 定向夹具和源码审查结果见本轮交接记录；本文示例不等于真实 provider 或业务运行验收。
-cm-ai 新单任务/批次的 r2 blocked correction completion 未支持；上方独立 taskgate 补正不提供原 runner 或 batch 的完成路径。
+cm-ai 运行第二轮审查未过时，只有上文「第三次受控审查」列明的单任务运行有续审出口，批次成员没有；上方独立 taskgate 补正不提供原 runner 或 batch 的完成路径。
 本次本地方案不包含安装、提交、push、发布、部署或资金动作。
 
 

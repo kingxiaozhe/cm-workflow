@@ -180,9 +180,12 @@ existing fixed `--correction` selector. Drift, missing Learning, duplicate
 continuation or a new blocking finding refuses completion; no manual checkbox,
 third ordinary round, journal reset or extra completion path is introduced.
 This correction slice changes only owner-free compatibility taskgate evidence
-and the exact task checkbox. cm-ai v2 single-task and batch r2 remains formally
-blocked, with no runner-owned correction completion entrance. Compatibility
-`mark-done` cannot finish that JS-owned run, restore its batch, advance N6/N7/N8
+and the exact task checkbox. A cm-ai v2 single-task run
+developed in the current session on one code root and stopped on `review_limit`
+has one runner-owned third controlled review per task; see
+`docs/cm-control-policy-v2.md`. Runs stopped on `review_blocked`, batch members,
+and legacy, provider, external-model, bootstrap or protected runs have none.
+Compatibility `mark-done` cannot finish that JS-owned run, restore its batch, advance N6/N7/N8
 or publish `run_done`. Never delete ownership evidence or hand-edit journal/batch
 state to imply completion.
 The source declaration cannot widen real dialogue authorization or external
@@ -319,7 +322,7 @@ Run `node --test scripts/cm-task-gate.test.mjs` for the ownership and completion
 path. `python3 scripts/test-task-gate.py` only checks that the compatibility adapter
 has not regained duplicate business rules.
 
-The formal but inactive JS host assembly may call `taskOwnerTarget(store)` to identify the genuine
+The formal JS host assembly calls `taskOwnerTarget(store)` to identify the genuine
 live task-enabled handle. Private per-module registration plus existing binding
 and raw-store guards are required; a path, copied method or run ID is insufficient.
 The frozen target is a point-in-time identity, not a persistent lease, task-content
