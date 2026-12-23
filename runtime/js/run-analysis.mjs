@@ -56,8 +56,9 @@ function unionDuration(intervals){
   }
   return total;
 }
-// onStep (closeout bill only): every progress step with its attempt, and interval
-// [start,end] ms or null when the step could not be paired.
+// onStep (closeout bill only): every cm-ai host operation with its attempt, and
+// interval [start,end] ms or null when it could not be paired. Rows outside that
+// protocol (such as progress rows a model wrote itself) are never reported as gaps.
 function timingReport(rows,returnedReviews,onStep=()=>{}){
   const groups=new Map();let unrecognized=0;
   rows.forEach((row,index)=>{
@@ -67,7 +68,7 @@ function timingReport(rows,returnedReviews,onStep=()=>{}){
     const ai=row.workflow==='cm-ai'&&!Object.hasOwn(row,'segment')
       &&['developing','checking','verifying','review_starting','reviewing'].includes(row.phase_name)
       &&identifiedTask(row);
-    if(!label(row.operation_id)||!label(row.phase_name)||!prd&&!ai){unrecognized++;onStep({stage:row.phase_name,attempt:row.attempt,interval:null});return;}
+    if(!label(row.operation_id)||!label(row.phase_name)||!prd&&!ai){unrecognized++;return;}
     const protocol=ai?'cm-ai-host-operation':'cm-prd-segment';
     const id=key([row.run_id,row.workflow,row.operation_id,row.phase_name,protocol,
       ...(ai?[row.feature,row.task,row.attempt]:[row.segment])]);
@@ -76,23 +77,24 @@ function timingReport(rows,returnedReviews,onStep=()=>{}){
   });
   const stages=new Map(),intervalsByRun=new Map(),reviews=[];let incomplete=0,pauses=0,paired=0,combined=0;
   for(const group of groups.values()){
-    const {start,complete}=group,step={stage:group.stage,attempt:(start[0]??complete[0]).row.attempt,interval:null};
+    const {start,complete}=group;
+    const report=interval=>{if(group.protocol==='cm-ai-host-operation')onStep({stage:group.stage,attempt:(start[0]??complete[0]).row.attempt,interval});};
     // One entry per review invocation: start = review began, complete = the reviewer's result returned.
     const review=group.protocol==='cm-ai-host-operation'&&group.stage==='review_starting'
       ?(()=>{const row=(start[0]??complete[0]).row;const item={runId:row.run_id,feature:row.feature,task:row.task,attempt:row.attempt,
         operationId:row.operation_id,order:(start[0]??complete[0]).index,durationMs:null,outcome:complete.length===1?complete[0].row.outcome??null:null,reason:null};
         reviews.push(item);return item;})():null;
     if(start.length!==1||complete.length!==1){
-      incomplete++;onStep(step);
+      incomplete++;report(null);
       if(review)review.reason=start.length>1||complete.length>1?'duplicate_events':start.length?'end_event_missing':'start_event_missing';
       continue;
     }
     const first=start[0],last=complete[0],a=timestamp(first.row.at),b=timestamp(last.row.at);
     const allowed=group.protocol==='cm-ai-host-operation'?['returned','failed','aborted']:['completed','awaiting_input','blocked'];
     if(a===null||b===null||b<a||first.index>=last.index||!allowed.includes(last.row.outcome)){
-      incomplete++;onStep(step);if(review)review.reason='pair_invalid';continue;
+      incomplete++;report(null);if(review)review.reason='pair_invalid';continue;
     }
-    onStep({...step,interval:[a,b]});
+    report([a,b]);
     if(review)review.durationMs=b-a;
     if(review&&last.row.outcome==='returned')returnedReviews.set(last.index,a);
     paired++;if(last.row.outcome==='awaiting_input')pauses++;
@@ -392,22 +394,25 @@ export function closeoutTimeLines({specs,runId}){
   try{
     if(!label(runId))return [];
     const {rows}=selectRunRows(readRunRows(specs),runId);
-    const code={intervals:[],missing:0},rework={intervals:[],missing:0};let firstRoundTimed=false;
+    const code={intervals:[],missing:0,session:false},rework={intervals:[],missing:0,session:false};let firstRoundTimed=false;
     // A reviewer's run, or anything done after a review sent the work back.
     const add=({stage,kind,attempt,interval})=>{
       const part=['review_starting','reviewing'].includes(stage)||['revision','continuation'].includes(kind)||attempt>1?rework:code;
       if(kind==='develop'&&interval)firstRoundTimed=true;
-      if(interval)part.intervals.push(interval);else part.missing++;
+      if(!interval){part.missing++;return;}
+      part.intervals.push(interval);if(kind)part.session=true;
     };
     const {reviews}=timingReport(rows,new Map(),add);sessionWorkReport(rows,add);
     if(!code.intervals.length&&!rework.intervals.length)return [];
-    const line=(name,{intervals,missing},notes=[])=>{
-      const shown=[...(intervals.length?notes:[]),...(missing?[`另有 ${missing} 步缺起止时间，未计入`]:[])];
+    const line=(name,{intervals,missing,session},notes=[])=>{
+      const shown=[...notes,...(session?['含会话停下等人的时间']:[]),...(missing?[`另有 ${missing} 步缺起止时间，未计入`]:[])];
       return `耗时｜${name}：${intervals.length?durationText(unionDuration(intervals)):'无记录'}${shown.length?`（${shown.join('；')}）`:''}`;
     };
+    // Only a returned call gave a verdict; failed, aborted or unfinished ones are named apart.
+    const returned=reviews.items.filter(item=>item.outcome==='returned').length,without=reviews.items.length-returned;
     return [line('准备与读规则',{intervals:[],missing:0}),
-      line('写代码与跑检查',code,[firstRoundTimed?'含会话停下等人的时间':'如果代码是在当前会话里写的，首轮写代码的时间没有记录，未计入']),
-      line('审查与打回返工',rework,[`审查 ${reviews.items.length} 次`])+'；QA 和收尾不在这三行内'];
+      line('写代码与跑检查',code,code.intervals.length&&!firstRoundTimed?['如果代码是在当前会话里写的，首轮写代码的时间没有记录，未计入']:[]),
+      line('审查与打回返工',rework,rework.intervals.length||without?[`审查 ${returned} 次${without?`，另有 ${without} 次没有结论`:''}`]:[])+'；QA 和收尾不在这三行内'];
   }catch{return [];}
 }
 export function runAnalysisLines(report){
