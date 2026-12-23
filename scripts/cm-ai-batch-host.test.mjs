@@ -506,7 +506,7 @@ import {configFingerprint} from ${JSON.stringify(workerModule)};
 export {readConversationReviewConfiguration,readConversationReviewConfigurationValue,readConversationProtection} from ${JSON.stringify(hostModule)};
 export {parseHostInputLimit,inputLimitReason} from ${JSON.stringify(sessionModule)};
 export const calls=[];export let scheduler;
-export {batchTaskRunId,BATCH_MEMBER_ACTIONS,BATCH_MEMBER_REDO} from ${JSON.stringify(new URL('./cm-ai-batch-run.mjs',import.meta.url).href)};
+export {batchTaskRunId,BATCH_MEMBER_ACTIONS} from ${JSON.stringify(new URL('./cm-ai-batch-run.mjs',import.meta.url).href)};
 export function createConversationExecution(...args){calls.push(args);return {};}
 export async function runReviewPreflight(definition,{model}){return {model,disabledSkills:[],preflight:{passed:true,
   cli_model:model,prompt_transport:'stdin',config_fingerprint:configFingerprint({cwd:definition.codeProject,model})}};}
@@ -573,6 +573,7 @@ test('Q24 batch host recovers a serial member stopped at develop_redo and contin
     for(const [flag,code] of [['--revise-qa-config','batch_qa_revision_unavailable'],['--rebind-spec-material','batch_spec_rebind_unavailable']]){
       const unsupported=spawnSync(process.execPath,[cli,...f.args,flag,'x'],{env:f.env,encoding:'utf8',timeout:5000});
       assert.equal(unsupported.status,1);assert.match(unsupported.stderr,new RegExp(code));assert.match(unsupported.stderr,/出口/);
+      if(code==='batch_spec_rebind_unavailable')assert.match(unsupported.stderr,/去掉这两个参数重新启动批次宿主，按 status 里该成员 reason 写的出口处理/);
     }
     const recovered=await execute(f,{args:['--allow-develop-redo','1.work/T-001'],
       operations:[redo,{operation:'advance',requestId:'advance'}]});

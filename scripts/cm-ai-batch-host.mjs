@@ -6,7 +6,7 @@ import {readBatchExternalModels,freezeBatchExternalModels,batchModelsFile} from 
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createCmAiBatch,batchTaskRunId,BATCH_MEMBER_ACTIONS,BATCH_MEMBER_REDO} from './cm-ai-batch-run.mjs';
+import {createCmAiBatch,batchTaskRunId,BATCH_MEMBER_ACTIONS} from './cm-ai-batch-run.mjs';
 import {validEnvironmentFailureReason} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {assertCreatableScope} from './cm-ai-run.mjs';
 import {createConversationExecution,readConversationReviewConfiguration,readConversationReviewConfigurationValue,readConversationProtection,runReviewPreflight} from './cm-ai-host.mjs';
@@ -35,7 +35,7 @@ const actionFlags=new Map(Object.entries(BATCH_MEMBER_ACTIONS).map(([name,{flag}
 const UNSUPPORTED={'--revise-qa-config':'batch_qa_revision_unavailable','--qa-config-revision-reason':'batch_qa_revision_unavailable',
   '--rebind-spec-material':'batch_spec_rebind_unavailable','--spec-rebind-reason':'batch_spec_rebind_unavailable'};
 const UNSUPPORTED_REASON={batch_qa_revision_unavailable:'批次不能修订单个成员的 QA 配置：每个成员的运行指纹绑定整批 workflows，改一个成员会让其他成员都无法恢复，单任务宿主也打不开批次成员运行。出口：QA 环境问题用 --rerun-blocked-qa（必要时加 --qa-environment-failure 原因）；确需改 QA 命令，取消本批次后用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务',
-  batch_spec_rebind_unavailable:`批次成员不能换绑规格。出口：还原这些规格改动并重新批准后继续本批次；或${BATCH_MEMBER_REDO}`};
+  batch_spec_rebind_unavailable:'批次成员不能换绑规格。出口：去掉这两个参数重新启动批次宿主，按 status 里该成员 reason 写的出口处理（各类批次的出口不同：还原规格改动并重新批准后继续本批次，或按它写的方式重做该任务）'};
 
 // Which launch input picked a batch member's reviewer, for a tool_preflight_missing reason.
 // --review-runtime (#302) is refused with --protected-config and --external-models, so those

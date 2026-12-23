@@ -49,34 +49,38 @@ export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:task
 // operations. The member names what changed (specificationDrift, from the runner)
 // and this adds the exits the batch really has. Each one is walked on a real batch
 // (cm-ai-spec-rebind.test.mjs serial and v2, cm-ai-batch-spec-drift.test.mjs parallel);
-// do not add an exit here without walking it:
+// do not add an exit, or say one is missing, without walking it:
 // - reverting the spec (and re-approving) lets the same member continue, except a
 //   member that halted in the middle of an effect (stored blocked/spec_drift);
-// - a serial member is redone by the single-task host after the batch is cancelled,
-//   and the rest is planned as a new batch;
-// - an idle cancel of a parallel group does not end its member runs, so a parallel
-//   member has no redo of its own; one stopped in a terminal state never shows this
-//   text as the batch result: the batch reschedules it serially or stops with its own
-//   exits (parallelGroup), and the text only lands in the log row and WIP commit;
-// - a v2 batch has no supersede operation.
+// - a serial member is redone by the single-task host after the batch is cancelled
+//   (v2: with the old run's supersedeTarget), once the spec is approved again, and
+//   the rest is planned as a new batch;
+// - a parallel member stopped before its merge is rescheduled serially by the next
+//   advance (or stopped with the batch's own exits), so this text then only lands in
+//   the log row and WIP commit; one already in its merge is never rescheduled and
+//   this text is the batch result, so it still names the spec revert.
 const SPEC_REVERT='还原这些规格改动并重新批准后继续本批次';
-export const BATCH_MEMBER_REDO='取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务；'
-  +'完成后提交代码，剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续';
-const V2_NO_REDO='v2 批次不提供作废旧证据后重做的出口；保留原记录，不改走旧入口。';
+const REDO_REST='完成后提交代码，剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续';
+const MEMBER_REDO={
+  legacy:`取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务；${REDO_REST}`,
+  v2:'取消本批次，还原该任务已改动的代码后，按 docs/cm-control-policy-v2.md「卡死任务重开：v2 create supersede」用单任务宿主 cm-ai-host.mjs 以原策略新建运行重做该任务'
+    +`（--supersede-reviewed-evidence --supersede-reason 原因 --supersede-target FILE，FILE 保存该成员旧运行 cm-ai-run.mjs inspect-history 返回的 supersedeTarget）；${REDO_REST}`};
+const PARALLEL_STOPPED='尚未进入合并的并行成员，下一次 advance 由批次按原始存档改排为串行第二代重做，或停下并在批次结果里给出出口；已进入合并的成员不会改排';
 function memberSpecDriftReason(result,{parallel,protocol}){
-  const {kind,cause}=result.specificationDrift;
-  const halted='规格在该成员运行执行中途变化，运行已停在 blocked/spec_drift；还原规格也不能继续，批次成员不能换绑。';
-  const what=kind==='halted'?halted:kind==='unapproved'?`${cause}。`:kind==='rebindable'?`${cause}批次成员不能换绑。`:cause;
-  if(parallel&&memberRunStopped(result))
-    return `${what}并行成员停在终态，下一次 advance 由批次按它的原始存档决定：改排为串行第二代重做，或停下并在批次结果里给出出口。`;
-  if(kind==='unapproved')return `${what}出口：把规格还原成批准时的内容后继续本批次；或按 cm-spec-amend.mjs inspect 的分级完成补正或重新批准。`
-    +'批次成员不能换绑：重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift，届时按 status 给出的出口处理。';
-  if(kind==='halted')return protocol==='v2'
-    ?`${what}v2 批次没有能继续或重做该成员的操作；保留原批次与运行记录，交由维护者处理，不改走旧入口。`
-    :`${what}出口：${BATCH_MEMBER_REDO}。`;
-  if(protocol==='v2')return `${what}出口：${SPEC_REVERT}。${V2_NO_REDO}`;
-  if(parallel)return `${what}出口：${SPEC_REVERT}。并行组成员没有单独重做的出口。`;
-  return `${what}出口：${SPEC_REVERT}；或${BATCH_MEMBER_REDO}。`;
+  const {kind,cause}=result.specificationDrift,redo=MEMBER_REDO[protocol==='v2'?'v2':'legacy'];
+  if(kind==='halted'){
+    const what='规格在该成员运行执行中途变化，运行已停在 blocked/spec_drift；还原规格也不能让它继续，批次成员不能换绑。';
+    return parallel?`${what}${PARALLEL_STOPPED}。`
+      :`${what}出口：先让规格处于已批准状态（重新批准这次变更，或还原），再${redo}。`;
+  }
+  const stopped=parallel&&memberRunStopped(result);
+  if(kind==='unapproved')return `${cause}。出口：把规格还原成批准时的内容后继续本批次；或按 cm-spec-amend.mjs inspect 的分级完成补正或重新批准。`
+    +'批次成员不能换绑：重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift，届时按 status 给出的出口处理。'
+    +(stopped?`不还原就 advance 时：${PARALLEL_STOPPED}，仍停在这里。`:'');
+  const revert=`${kind==='rebindable'?`${cause}批次成员不能换绑。`:cause}出口：${SPEC_REVERT}`;
+  if(stopped)return `${revert}。不还原就 advance 时：${PARALLEL_STOPPED}，仍停在这里。`;
+  if(parallel)return `${revert}。并行组成员没有单独重做的出口。`;
+  return `${revert}；或${redo}。`;
 }
 export function batchMemberResult(result,{parallel=false,taskKey=null,protocol='legacy'}={}){
   const decorate=value=>{
@@ -1117,7 +1121,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       :!['blocked','cancelled','unknown','fixture_completed'].includes(history.state.state)?`supersede 不接受原始状态 ${raw}`
       :`外部运行守卫会拒绝在这个代码根上新建运行（原严格运行仍为 ${raw} 或有未对账的调用），原调用对账也不可用`;
     const exit=`只读核对 ${key} 原运行的记录、进程与 worktree（${location(key).worktree}）；`
-      +(controlPolicy?'v2 批次不提供作废旧证据后重做的出口；保留原批次、运行与 worktree，核对原调用与 reason 后交由维护者处理，不改走旧入口'
+      +(controlPolicy?'v2 不支持作废旧证据后新建运行；保留原批次、运行与 worktree，核对原调用与 reason 后交由维护者处理，不改走旧入口'
         :supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，用单任务宿主 cm-ai-host.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务`
         :`批次与单任务宿主目前都没有能处理它的操作：${why}${original}。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理`);
     return Object.freeze({outcome:'blocked',state:'blocked',code:'batch_parallel_member_unresolved',batchId:config.batchId,

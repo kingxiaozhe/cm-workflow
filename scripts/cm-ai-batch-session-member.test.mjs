@@ -161,7 +161,7 @@ export const preflights=[];
 export async function runReviewPreflight(definition,{model,runtime}){preflights.push(runtime);return syntheticReviewConfig(definition.codeProject,runtime,model);}
 export {parseHostInputLimit,inputLimitReason} from ${JSON.stringify(sessionModule)};
 export const calls=[];export let scheduler;
-export {batchTaskRunId,BATCH_MEMBER_ACTIONS,BATCH_MEMBER_REDO} from ${JSON.stringify(new URL('./cm-ai-batch-run.mjs',import.meta.url).href)};
+export {batchTaskRunId,BATCH_MEMBER_ACTIONS} from ${JSON.stringify(new URL('./cm-ai-batch-run.mjs',import.meta.url).href)};
 export function createConversationExecution(...args){calls.push(args);return {};}
 export function createCmAiBatch(options){scheduler=options;return {async handle(){
   for(const task of options.configuration.tasks)await options.executionFor({feature:task.feature,identity:{taskId:task.taskId},

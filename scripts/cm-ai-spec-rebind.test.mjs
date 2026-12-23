@@ -9,7 +9,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {buildManifest} from './cm-spec-manifest.mjs';
-import {openControlRun} from './cm-ai-run.mjs';
+import {openControlRun,inspectRunHistory} from './cm-ai-run.mjs';
 import {approveCmAiSpecs,inspectCmAiAdmission} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {writeSpecsStatus,readSpecsStatus} from '../runtime/js/specs-status.mjs';
 import {approvedTaskGrammar} from '../runtime/js/spec-task-line.mjs';
@@ -563,14 +563,19 @@ test('batch member spec drift: the text follows kind, protocol and whether a par
       if(kind==='halted'&&state!=='blocked')continue;
       const output=batchMemberResult(member(kind,{state}),{parallel,protocol}),label=`${kind}/${protocol}/${parallel}/${state}`;
       assert.equal(output.pendingAction,'none',label);assert.doesNotMatch(output.reason,SINGLE_TASK_ONLY,label);
-      // A parallel member in a terminal state is the batch's to reschedule or stop: no exit is promised here.
-      if(parallel&&state==='blocked'){assert.match(output.reason,/并行成员停在终态.*改排为串行第二代/,label);assert.doesNotMatch(output.reason,/出口：/,label);continue;}
-      const redo=/取消本批次.*--supersede-reviewed-evidence.*提交代码.*新的批次 ID/.test(output.reason),revert=/还原.*继续本批次/.test(output.reason);
+      const redo=/取消本批次.*--supersede-reviewed-evidence.*提交代码.*新的批次 ID/.test(output.reason),revert=/出口：.*还原.*继续本批次/.test(output.reason);
+      // Reverting the spec is named whenever it works: always, except for a member that halted mid-effect.
       assert.equal(revert,kind!=='halted',label);
-      assert.equal(redo,protocol==='legacy'&&!parallel&&['rebindable','changed','halted'].includes(kind),label);
+      // The redo outside the batch is a serial member's exit, in both protocols.
+      assert.equal(redo,!parallel&&['rebindable','changed','halted'].includes(kind),label);
+      if(redo)assert.equal(/卡死任务重开.*--supersede-target FILE.*inspect-history/.test(output.reason),protocol==='v2',label);
+      if(redo&&kind==='halted')assert.match(output.reason,/出口：先让规格处于已批准状态（重新批准这次变更，或还原），再取消本批次/,label);
+      // A stopped parallel member: the batch reschedules it before its merge and never after.
+      const stopped=/尚未进入合并的并行成员，下一次 advance 由批次按原始存档改排为串行第二代重做.*已进入合并的成员不会改排/.test(output.reason);
+      assert.equal(stopped,parallel&&state==='blocked',label);
+      if(stopped&&kind!=='halted')assert.match(output.reason,/不还原就 advance 时：.*仍停在这里。$/,label);
       if(kind==='unapproved')assert.match(output.reason,/重新批准后的规格与该成员创建时不同的，它仍停在 spec_drift/,label);
-      if(protocol==='v2'&&kind!=='unapproved')assert.match(output.reason,/v2 批次/,label);
-      if(parallel&&protocol==='legacy'&&kind!=='unapproved')assert.match(output.reason,/并行组成员没有单独重做的出口/,label);
+      if(parallel&&state!=='blocked'&&kind!=='unapproved')assert.match(output.reason,/并行组成员没有单独重做的出口/,label);
     }
   // Unclassified results keep their reason, but never advertise the rebind.
   const bare=batchMemberResult({state:'blocked',code:'spec_drift',pendingAction:'spec_rebind',reason:'原文'});
@@ -580,26 +585,29 @@ test('batch member spec drift: the text follows kind, protocol and whether a par
   const document=fs.readFileSync(fileURLToPath(new URL('../docs/js-workflow-control.md',import.meta.url)),'utf8');
   for(const sentence of ['`cancel` 本运行、supersede 本运行都不是批次操作','还原成批准时的内容就能继续',
     '完成后自己提交代码（主目录不干净时新批次会以 `batch_main_dirty` 拒绝），剩余任务用新的批次 ID 重新生成批次',
-    '还原规格也不能继续，只剩批次外重做','改排为串行第二代重做（新运行绑定重新批准后的规格）',
-    '**v2 批次**不提供作废旧证据后重做的出口','`kind` 为 `unapproved`（未批准）、`rebindable`（只动了别的任务）、`changed`（本任务内容变了）或 `halted`（中途停下）'])
+    'v2 批次同样走得通，按「卡死任务重开：v2 create supersede」带 `--supersede-target`','还原规格也不能继续，只剩批次外重做，而且要先让规格回到已批准状态',
+    '尚未进入合并的，下一次 `advance` 由批次按原始存档改排为串行第二代重做','已进入合并的不会改排，成员的 `reason` 就是批次结果，仍写还原规格这条出口',
+    '`kind` 为 `unapproved`（未批准）、`rebindable`（只动了别的任务）、`changed`（本任务内容变了）或 `halted`（中途停下）'])
     assert.ok(document.includes(sentence),sentence);
 });
 // The real batch below: T-001 then T-002, serial, in the main checkout.
+const V2_POLICY={version:2,development:'provider',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
 async function serialBatch(t,{hold=true,onDevelop=()=>{},v2=false}={}){
   const f=fixture(t),{createCmAiBatch,batchTaskRunId}=await import('./cm-ai-batch-run.mjs');
   const git=(...args)=>{const result=spawnSync('git',['-C',f.codeProject,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);return result.stdout;};
   git('init','-q','-b','main');git('config','user.name','F');git('config','user.email','f@example.invalid');git('add','-A');git('commit','-qm','base');
   const checks={hold};
   const batch=(batchId='rebind-batch-1',tasks=['T-001','T-002'])=>createCmAiBatch({configuration:{version:1,repositoryId:'rebind-fixture',batchId,
-    specsDir:f.specsDir,codeProject:f.codeProject,...(v2?{controlPolicy:{version:2,development:'provider',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'}}:{}),
+    specsDir:f.specsDir,codeProject:f.codeProject,...(v2?{controlPolicy:V2_POLICY}:{}),
     tasks:tasks.map(taskId=>({feature:f.feature,taskId,scope:[taskId==='T-001'?'a.mjs':'b.mjs'],requirements:['requirements.md']}))},
   executionFor:async()=>({...executionFor(f,{onDevelop}),check:createHostCheck({cwd:f.codeProject,
     commands:[{id:'hold',command:[process.execPath,'-e',`process.exit(${checks.hold?1:0})`]}]})}),logHome:path.join(f.root,'batch-logs')});
   let count=0;
   const send=(operation,open=batch)=>open().handle({...(v2?{version:2}:{}),operation,requestId:`${operation}-${++count}`});
-  const raw=()=>{const records=JSON.parse(fs.readFileSync(stateFile(f,batchTaskRunId('rebind-batch-1',`${f.feature}/T-001`)),'utf8')).records;
+  const memberRunId=batchTaskRunId('rebind-batch-1',`${f.feature}/T-001`);
+  const raw=()=>{const records=JSON.parse(fs.readFileSync(stateFile(f,memberRunId),'utf8')).records;
     const {state}=readRunnerHistory(records,records[0].payload.config,records[0].payload.version);return `${state.state}/${state.code}`;};
-  return {f,git,batch,send,raw,checks};
+  return {f,git,batch,send,raw,checks,v2,memberRunId};
 }
 const drifted=(result,pattern)=>{assert.equal(result.code,'spec_drift',JSON.stringify(result));assert.equal(result.pendingAction,'none');
   assert.match(result.reason,pattern);assert.doesNotMatch(result.reason,SINGLE_TASK_ONLY);
@@ -607,14 +615,23 @@ const drifted=(result,pattern)=>{assert.equal(result.code,'spec_drift',JSON.stri
 const changeDesign=(f,text='# Design\nsimple, now with a cache\n')=>{fs.writeFileSync(f.file('design.md'),text);reapprove(f);};
 const restoreDesign=f=>changeDesign(f,'# Design\nsimple\n');
 // The redo exit, walked: cancel the batch, restore the code, redo the task with the
-// single-task host, commit, and plan the rest as a new batch.
-async function redoOutsideBatch(b){
+// single-task host (v2: with the old member run's supersedeTarget), commit, and plan
+// the rest as a new batch.
+async function redoTask(b,runId){
+  const {f,v2,memberRunId}=b;
+  if(!v2)return withRun(f,'create',{decision:{status:'approved'},supersedeReason:'规格变更后重做'},(host,identity)=>ask(host,identity,'advance'),runId);
+  const target=inspectRunHistory(f.definition(memberRunId)).supersedeTarget;assert.ok(target);
+  const execution={...executionFor(f),configuration:{kind:'synthetic-host-v1',controlPolicy:V2_POLICY}};
+  const opened=await openControlRun(f.definition(runId),'create',execution,{supersedeReason:'规格变更后重做',supersedeTarget:target});
+  try{return await opened.controlHost.handle({version:2,operation:'advance',requestId:'advance',identity:f.identity(runId)});}finally{opened.close();}
+}
+async function redoOutsideBatch(b,{beforeRedo=async()=>{}}={}){
   const {f,git,batch,send,checks}=b;
   await send('cancel');
   for(const operation of ['status','advance'])assert.equal((await send(operation)).code,'cancelled');
   git('checkout','--','a.mjs');checks.hold=false;
-  const redone=await withRun(f,'create',{decision:{status:'approved'},supersedeReason:'规格变更后重做'},
-    (host,identity)=>ask(host,identity,'advance'),'rebind-run-redo');
+  await beforeRedo();
+  const redone=await redoTask(b,'rebind-run-redo');
   assert.equal(redone.state,'fixture_completed',JSON.stringify(redone));
   assert.match(fs.readFileSync(f.file('tasks.md'),'utf8'),/- \[x\] T-001/);
   const rest=()=>batch('rebind-batch-2',['T-002']);
@@ -652,27 +669,43 @@ test('batch member, spec not approved: restoring the approved content continues;
   assert.equal((await send('advance')).code,'develop_checks_not_passed');
   changeDesign(f);drifted(await send('status'),/不能换绑。出口：还原/);
 });
+const HALTED=/执行中途变化.*还原规格也不能让它继续，批次成员不能换绑。出口：先让规格处于已批准状态（重新批准这次变更，或还原），再取消本批次.*cm-ai-host\.mjs.*新的批次 ID/;
+const haltingBatch=async(t,change,options={})=>{
+  let changed=false,target=null;
+  const b=await serialBatch(t,{hold:false,...options,onDevelop:()=>{if(!changed){changed=true;change(target);}}});
+  target=b.f;return b;
+};
 test('batch member halted by a spec change mid-develop: the first result names the redo; reverting does not continue',async t=>{
-  let changed=false,fixtureRef;
-  const b=await serialBatch(t,{hold:false,onDevelop:()=>{if(!changed){changed=true;changeDesign(fixtureRef,'# Design\nchanged mid-develop\n');}}});
-  const {f,send,raw}=b;fixtureRef=f;
-  const halted=/执行中途变化.*还原规格也不能继续，批次成员不能换绑。出口：取消本批次.*cm-ai-host\.mjs.*新的批次 ID/;
-  drifted(await send('advance'),halted);assert.equal(raw(),'blocked/spec_drift');
+  const b=await haltingBatch(t,f=>changeDesign(f,'# Design\nchanged mid-develop\n')),{f,send,raw}=b;
+  drifted(await send('advance'),HALTED);assert.equal(raw(),'blocked/spec_drift');
   restoreDesign(f);
-  for(const operation of ['status','advance'])drifted(await send(operation),halted);
+  for(const operation of ['status','advance'])drifted(await send(operation),HALTED);
   await redoOutsideBatch(b);
 });
-test('v2 batch member: reverting the spec continues; no supersede is named, a halted member goes to the maintainer',async t=>{
-  const {f,send}=await serialBatch(t,{v2:true});
+test('batch member halted by an unapproved spec edit: the redo is refused until the spec is approved again',async t=>{
+  const b=await haltingBatch(t,f=>fs.writeFileSync(f.file('design.md'),'# Design\nedited mid-develop, not approved\n')),{f,send}=b;
+  drifted(await send('advance'),HALTED);
+  await redoOutsideBatch(b,{beforeRedo:async()=>{
+    let refused;
+    try{refused=await redoTask(b,'rebind-run-early');}catch(error){refused={state:'refused',code:error.code};}
+    assert.notEqual(refused.state,'fixture_completed',JSON.stringify(refused));
+    assert.doesNotMatch(fs.readFileSync(f.file('tasks.md'),'utf8'),/- \[x\] T-001/);
+    reapprove(f);
+  }});
+});
+test('v2 batch member: reverting the spec continues; the redo goes through the v2 supersede with the old run target',async t=>{
+  const b=await serialBatch(t,{v2:true}),{f,send}=b;
   assert.equal((await send('advance')).code,'develop_checks_not_passed');
   changeDesign(f);
-  const status=await send('status');
-  drifted(status,/不能换绑。出口：还原.*继续本批次。v2 批次不提供作废旧证据后重做的出口/);assert.doesNotMatch(status.reason,/--supersede-reviewed-evidence/);
+  drifted(await send('status'),/不能换绑。出口：还原.*继续本批次；或取消本批次.*卡死任务重开：v2 create supersede.*--supersede-target FILE/);
   restoreDesign(f);assert.equal((await send('advance')).code,'develop_checks_not_passed');
-  let changed=false,fixtureRef;
-  const second=await serialBatch(t,{v2:true,hold:false,onDevelop:()=>{if(!changed){changed=true;changeDesign(fixtureRef,'# Design\nchanged mid-develop\n');}}});
-  fixtureRef=second.f;
-  const stop=/执行中途变化.*v2 批次没有能继续或重做该成员的操作；保留原批次与运行记录，交由维护者处理/;
-  drifted(await second.send('advance'),stop);
-  restoreDesign(second.f);drifted(await second.send('advance'),stop);
+  changeDesign(f);drifted(await send('advance'),/不能换绑/);
+  await redoOutsideBatch(b);
+});
+test('v2 batch member halted mid-develop: reverting does not continue; the v2 supersede redoes it',async t=>{
+  const b=await haltingBatch(t,f=>changeDesign(f,'# Design\nchanged mid-develop\n'),{v2:true});
+  const stop=/执行中途变化.*出口：先让规格处于已批准状态.*卡死任务重开：v2 create supersede.*--supersede-target FILE/;
+  drifted(await b.send('advance'),stop);
+  restoreDesign(b.f);drifted(await b.send('advance'),stop);
+  await redoOutsideBatch(b);
 });
