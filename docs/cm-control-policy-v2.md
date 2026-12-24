@@ -153,6 +153,13 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-drive.mjs" --plan PLAN.json advance
 及原 QA 修复 `fix_action` 的显式恢复子操作，
 必须绑定操作者实际看到并选择的原状态。普通 `advance` 的自动推进不需要这个绑定。
 
+`abandon_review` 有一种情况不用人发：宿主在 Claude 审查途中退出、这次调用没有结果，且进程表里没有残留的 CM 审查进程时，
+普通 `advance` 自动作废这次调用并重派本轮审查，结果带 `reviewAbandonAuto`。证明不了进程已退出、或本轮 2 次无结论重派已用满时，
+它停在原状态并写明原因，再走下面的显式恢复。这不是新的策略字段，也不放宽任何核对。不自动处理的四种情况：Codex 审查；
+开发、检查、完成步骤中途退出（`abandon_effect`）；审查结果已进存档但检查点没写；没有控制策略的旧协议运行。
+批次里两个及以上任务同组并行的成员也不自动处理。
+细节见 [JS 工作流控制](js-workflow-control.md)「v2 自动作废在途 Claude 审查」。
+
 1. 以原策略与配置 `mode:"resume"` 只读 `status`，核对当前 state、code、identity 和原调用是否已停止。QA 修复子操作先读 `fix_status`，使用它返回的含 child 目标。
 2. 展示待恢复操作及它会改变的原记录，取得当前真实对话中对此动作的决定。
 3. 把该次返回的 `controlTarget` 完整复制到 PLAN 的 `expectedControl`；保留固定副本，不再刷新。

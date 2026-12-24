@@ -47,7 +47,7 @@ import {encodeRequirementEvidence} from './requirement-evidence.mjs';
 import {encodeHostReplayEvidence} from './host-replay.mjs';
 import {scopeRevisionBinding,revisedScope,applyScopeRevision} from './scope-revision.mjs';
 import {readProcessStartTime,inspectWorkerGroup} from './worker-process-identity.mjs';
-import {scanClaudeReviewProcesses,CLAUDE_REVIEW_SIGNATURE} from './review-process-scan.mjs';
+import {AUTO_ABANDON_REASON,scanClaudeReviewProcesses,CLAUDE_REVIEW_SIGNATURE} from './review-process-scan.mjs';
 import {recoverRunnerCommitImage} from './task-commit.mjs';
 import {commitRunnerFixture} from './task-commit.mjs';
 import {inspectProviderReview,inspectProviderReviewLive,hasProviderReviewResult,inspectProviderReviewFailure,reviewerStartFailure} from './provider-review-observation.mjs';
@@ -465,19 +465,23 @@ export function createTaskRunner(options) {
   // {code,reason} 表示是这种情形但不能放行，{version,...} 是写进存档的核对证明。
   // 放弃后照常只能 advance 重派一轮新审查，与其他无结论重派共用每轮 2 次。
   function inFlightExternalReviewProof(){
-    if(!(invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&restored?.pending?.kind==='review'))return null;
-    const history=readRunnerHistory(journal,metadata,3),last=journal.at(-1),invocation=history.state.reviewInvocation;
-    if(history.pending?.id!==restored.pending.id||history.state.code!=='reconciliation_required'
-      ||!['review-invocation-registered','review-invocation-started'].includes(last?.payload?.type)
-      ||last.payload.effectId!==history.pending.id||!invocation?.registration||invocation.result!==null
-      ||history.reviewReconciliation!==null)return null;
-    if(invocation.registration.binding?.adapterId!=='claude-review-adapter')return null;
+    if(!inFlightClaudeReview())return null;
     const scan=(options.reviewProcessScan??scanClaudeReviewProcesses)();
     if(scan?.status==='present')return {code:'review_process_alive',
       reason:`进程表里还有 ${scan.matches} 个带 CM 审查参数的 Claude 进程，可能是这次审查仍在运行；等它退出或确认后手工结束，再重试 abandon_review。`};
     if(scan?.status!=='none')return {code:'review_process_unverified',
       reason:'读不了进程表（或平台不支持），宿主无法证明这次审查进程已退出，不放行。'};
     return {version:1,method:'process_table',signature:[...CLAUDE_REVIEW_SIGNATURE],matches:0,checkedAt:new Date().toISOString()};
+  }
+  // 只看存档、不查进程表：是否正是上面说的「宿主中途退出的在途 Claude 审查」。
+  function inFlightClaudeReview(){
+    if(!(invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&restored?.pending?.kind==='review'))return false;
+    const history=readRunnerHistory(journal,metadata,3),last=journal.at(-1),invocation=history.state.reviewInvocation;
+    if(history.pending?.id!==restored.pending.id||history.state.code!=='reconciliation_required'
+      ||!['review-invocation-registered','review-invocation-started'].includes(last?.payload?.type)
+      ||last.payload.effectId!==history.pending.id||!invocation?.registration||invocation.result!==null
+      ||history.reviewReconciliation!==null)return false;
+    return invocation.registration.binding?.adapterId==='claude-review-adapter';
   }
   // The proven-gone end of an external review whose round has no redispatch left.
   const externalReviewExitSpent=()=>Boolean(strictRun&&invocationMode&&store&&!busy&&!poisoned&&state==='unknown'&&!restored?.pending
@@ -786,6 +790,7 @@ export function createTaskRunner(options) {
         reason:available?'原调用的终态与本地清理收据已保存；使用 reconcile_review 接纳证据，此操作不派发模型。'
           :current.abandonableReviewResult===true?externalReviewExitReason()
           :externalReviewExitSpent()?externalReviewExitSpentReason()
+          :metadata.controlPolicy&&inFlightClaudeReview()?'宿主在 Claude 审查途中退出，这次调用没有结果。发送 advance：宿主会核对进程表，没有残留的审查进程就自动作废这次调用并重派本轮审查；做不到时会停住并写明原因。'
           :`缺少原调用的可信终态或本地清理证据：宿主不能证明原审查调用已停止，人工说明、PID 消失或重启均不能解锁。当前没有可执行的恢复操作（适配器也没有远端状态查询入口）。${maintainerHandoff()}`});
     }
     if(!busy&&!poisoned)try{publishRegisteredReview(true);}
@@ -2262,6 +2267,18 @@ export function createTaskRunner(options) {
       ...(error.code==='review_abandon_budget_exhausted'&&!strictRun?{reason:`本轮独立审查已无结论重派 ${MAX_REVIEW_REDISPATCHES} 次，不能再放弃重派；在途审查可用 abandon_effect 作废本运行后 --supersede-reviewed-evidence 新建运行。`}
         :typeof error.reason==='string'?{reason:error.reason}:{})});}
   };
+  // v2 运行的 advance 专用：宿主在 Claude 审查途中退出、且进程表证明审查进程已不在时，替人发出同一个
+  // abandonReview（同一条记录、同一套核对、同一份每轮 2 次额度），随后由 advance 照常重派本轮审查。
+  // 返回 null 表示不是这种情形（旧协议、Codex 审查、已有结果记录等），行为不变。
+  const autoAbandonReview=()=>{
+    if((metadata.controlPolicy??null)===null)return null;
+    const proof=inFlightExternalReviewProof();
+    if(proof===null)return null;
+    const refused=proof.code?proof:abandonReview({allowed:true,reason:AUTO_ABANDON_REASON});
+    if(!proof.code&&refused.outcome!=='rejected')return freeze({abandoned:true,code:null,reason:null});
+    return freeze({abandoned:false,code:refused.code,reason:refused.reason
+      ??(refused.code==='review_abandon_budget_exhausted'?externalReviewExitSpentReason():refused.code)});
+  };
   const reconcileReview=raw=>{
     try{
       need((metadata.externalModels||metadata.executionPolicy)&&invocationMode&&store&&!busy&&!poisoned,'review_reconciliation_unavailable');
@@ -2663,7 +2680,7 @@ export function createTaskRunner(options) {
         ...(continuation!==null&&receipts.length===3?Object.entries({handoff:'handoff',correction_record:'record',
           review:'review',receipt:'receipt'}).map(([kind,key])=>({round:3,kind,present:present(continuationFiles()[key])})):[])]}));
   };
-  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,autoContinueReview,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaPolicyMode,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
+  const api={...(batchCompletionGate?{preflightBatchCompletion}:{}),reviewLimitEvidence,reviewContinuationAvailability,reviewContinuationActive,authorizeReviewContinuation,autoContinueReview,repairReviewPublication,qaChangedFiles,qaCompletionChecks,qaCadence,qaPolicyMode,qaAllowsSymlinks,reviseQa,supersedeEvidence,rebindSpecification,abandonReview,autoAbandonReview,reconcileReview,abandonEffect,recoverBootstrapReview,reworkCompletion,reworkDevelopment,reviseScope,executeEffect,status,cancel,run,inspectFixAssociation,acceptCompletedFix,acceptReviewedIntegration,attachQa,verificationBlocks,completionBlocks,reviewEffectIds,recheckLearningInput,redoDevelop,recoverCommit,interruptions};
   if(bootstrap!==null)api.inspectBootstrapAdmission=()=>bootstrap.inspectAdmission(original);
   if(taskLearning!==null)api.attachLearningEvidence=attachLearningEvidence;
   // A terminal reviewer observation is durable even if the host died before

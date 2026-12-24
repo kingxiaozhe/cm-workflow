@@ -12,8 +12,9 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {writeHandoff,writeReview} from './fixtures/native-gate-fixture.mjs';
 import {acquireExternalRunGuard} from '../runtime/js/cm-ai/external-run-guard.mjs';
 import {memberSupersedeAdmitted} from './cm-ai-batch-run.mjs';
-import {CLAUDE_REVIEW_SIGNATURE} from '../runtime/js/cm-ai/review-process-scan.mjs';
-async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false,adapter='codex-review-adapter',scan}={}){
+import {CLAUDE_REVIEW_SIGNATURE,AUTO_ABANDON_REASON} from '../runtime/js/cm-ai/review-process-scan.mjs';
+import {createCmAiConversationEntry} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
+async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false,adapter='codex-review-adapter',scan,controlPolicy=null}={}){
   const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-external-recovery-'))),root=path.join(tmp,'code'),specsRoot=path.join(tmp,'specs');
   fs.mkdirSync(root);fs.mkdirSync(specsRoot);fs.mkdirSync(path.join(specsRoot,'feature'));fs.mkdirSync(path.join(specsRoot,'.reviews'));
   const tasksPath=path.join(specsRoot,'feature/tasks.md');fs.writeFileSync(tasksPath,'- [ ] T-001: fixture\n');fs.writeFileSync(path.join(root,'code.js'),'old\n');fs.writeFileSync(path.join(root,'requirements.md'),'fixture\n');
@@ -23,7 +24,7 @@ async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=f
     ...(policyOnly?{executionPolicy:EXECUTION_POLICY_V1}:{}),
     ...(strict&&!policyOnly?{externalModels:{schemaVersion:1,providers:{codex:{model:'fixture',effort:'low'},
       ...(adapter==='claude-review-adapter'?{claude:{model:'fixture',effort:'low'}}:{})}}}:{}),
-    ...(scan?{reviewProcessScan:scan}:{}),
+    ...(scan?{reviewProcessScan:scan}:{}),...(controlPolicy?{controlPolicy}:{}),
     developer:{provider:'codex',requestedModel:externalDeveloper?'fixture':'current-session',contextId:'developer',run:request=>{
       developerCalls++;if(externalDeveloper)return new Promise(()=>{});
       fs.writeFileSync(path.join(root,'code.js'),'new '+request.identity.attempt+'\n');writeHandoff(path.join(specsRoot,'.reviews/feature-T-001-a'+request.identity.attempt+'-handoff.json'),root,['code.js'],request.identity.attempt);return {version:1,invocationId:request.invocationId,contextId:request.contextId,provider:'codex',effectiveModel:'unknown',status:'succeeded',accepted:true,result:{outcome:'implemented'}};
@@ -43,7 +44,7 @@ async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=f
   };
   const effect=(kind,attempt=1,id=kind+'-'+attempt)=>({version:1,id,identity:{...identity,attempt},kind});
   const guard=(override={})=>acquireExternalRunGuard({specsDir:specsRoot,codeProject:root,feature:'feature',identity:{...identity,runId:'another-run'},...override});
-  try{await fn({make:()=>make('create'),reopen,prefix,effect,records,guard,specsRoot,root,closeStore:()=>store.close(),calls:()=>calls,developerCalls:()=>developerCalls});}finally{store.close();fs.rmSync(tmp,{recursive:true,force:true});}
+  try{await fn({make:()=>make('create'),reopen,prefix,effect,records,guard,specsRoot,root,identity,closeStore:()=>store.close(),calls:()=>calls,developerCalls:()=>developerCalls});}finally{store.close();fs.rmSync(tmp,{recursive:true,force:true});}
 }
 const start=(request,onEvent)=>{onEvent({event:'thread.started',provider_thread:'actual-review-'+request.identity.attempt});onEvent({event:'turn.started',item_type:null});};
 const noTerminal=(request,{onEvent})=>{start(request,onEvent);onEvent({event:'process_closed',exit_code:143,signal:null,timed_out:true});return {status:'failed',code:'timeout'};};
@@ -453,3 +454,40 @@ test('在途放弃要求存档最后一条是本次调用的 registered/started�
   const atStarted=rows.slice(0,control);
   assert.equal(readRunnerHistory([...atStarted,forgedInFlightAbandonment(atStarted,template)],rows[0].payload.config,3).state.code,'review_abandoned');
 },noClose,{adapter:'claude-review-adapter',scan:positionScan,timeoutMs:2000}));
+
+// v2 控制策略的严格运行：advance 自己发出同一个放弃（task-runner.mjs autoAbandonReview），证明要求不变。
+const v2Policy={version:2,development:'conversation',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
+const advance=(f,runner)=>createCmAiConversationEntry({specsDir:f.specsRoot,codeProject:f.root,feature:'feature',identity:f.identity,runner})
+  .handle({version:1,operation:'advance',requestId:'advance',identity:f.identity});
+for(const policyOnly of [false,true])
+test(`v2 严格运行（${policyOnly?'执行策略':'外部模型'}）的在途 Claude 审查：advance 自动放弃，记录带合法进程证明，重派后通过，回放一致`,()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix('review-invocation-started');
+  assert.match(runner.status().reason,/发送 advance：宿主会核对进程表/);
+  const result=await advance(f,runner);
+  assert.deepEqual(result.reviewAbandonAuto,{abandoned:true,code:null,reason:null},JSON.stringify(result));
+  assert.equal(result.state,'fixture_completed',JSON.stringify(result));assert.equal(f.calls(),2);
+  const record=f.records().find(row=>row.payload.type==='review-invocation-abandoned').payload;
+  assert.equal(record.reason,AUTO_ABANDON_REASON);assert.equal(record.processProof.method,'process_table');assert.equal(record.processProof.matches,0);
+  assert.deepEqual(record.processProof.signature,[...CLAUDE_REVIEW_SIGNATURE]);
+  assert.equal(readRunnerHistory(f.records(),f.records()[0].payload.config,3).state.state,'fixture_completed');
+  assert.equal(f.reopen().status().state,'fixture_completed');
+},sequence(noClose,approveOnly),{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300,controlPolicy:v2Policy,policyOnly}));
+
+for(const [label,options,code] of [['进程仍在',{scan:()=>({status:'present',matches:1}),controlPolicy:v2Policy},'review_process_alive'],
+  ['旧协议',{scan:scanNone},null],['Codex 审查',{scan:scanNone,controlPolicy:v2Policy,adapter:'codex-review-adapter'},null]])
+test(`严格运行 ${label}：advance 不自动放弃、不改存档`,()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));runner=f.prefix('review-invocation-started');
+  const before=JSON.stringify(f.records()),reason=runner.status().reason,result=await advance(f,runner);
+  assert.equal(result.state,'unknown',JSON.stringify(result));assert.equal(result.reviewAbandonAuto?.code??null,code);
+  if(code===null)assert.match(reason,/当前没有可执行的恢复操作/);
+  assert.equal(f.calls(),1);assert.equal(JSON.stringify(f.records()),before);
+},noClose,{adapter:'claude-review-adapter',timeoutMs:300,...options}));
+
+test('v2 严格运行本轮 2 次用满：advance 不自动放弃，原因写明上限',()=>fixture(async f=>{
+  let runner=f.make();await runner.executeEffect(f.effect('develop'));await runner.executeEffect(f.effect('review'));
+  for(let round=1;round<=2;round++){runner=f.prefix('review-invocation-started',{last:true});
+    assert.equal((await advance(f,runner)).reviewAbandonAuto.abandoned,true);assert.equal(f.calls(),round+1);}
+  runner=f.prefix('review-invocation-started',{last:true});const before=JSON.stringify(f.records()),result=await advance(f,runner);
+  assert.equal(result.state,'unknown');assert.equal(result.reviewAbandonAuto.code,'review_abandon_budget_exhausted');
+  assert.match(result.reviewAbandonAuto.reason,/2 次/);assert.equal(f.calls(),3);assert.equal(JSON.stringify(f.records()),before);
+},noClose,{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300,controlPolicy:v2Policy}));

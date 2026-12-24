@@ -12,6 +12,9 @@ import {spawnSync} from 'node:child_process';
 export const CLAUDE_REVIEW_SIGNATURE=Object.freeze(['--no-session-persistence','--disable-slash-commands',
   '--strict-mcp-config','--json-schema','stream-json']);
 
+// v2 运行的 advance 自动作废在途审查时写进存档的固定原因（task-runner#autoAbandonReview）。
+export const AUTO_ABANDON_REASON='auto: 宿主在审查途中退出；进程表未见 CM 审查进程，自动作废这次无结果的审查调用';
+
 // 返回 {status:'none'|'present'|'unknown', matches}
 export function scanClaudeReviewProcesses({platform=process.platform,run=spawnSync,self=process.pid}={}){
   if(platform==='win32')return {status:'unknown',matches:0};
