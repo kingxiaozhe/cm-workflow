@@ -19,6 +19,7 @@ export const memberRunStopped=status=>['blocked','failed','unknown'].includes(st
   ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status);
 import {autoAbandonRefusal,batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {checkMemberWorktree,checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
 import {loadConfig,validateFrozenWorktreeSetup} from './cm-workflow-config.mjs';
@@ -167,7 +168,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   if(config.externalModels)readExternalModels(config.externalModels);
   if(config.executionPolicy)readExecutionPolicy(config.executionPolicy);
   const batchGit=(cwd,args,code)=>{
-    if((config.externalModels||config.executionPolicy)&&args[0]==='add'&&args[1]==='-A')args=['add','-A','--','.',':!.cm-external-models-v1.json',':!.cm-model-config.lock'];
+    if((config.externalModels||config.executionPolicy)&&args[0]==='add'&&args[1]==='-A')args=stageAllArgs(cwd);
     if((config.externalModels||config.executionPolicy)&&args[0]==='worktree'&&args[1]==='remove'){
       const file=path.join(args[2],'.cm-external-models-v1.json');
       if(fs.existsSync(file)){
@@ -178,7 +179,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       }
     }
     const output=git(cwd,args,code);
-    return (config.externalModels||config.executionPolicy)&&args[0]==='status'?output.split('\n').filter(line=>!['?? .cm-external-models-v1.json','?? .cm-model-config.lock'].includes(line)).join('\n'):output;
+    return (config.externalModels||config.executionPolicy)&&args[0]==='status'?withoutCmLocalFiles(output):output;
   };
   const plans=new Map();
   for(const task of config.tasks){
@@ -860,7 +861,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
             finally{batchUnionAttributes(batchGit,repo,intent.attributes_before);}
             if(result.error||result.status!==0){
               const files=batchGit(repo,['diff','--name-only','--diff-filter=U']).split('\n').filter(Boolean);
-              need(files.length&&mergeHead(batchGit,repo)===intent.member_commit,'batch_git_failed');
+              if(!files.length||mergeHead(batchGit,repo)!==intent.member_commit)throw gitFailure(['merge','--no-ff',intent.member_commit],result);
               batchGit(repo,['merge','--abort'],'batch_merge_abort_failed');
               need(batchGit(repo,['rev-parse','HEAD'])===intent.expected_old&&mergeHead(batchGit,repo)===null
                 &&batchGit(repo,['status','--porcelain'])==='','batch_merge_history_changed');
@@ -1439,6 +1440,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       // One advance may abandon a dead review, finish that task and stop on a later one:
       // the returned member result no longer says so, the batch names the tasks itself.
       return autoAbandonedTasks.size?Object.freeze({...settledResult,reviewAbandonAutoTasks:Object.freeze([...autoAbandonedTasks])}):settledResult;
+    }catch(error){
+      // Diagnostic only: progress() reads a fixed list of phases, so no executor replays this
+      // row. A log that cannot be written must not replace the git error.
+      if(request.operation!=='status'&&gitFailureLog(error))try{record('git_failure',{diagnostic:true,from_key:liveKey,...gitFailureLog(error)});}catch{/* the reply still carries it */}
+      throw error;
     }finally{active?.close();active=null;releaseLock?.();releaseLock=null;busy=false;}
   }});
 }
@@ -1450,9 +1456,44 @@ export function manualCleanupCommands({repo,worktree,branch}){
   return [`git -C ${shellWord(repo)} worktree remove ${shellWord(worktree)}`,`git -C ${shellWord(repo)} branch -d ${shellWord(branch)}`];
 }
 function gitOptions(){return {encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};}
-function git(cwd,args,code='batch_git_failed'){
+// A bare code hid which git step failed and why, so every retry looked the same: the
+// code names the step, the one-line reason carries the exit state and git's own last lines.
+const gitFailures=new WeakMap();
+// The project-log fields of a failed git step; null for any other error.
+export const gitFailureLog=error=>gitFailures.get(error)??null;
+export function gitFailure(args,result,code){
+  const step=args.find(arg=>!arg.startsWith('-'))??'command';
+  code??=`batch_git_${step.replaceAll('-','_')}_failed`;
+  const line=(value,limit)=>value.replace(/[\s\x00-\x1f\x7f\u2028\u2029]+/gu,' ').trim().slice(0,limit);
+  // A commit's arguments are the whole task description; the step name is enough.
+  const command=line(`git ${(step==='commit'?[step]:args).join(' ')}`,300);
+  const outcome=result.error?.code==='ETIMEDOUT'?`超过 ${gitOptions().timeout/1000} 秒被中止`
+    :result.error?`无法执行（${result.error.code??'未知错误'}）`
+    :result.signal?`收到信号 ${result.signal}`:`退出码 ${result.status}`;
+  // Commit hooks print to stderr too; git reports "nothing to commit" on stdout.
+  const said=[result.stderr,result.stdout].find(value=>value?.trim())??'';
+  const tail=said.trim().split(/\r?\n/).slice(-10).map(value=>line(value,200)).filter(Boolean).join(' / ');
+  const error=Object.assign(new Error(code),{code});
+  // The project log is often committed. Commit and worktree steps run the project's own
+  // hooks, whose output may hold anything, so the log says only where to see it.
+  gitFailures.set(error,{code,git_step:step,command,outcome,output:['commit','worktree'].includes(step)?'not logged: may contain hook output; see the returned reason':tail});
+  return tagDiagnosticReason(error,`${command} 失败：${outcome}${tail?`；git 输出：${tail}`:'；git 没有输出'}`);
+}
+function git(cwd,args,code){
   const result=spawnSync('git',['-C',cwd,...args],gitOptions());
-  need(!result.error&&result.status===0&&result.signal===null,code);return args.includes('-z')?result.stdout:result.stdout.trim();
+  if(result.error||result.status!==0||result.signal!==null)throw gitFailure(args,result,code);
+  return args.includes('-z')?result.stdout:result.stdout.trim();
+}
+// CM's own files in a code root; a task commit never carries them.
+const CM_LOCAL_FILES=['.cm-external-models-v1.json','.cm-model-config.lock'];
+const withoutCmLocalFiles=output=>output.split('\n').filter(line=>!CM_LOCAL_FILES.some(file=>line===`?? ${file}`)).join('\n');
+// `git add` exits 1 when an exclusion names a file an ignore rule already covers, so
+// only the files git would otherwise add are excluded.
+export function stageAllArgs(cwd){
+  const args=['check-ignore','--',...CM_LOCAL_FILES],result=spawnSync('git',['-C',cwd,...args],gitOptions());
+  if(result.error||result.signal!==null||![0,1].includes(result.status))throw gitFailure(args,result);
+  const ignored=result.stdout.split('\n');
+  return ['add','-A','--','.',...CM_LOCAL_FILES.filter(file=>!ignored.includes(file)).map(file=>`:!${file}`)];
 }
 
 const WORKTREE_LOG_LIMIT=1024*1024;
@@ -1580,8 +1621,8 @@ function prepareMemberEnvironment({worktreeSetup,codeProject,specsDir,batchId},t
 }
 
 function commitChanges(cwd,messageArgs){
-  if(!git(cwd,['status','--porcelain']).split('\n').filter(line=>!['?? .cm-external-models-v1.json','?? .cm-model-config.lock'].includes(line)).join('\n'))return null;
-  git(cwd,['add','-A','--','.',':!.cm-external-models-v1.json',':!.cm-model-config.lock']);git(cwd,['commit',...messageArgs]);
+  if(!withoutCmLocalFiles(git(cwd,['status','--porcelain'])))return null;
+  git(cwd,stageAllArgs(cwd));git(cwd,['commit',...messageArgs]);
   return git(cwd,['rev-parse','HEAD']);
 }
 // Keep the original description in the body; only the subject is summarized.
