@@ -554,7 +554,7 @@ $cm-ai ~/projects/my-app-specs ~/code/my-app
 
 ## 急停：让所有流程停下
 
-发现跑偏、想让本机所有 cm 流程都停下来时，对任意会话说「急停」，或自己运行：
+发现跑偏、想让本机所有 cm 流程都停下来时，自己运行下面的命令，或让正在跑 cm 的会话运行它：
 
 ```bash
 node ~/.claude/scripts/cm-stop.mjs on

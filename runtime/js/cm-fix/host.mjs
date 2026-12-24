@@ -5,7 +5,7 @@ import {startFixRun} from './start.mjs';
 import {digest,need,shape} from '../cm-ai/effect-contract.mjs';
 import {fixArchiveRoot} from './layout.mjs';
 import {fixProgress} from './progress.mjs';
-import {stopRequested} from '../stop-flag.mjs';
+import {STOP_CODE,stopReason,stopRequested} from '../stop-flag.mjs';
 
 export function createFixHost({owner,config,runtime='codex',reviewRuntime,permissions=[],authority=null,finalAuthority=null,recoveryInvocationId=null,verificationRecoveryAuthorization=null}){
   const extra=new Set(permissions);
@@ -118,7 +118,7 @@ export function createFixHost({owner,config,runtime='codex',reviewRuntime,permis
       completion_gate_required:'check_n5',post_review_regression_required:'post_review_regression',cause_review_required:'cause_review'};
     for(let step=0;step<32;step++){
       const before=owner.status();
-      if(stopRequested())return before;
+      if(stopRequested())return {...before,code:STOP_CODE,reason:stopReason()};
       const operation=before.stage==='closeout_required'
         ?(config.walkthrough&&before.walkthrough?.status!=='passed'?'walkthrough':'finish'):actions[before.stage];
       if(!operation)return before;

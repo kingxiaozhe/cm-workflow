@@ -14,9 +14,10 @@ import {developmentRetryable,completionRetryable,reviewRetryable} from '../runti
 // A member run that no batch advance can move on: a blocked or failed run with no
 // redo path, or a review stop that will not be redispatched (such as a review
 // rejected as too long, #361). Exported so that classification is tested directly.
-export const memberRunStopped=status=>['blocked','failed','unknown'].includes(status.state)
+// The stop switch is never such a stop, whatever state it caught the member in.
+export const memberRunStopped=status=>status.code!==STOP_CODE&&(['blocked','failed','unknown'].includes(status.state)
   &&!developmentRetryable(status)&&!completionRetryable(status)
-  ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status);
+  ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status));
 import {autoAbandonRefusal,batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {STOP_CODE,stopReason,stopRequested} from '../runtime/js/stop-flag.mjs';
@@ -990,8 +991,6 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const decisions=results.map((result,index)=>{
       if(result.status==='rejected')return {kind:'rejected',reason:result.reason};
       const status=result.value;if(!status)return {kind:'none'};
-      // Stopped by the switch, whatever state it is in: never a reason to redo the member.
-      if(status.code===STOP_CODE)return {kind:'waiting',status};
       // Retryable validation, review transport and completed-task QA stay on
       // their existing recovery path; a new run must not bypass those gates.
       const terminal=memberRunStopped(status);

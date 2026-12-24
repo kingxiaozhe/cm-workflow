@@ -311,6 +311,25 @@ test('#8 advance on a rate-limited review is retried and the review is really re
   assert.deepEqual(['advance','decision','resume','status'].map(op=>rateLimitRetryEligible(op,{permissions:[]})),[true,true,false,false]);
 });
 
+// The stop switch set during the wait: no re-run, the interim result is still printed,
+// the verdict names the switch, and the backstop notice is dropped (review 2026-12-24).
+test('#8 a stop switch set while waiting out a rate limit keeps the result, dispatches nothing and sends nothing',async t=>{
+  const f=fixture(t);f.awaitingReview();const notices=f.notices(),flag=path.join(f.root,'home','STOP.flag');
+  f.behave(rateLimited,{mode:'ok'});
+  const waiting=f.driveAsync(f.plan({mode:'resume'}),'advance',{CM_DRIVE_RATE_LIMIT_DELAYS_MS:'1500'});
+  assert(await until(()=>/秒后在原运行自动重派审查/.test(waiting.stderr()),20000),'the driver is waiting');
+  fs.writeFileSync(flag,'');
+  const stopped=await waiting.done;
+  assert.equal(stopped.result?.reviewFailure,'reviewer_rate_limited',stopped.stdout+stopped.stderr);
+  assert.match(stopped.stderr,/没有自动重派：急停开关开着/);assert.match(stopped.stderr,/下一步：需要你｜急停开关开着/);
+  assert.equal(f.calls().length,1);assert.deepEqual(f.intents(),['develop-1','review-1']);
+  await until(()=>notices.pending().length===0,3000);
+  assert.deepEqual(notices.pending(),[]);assert.deepEqual(notices.rows(),[]);
+  fs.rmSync(flag);
+  const resumed=f.drive(f.plan({mode:'resume'}),'advance',{CM_DRIVE_RATE_LIMIT_DELAYS_MS:'1'});
+  assert.equal(f.calls().length,2,resumed.stderr);assert.deepEqual(f.intents().slice(0,3),['develop-1','review-1','review-1-retry-1']);
+});
+
 // The timed re-run is bound to the stop it waited for: if another driver moved
 // the run on, or the PLAN now names something else, nothing is dispatched.
 // Codex round 2 reproduction: the waiting command is advance; while it waits,

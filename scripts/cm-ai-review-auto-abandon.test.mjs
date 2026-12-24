@@ -154,6 +154,19 @@ test('旧审查进程还活着：advance 自己等它退出，再作废并重派
   assert.equal(result.state,'fixture_completed',JSON.stringify(result));assert.equal(result.reviewAbandonAuto.abandoned,true);
   assert(ps.calls()>=4);assert.equal(abandonedRows(f).length,1);assert.equal(text.match(/上次的审查进程还没退出/g).length,1);
 });
+test('急停：等待途中打开就停在急停上，本来就开着则不作废；解除后照常自动作废并重派',{skip},async t=>{
+  const {f,ps}=await killed(t),home=path.join(f.root,'cm-home'),flag=path.join(home,'STOP.flag'),old=process.env.CM_WORKFLOW_HOME;
+  fs.mkdirSync(home);process.env.CM_WORKFLOW_HOME=home;
+  t.after(()=>{if(old===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=old;});
+  ps.present();waiting(t,60000);const before=records(f),reviews=f.calls.review;
+  const seen=setInterval(()=>{if(ps.calls()>=3)fs.writeFileSync(flag,'');},5);t.after(()=>clearInterval(seen));
+  const [during]=await session(f,'resume',{},[['advance']]);clearInterval(seen);
+  assert.equal(during.code,'stop_flag',JSON.stringify(during));assert.match(next(during,'advance'),/急停开关开着/);
+  ps.none();const [already]=await session(f,'resume',{},[['advance']]);
+  assert.equal(already.code,'stop_flag');assert.deepEqual(records(f),before);assert.equal(f.calls.review,reviews);
+  fs.rmSync(flag);const [result]=await session(f,'resume',{},[['advance']]);
+  assert.equal(result.state,'fixture_completed',JSON.stringify(result));assert.equal(abandonedRows(f).length,1);
+});
 test('旧审查进程一直不退出：等满上限后停下，不作废、不改存档，写明等过多久',{skip},async t=>{
   const {f,ps}=await killed(t);ps.present();waiting(t,150);
   const before=records(f),[result]=await session(f,'resume',{},[['advance']]);

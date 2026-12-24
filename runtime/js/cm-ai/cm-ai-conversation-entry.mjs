@@ -566,7 +566,8 @@ export function createCmAiConversationEntry(options) {
         if(limitMs>0)try{process.stderr.write(`上次的审查进程还没退出，等它结束后自动重新审查，最多等 ${minutes} 分钟。\n`);}catch{}
         while(abandonAuto?.code==='review_process_alive'&&Date.now()<deadline){
           await new Promise(resolve=>setTimeout(resolve,pollMs));
-          if(hostPeerGone()||stopRequested())break;
+          if(hostPeerGone())break;
+          if(stopRequested())return stopped();
           notCancelled();abandonAuto=runner.autoAbandonReview()??null;
         }
         if(limitMs>0&&abandonAuto?.code==='review_process_alive'&&Date.now()>=deadline)

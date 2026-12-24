@@ -17,11 +17,12 @@ import {recordCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {openFixExecution} from '../runtime/js/cm-fix/execution.mjs';
 import {createFixHost} from '../runtime/js/cm-fix/host.mjs';
 
-for(const mode of ['history','retest','unknown','failed-retest','double-pass','double-fail','automatic','automatic-explicit','automatic-cancel','automatic-observation'])test(`real parent owner switches through child repair: ${mode}`,async()=>{
+for(const mode of ['history','retest','unknown','failed-retest','double-pass','double-fail','automatic','automatic-explicit','automatic-cancel','automatic-observation','automatic-stop'])test(`real parent owner switches through child repair: ${mode}`,async()=>{
   const double=mode.startsWith('double-');
   const automatic=mode.startsWith('automatic');
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-parent-fix-')));
   const codeProject=path.join(root,'code'),specsDir=path.join(root,'specs'),feature='1.value';
+  const stopFlag=path.join(root,'STOP.flag'),oldHome=process.env.CM_WORKFLOW_HOME;process.env.CM_WORKFLOW_HOME=root;
   fs.mkdirSync(codeProject);fs.mkdirSync(path.join(specsDir,feature),{recursive:true});
   const identity={repositoryId:'fixture',runId:'parent-run',taskId:'T-001',attempt:1};
   const definition={version:1,specsDir,codeProject,feature,identity,scope:['value.mjs'],requirements:['requirements.md']};
@@ -109,6 +110,7 @@ for(const mode of ['history','retest','unknown','failed-retest','double-pass','d
             await assert.rejects(serial.handle({...request('cancel'),identity:{...identity,runId:'wrong'}}),{code:'qa_fix_source_mismatch'});
             assert.equal((await serial.handle(request('cancel'))).code,'qa_fix_active');
           }
+          if(kind==='fix_diagnose'&&mode==='automatic-stop')fs.writeFileSync(stopFlag,'');
           if(kind==='fix_diagnose')return {status:'diagnosed',rootCause:'Wrong constant',affectedPaths:['value.mjs'],affectedModules:['value'],
             plan:`Change ${repairValue-1} to ${repairValue}`,crossLayer:false,investigation:{discardedAlternatives:[],boundaryAnalysis:null}};
           if(kind==='fix_repair'){repairs++;fs.writeFileSync(path.join(codeProject,'value.mjs'),`export const value=${repairValue};`);return {outcome:'repaired'};}
@@ -116,6 +118,24 @@ for(const mode of ['history','retest','unknown','failed-retest','double-pass','d
           throw Error(`Unexpected host capability: ${kind}`);
         }}}});
     serial=makeSerial(parent,childIdentity,configuration,2);parent=null;
+    if(mode==='automatic-stop'){
+      // Set after the failed QA is read and before its repair is opened, then in the middle of the repair.
+      const real=fs.lstatSync,childStore=path.join(specsDir,'.reviews','.execution',childIdentity.runId);
+      fs.lstatSync=function(file,...args){
+        if(file===stopFlag&&/host-qa-fix-owner/.test(new Error().stack.split('\n')[3]))fs.writeFileSync(stopFlag,'');
+        return real.call(this,file,...args);
+      };
+      let stopped;try{stopped=await serial.handle(request('advance'));}finally{fs.lstatSync=real;}
+      assert.equal(stopped.code,'stop_flag',JSON.stringify(stopped));assert.match(stopped.reason,/急停开关开着/);
+      assert.equal(fs.existsSync(childStore),false,'the repair was not opened');
+      fs.rmSync(stopFlag);
+      stopped=await serial.handle(request('advance'));
+      assert.equal(stopped.code,'stop_flag',JSON.stringify(stopped));assert.equal(stopped.fixStage,'red_test_required');assert.equal(repairs,0);
+      fs.rmSync(stopFlag);
+      const done=await serial.handle(request('advance'));
+      assert.equal(done.code,'run_done',JSON.stringify(done));assert.equal(qaRuns,2);assert.equal(repairs,1);assert.equal(childReviews,1);
+      return;
+    }
     if(automatic){
       const result=await serial.handle(request('advance'));
       const expected=mode==='automatic'?'run_done':mode==='automatic-explicit'?'qa_failed':'qa_fix_incomplete';
@@ -228,5 +248,5 @@ for(const mode of ['history','retest','unknown','failed-retest','double-pass','d
     try{assert.deepEqual(reopened.completionEvidence(),result.evidence);}finally{reopened.close();}
     fs.appendFileSync(handoff.source.report,'tampered historical report');
     assert.throws(()=>openFixExecution(childOptions),{code:'fix_qa_source_changed'});
-  }finally{serial?.close();parent?.close();fs.rmSync(root,{recursive:true,force:true});}
+  }finally{if(oldHome===undefined)delete process.env.CM_WORKFLOW_HOME;else process.env.CM_WORKFLOW_HOME=oldHome;serial?.close();parent?.close();fs.rmSync(root,{recursive:true,force:true});}
 });
