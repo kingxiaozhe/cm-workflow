@@ -86,6 +86,7 @@ and may not replace envelope fields.
 | spec approval written (JS admission) | `spec_approval` | `written`; diagnostic row on the cm-prd run whose awaiting_review matches the publication second; wait_ms, approval_kind |
 | completion reused reviewed checks | `check_reuse` | `reused`; diagnostic row; feature, task, attempt, check_count |
 | driver handed code work to the session | `session_handoff` | `handed_over`; diagnostic row; feature, task, attempt, work_kind (`develop`/`revision`/`continuation`/`repair`); a conversation-mode batch plan writes `scope:"batch"`, run id = batch id, feature, work_kind `develop`, member_runs |
+| batch git step failed | `git_failure` | diagnostic decision row, run id = batch id; from_key, code, git_step, command, outcome, output (commit and worktree steps omit it: project hooks may print anything) |
 | restart causes | `supersede_cause` | diagnostic row beside `supersede`; record_digest, causes (state/code or qa/RESULT → count, at most 16) |
 
 A row with data `diagnostic: true` must name its run with `--run-id`; it never
