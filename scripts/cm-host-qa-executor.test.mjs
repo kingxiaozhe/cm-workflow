@@ -1640,7 +1640,8 @@ else{
   else if(mode==='busy'){Object.assign(receipt,{exitCode:null,outcome:'unavailable',reason:'native_device_busy',
     acquiredAt:null,releasedAt:null});process.exitCode=75;}
   else if(mode==='no-results'){Object.assign(receipt,{outcome:'unavailable',reason:'native_test_results_incomplete'});process.exitCode=75;}
-  else {fs.mkdirSync(proof.xcresult);fs.writeFileSync(proof.summary,'Synthetic summary');}
+  else if(mode==='other-receipt')receipt.command=[...receipt.command,'other'];
+  if(['pass','other-receipt'].includes(mode)){fs.mkdirSync(proof.xcresult);fs.writeFileSync(proof.summary,'Synthetic summary');}
   fs.writeFileSync(receiptFile,JSON.stringify(receipt));
 }
 `);
@@ -1709,6 +1710,7 @@ for(const [commandMode,liveMode,expected,caseId,problem] of [
   ['timeout',null,'BLOCKED','TC-005','native_command_unavailable'],
   ['busy',null,'BLOCKED','TC-005','native_command_unavailable'],
   ['no-receipt',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['other-receipt',null,'BLOCKED','TC-005','native_command_unavailable'],
   ['no-results',null,'BLOCKED','TC-005','native_command_unavailable'],
   ['stale-output',null,'BLOCKED','TC-005','native_command_unavailable'],
   ['missing',null,'BLOCKED','TC-005','native_command_mapping_missing'],
@@ -1754,6 +1756,76 @@ for(const [commandMode,liveMode,expected,caseId,problem] of [
   }finally{f.cleanup();}
 });
 
+// Reports and log rows must agree before a native BLOCKED may be rerun.
+test('native recovery needs the logged cause, no session answer and the mapped unavailable command',async()=>{
+  const f=fixture();
+  try{
+    const {main,small,nativeInvocation}=nativeQaFixture(f,'busy');
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>nativeObservation(request)},{nativeInvocation});
+    const binding=begin(f,executor),result=await executor.run(binding,new AbortController().signal);
+    recordCmAiQaRun({...binding,phase:'complete',result,logHome:f.configuration.logHome});
+    const {inspectCmAiQaRecovery}=await import('../runtime/js/cm-ai/cm-ai-qa-log.mjs');
+    const {codeProject,testRunId,mode,caseCount,...query}=binding,log=path.join(f.configuration.specsDir,'运行日志.jsonl');
+    const inspect=()=>inspectCmAiQaRecovery(query,{blocked:true,environment:f.configuration.environment}).blockedCases;
+    assert.deepEqual(inspect(),['TC-005',small.id]);
+    const rows=fs.readFileSync(log,'utf8'),report=fs.readFileSync(result.report,'utf8');
+    const edit=change=>rows.trimEnd().split('\n').map(line=>{const row=JSON.parse(line);
+      return JSON.stringify(row.phase==='case_blocked'?change(row):row);}).join('\n')+'\n';
+    for(const change of [({blocked_reason,...row})=>row,row=>({...row,answered_verdict:'PASS'})]){
+      fs.writeFileSync(log,edit(change));assert.throws(inspect,{code:'qa_rerun_not_blocked_by_evidence'});
+    }
+    fs.writeFileSync(log,rows);
+    const unmapped=report.replace(/("commandEvidence": \[\s*"main-ios"),\s*"small-ios"/,'$1');
+    assert.notEqual(unmapped,report);fs.writeFileSync(result.report,unmapped);
+    assert.throws(inspect,{code:'qa_rerun_not_blocked_by_evidence'});
+    fs.writeFileSync(result.report,report);assert.deepEqual(inspect(),['TC-005',small.id]);
+  }finally{f.cleanup();}
+});
+
+test('an optional native case with a mapped command also waits for that command',async()=>{
+  const f=fixture();
+  try{
+    const {nativeInvocation}=nativeQaFixture(f,'busy');
+    const file=path.join(f.configuration.specsDir,f.configuration.feature,'test-cases.json'),contract=JSON.parse(fs.readFileSync(file,'utf8'));
+    contract.cases.at(-1).blocking=false;fs.writeFileSync(file,JSON.stringify(contract));
+    fs.writeFileSync(path.join(f.configuration.codeProject,'.cm-workflow.json'),JSON.stringify({version:1,
+      project:{workflow:'cm-default'},policies:{tests:['logic','commands','browser']}}));
+    const seen=[],executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>{seen.push(request.case.id);return nativeObservation(request);}},{nativeInvocation});
+    const result=await executor.run(begin(f,executor),new AbortController().signal);
+    assert.deepEqual(seen,['TC-003']);
+    assert.equal(Object.fromEntries(reportSections(result.report))['TC-005'].nativeCommandProblem,'native_command_unavailable');
+  }finally{f.cleanup();}
+});
+
+for(const [outcome,reason] of [['busy','native_command_unavailable'],['missing','native_command_mapping_missing'],['fail','native_command_failed']])
+test(`a call stopped after a native ${reason} case stays recoverable`,async()=>{
+  const f=fixture();
+  try{
+    const {nativeInvocation}=nativeQaFixture(f,outcome);
+    // A later browser case ends the whole call with a hard-invalid answer.
+    const file=path.join(f.configuration.specsDir,f.configuration.feature,'test-cases.json'),contract=JSON.parse(fs.readFileSync(file,'utf8'));
+    contract.cases.push({...contract.cases.at(-1),id:'TC-006'});fs.writeFileSync(file,JSON.stringify(contract));
+    f.configuration.commands[1].caseIds=[...f.configuration.commands[1].caseIds,'TC-006'];
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>request.case.id==='TC-006'?{verdict:'MAYBE'}:nativeObservation(request)},{nativeInvocation});
+    const binding=begin(f,executor);
+    await assert.rejects(executor.run(binding,new AbortController().signal));
+    const {inspectCmAiQaRecovery}=await import('../runtime/js/cm-ai/cm-ai-qa-log.mjs');
+    const {codeProject,testRunId,mode,caseCount,...query}=binding;
+    const inspect=attestation=>inspectCmAiQaRecovery(query,{timedOut:true,requestTimeoutMs:1000,attestation});
+    if(outcome==='fail')assert.throws(()=>inspect(null),{code:'qa_environment_failure_required'});
+    const attestation=outcome==='fail'?'Synthetic simulator runtime missing':null;
+    assert.deepEqual(inspect(attestation).hostBlockedCases,['TC-005']);
+    // The recorded supersession replays to the same cases when the next round starts.
+    recordCmAiQaRun({...binding,phase:'superseded',timedOutRecovery:{requestTimeoutMs:1000,attestation},logHome:f.configuration.logHome});
+    recordCmAiQaRun({...binding,testRunId:'qa-fixture-second',previousTestRunId:binding.testRunId,qaRound:2,phase:'start',
+      logHome:f.configuration.logHome});
+    assert.equal(readCmAiQaRunRound({...query,testRunId:'qa-fixture-second'}),2);
+  }finally{f.cleanup();}
+});
+
 test('strict native command mappings reject invalid carriers and argv, and old plans keep live-only behavior',async()=>{
   const f=fixture();
   try{
@@ -1768,7 +1840,10 @@ test('strict native command mappings reject invalid carriers and argv, and old p
       {code:'qa_native_command_environment_invalid'});
     assert.throws(()=>createHostQaExecutor({...configuration,specsRoot:configuration.specsDir}),
       {code:'qa_native_command_protected_unsupported'});
-    for(const command of [[...direct.slice(0,-1),'build'],[process.execPath,'-e','0'],[process.execPath,'fake-wrapper','--',...direct],
+    const outside=path.join(f.root,'Outside.xcodeproj'),linked=path.join(f.root,'linked');
+    fs.mkdirSync(outside);fs.symlinkSync(configuration.logHome,linked);fs.mkdirSync(configuration.logHome,{recursive:true});
+    for(const command of [direct.map(arg=>arg==='Fixture.xcodeproj'?outside:arg),[...direct.slice(0,-1),'-xctestrun','a.xctestrun','test'],
+      direct.map(arg=>arg.endsWith('.xcresult')?path.join(linked,'a.xcresult'):arg),[...direct.slice(0,-1),'build'],[process.execPath,'-e','0'],[process.execPath,'fake-wrapper','--',...direct],
       direct.map(arg=>arg.includes('platform=')?`platform=iOS,id=${mainSimulator}`:arg),
       direct.map(arg=>arg.includes('platform=')?'platform=iOS Simulator,id=33333333-3333-3333-3333-333333333333':arg)]){
       assert.throws(()=>createHostQaExecutor({...configuration,commands:[{...main,command}]}),{code:'qa_native_command_invalid'});

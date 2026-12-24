@@ -1163,7 +1163,7 @@ Web仅browser，App仅模拟器/真机，小程序仅微信开发者工具/真�
 `environment` 使用 `kind: "app"`、`carrier: "ios-simulator"`、`scope: "local"`，`target` 列出实际系统版本和模拟器 UDID。
 原生命令按 `commands[].caseIds` 绑定已批准的交互用例。直接声明 `/usr/bin/xcodebuild` 和代码根内的 `-project` 或 `-workspace`。
 `-destination` 指定单一 `platform=iOS Simulator,id=<UDID>`，UDID 必须属于 `target`，数组末尾使用 `test`。
-`-resultBundlePath` 使用唯一绝对路径，例如 `/path/to/native-results/main.xcresult`。上级目录要已存在，CM 在文件名中插入本轮 `testRunId`。
+`-resultBundlePath` 使用唯一绝对路径，例如 `/path/to/native-results/main.xcresult`。上级目录要已存在且是真实路径（macOS 的 `/tmp` 是软链接，请写 `/private/tmp`），CM 在文件名中插入本轮 `testRunId`。
 CM 在命令运行期间独占设备锁 `~/.config/app-development/device-locks/<UDID>.lock`（`flock`），并保留真实结果包、摘要、原始命令日志和设备锁回执。
 这把锁只挡得住锁同一个文件的程序；项目自己另设的锁目录、手动操作和命令结束后的 `qa_browser` 走查都不在它的范围内，仍要自行独占设备。
 同仓保护模式（`--protected-*`）的检查在沙箱里跑，用不了模拟器：同时配置会以 `qa_native_command_protected_unsupported` 拒绝，请把 specs 与代码分根。
@@ -1172,7 +1172,9 @@ CM 在命令运行期间独占设备锁 `~/.config/app-development/device-locks/
 启用后，每条选中的阻断交互用例及每条有命令绑定的可选交互用例，都要等全部绑定命令退出 0 后才发出 `qa_browser` 请求。
 例如主机命令绑定 `TC-003` 和 `TC-005`，小屏命令绑定 `TC-005`，则 `TC-005` 需要两条命令都通过。
 缺映射、设备占用、超时或缺少对应模拟器的有效 XCResult 时，该用例记 `BLOCKED`。真实非零退出使该命令和本轮 QA 记 `FAIL`。
-有效 XCResult 要有通过的用例和零失败、零跳过。完成的环境阻断可沿用 `--rerun-blocked-qa`。缺映射需先修正 QA 配置。
+有效 XCResult 要有通过的用例和零失败、零跳过；带 `XCTExpectFailure` 的测试不算通过，会记 `BLOCKED`。
+完成的环境阻断可沿用 `--rerun-blocked-qa`。缺映射、或中途要打开／关闭本开关，用 QA 配置修订（`--revise-qa-config`）。
+这类阻断之后整轮又中断（没有 complete）时，用 `--rerun-unknown-qa`；其中命令真实非零退出的，须同时给 `--qa-environment-failure "原因"`，否则按产品失败拒绝。
 `qa_browser` 的 `nativeCommandEvidence` 与报告的命令行指向本轮实际参数、结果包、摘要、日志和锁回执。
 应答按用例核对实际 XCResult 或原生走查，返回同一环境、清理状态和 `evidenceDirectory` 内的真实证据文件。
 报告的 `commandEvidence` 记录支撑本次裁决的命令 id。

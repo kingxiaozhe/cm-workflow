@@ -138,8 +138,10 @@ function logStep(configuration,binding,event,phase,data,detail) {
 // whose evidence files are unusable (outside {specs}/.reviews, missing or
 // empty). A FAIL, a BLOCKED, another environment or a failed cleanup is never
 // asked again: those stay as judged, and only an explicit recovery reruns them.
-const CORRECTION_INSTRUCTION='Only the evidence list of the previous PASS answer can be corrected. Evidence must be non-empty '
-  +'files inside the .reviews directory of the specs root (for example the evidenceDirectory of this request, created if missing); copy the files you observed '
+const correctionInstruction=directory=>'Only the evidence list of the previous PASS answer can be corrected. Evidence must be non-empty '
+  +(directory?'files inside the evidenceDirectory of this request (created if missing)'
+    :'files inside the .reviews directory of the specs root (for example the evidenceDirectory of this request, created if missing)')
+  +'; copy the files you observed '
   +'there and answer again. Keep the verdict, environment and cleanup you actually observed; if you no longer stand by the '
   +'PASS, answer FAIL or BLOCKED.';
 // Every other condition of the verdict must already hold, so the correction can
@@ -423,7 +425,7 @@ export function createHostQaExecutor(options,{nativeInvocation=nativeIosInvocati
             if(problems.length){
               // The first answer is kept: the correction may only replace its evidence.
               answerCorrection={problems,first:{verdict:observed.verdict,environment:observed.environment,cleanup:observed.cleanup}};
-              try{observed=json(await browser(freeze({...request,correction:{problems,instruction:CORRECTION_INSTRUCTION}}),signal));}
+              try{observed=json(await browser(freeze({...request,correction:{problems,instruction:correctionInstruction(caseEvidenceDirectory)}}),signal));}
               catch(error){
                 if(error.code!=='host_request_timeout')throw error;
                 hostRequestTimeout=true;answered=false;

@@ -34,6 +34,10 @@ export function nativeIosSpec(command,cwd,target){
   let actualProject;
   try{actualProject=fs.realpathSync(project);}catch{}
   need(actualProject===project&&inside(cwd,project),'qa_native_command_invalid');
+  // A symlinked parent (/tmp on macOS) would block every round as native_output_unavailable.
+  const parent=path.dirname(result[0]);let actualParent=parent;
+  try{actualParent=fs.realpathSync(parent);}catch{/* a missing directory is judged when the round runs */}
+  need(actualParent===parent,'qa_native_command_invalid');
   return {device:device.toUpperCase(),base:result[0]};
 }
 

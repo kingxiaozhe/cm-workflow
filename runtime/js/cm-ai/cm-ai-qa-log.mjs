@@ -217,6 +217,10 @@ function partialPassCases(items,code){
 // too: they are listed as host_blocked_cases. An unresolved [需确认], a missing
 // capability, a FAIL, or an older row that cannot tell still refuses.
 const HOST_JUDGED_BLOCKED=['evidence','environment','cleanup'];
+// A simulator case stopped before any session request because of its xcodebuild
+// command. No result or no mapping is a host gap; a real non-zero exit counts
+// only when the operator declares an environment failure, as after a complete.
+const NATIVE_BLOCKED=['native_command_unavailable','native_command_mapping_missing','native_command_failed'];
 // context {specsDir,feature}: the approved test contract decides [需确认].
 function timedOutCases(items,code,requestTimeoutMs,attestation=null,allowHostBlocked=false,context=null){
   need(attestation===null||validEnvironmentFailureReason(attestation),code);
@@ -235,6 +239,12 @@ function timedOutCases(items,code,requestTimeoutMs,attestation=null,allowHostBlo
       need(allowHostBlocked&&context!==null&&['PASS','BLOCKED'].includes(row.answered_verdict)
         &&(row.host_declared_blocked!==true||row.answered_verdict==='BLOCKED')
         &&!['needs_confirmation','unavailable'].includes(row.blocked_reason),code);
+      hostBlocked.push(row.case_id);continue;
+    }
+    if(NATIVE_BLOCKED.includes(row.blocked_reason)){
+      need(allowHostBlocked&&context!==null&&!Object.hasOwn(row,'answered_verdict')&&row.host_request_timeout===false,code);
+      need(row.blocked_reason!=='native_command_failed'||attestation!==null,
+        code==='qa_execution_unknown'?'qa_environment_failure_required':code);
       hostBlocked.push(row.case_id);continue;
     }
     if(Object.hasOwn(row,'host_request_timeout'))need(row.host_request_timeout===true,code);
