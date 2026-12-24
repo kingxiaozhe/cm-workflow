@@ -20,6 +20,7 @@ import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue}
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
 import {expandReviewDataV2} from '../runtime/js/cm-ai/review-presentation-delta.mjs';
+import {captureReviewBaseline,createReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {reviewPaths,reviewReceipt,reviewResult} from '../runtime/js/cm-ai/review-runner.mjs';
 import {validateReviewResponses} from '../runtime/js/cm-ai/review-accounting.mjs';
 import {stageAllowed} from '../runtime/js/cm-ai/durable-runner-state.mjs';
@@ -596,9 +597,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   // Re-pinned when a second round with answered blocking findings gained CARRIED_OVER_RULE; the fallback hashes did not move.
   const expected=[
-    ['full',null,undefined,'95c499167bdfc33639338a446869137d298528a31bac8df2c7ae5a21f6c8ffd3'],
-    ['v1',EXECUTION_POLICY_V1,1,'9e6df129a2ed2e3d0b7320ddc4cbac3d306893a8d530ace85f04b1324710bc99'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'083ae979d264831b9b52862d69f602214745ffe739a2d82f3b233addcec660e5'],
+    ['full',null,undefined,'22e461a88267c56dfedfa7c694ef036480bf7b252ce926ef422ad7d295566efb'],
+    ['v1',EXECUTION_POLICY_V1,1,'5b8eb06dbbfa5410b9205cadf6b7b5e94618c0124c525a5be94bf47b01c0f7a1'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'ed2ba8a6a06843c7cf714a6a00b48cc99255247b6943edb642b8cf454eae793b'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -711,12 +712,35 @@ test('the carried-over rule states when it applies, what the revision is, and wh
     noRaising:'never raise its severity to make it block',
     severe:'- P0 or P1: it may block, whether or not the revision touched the code.',
     introduced:'- P2 that the revision introduced or exposed: it may block.',
-    revision:'The revision is only the edits that the change and siblings texts of that entry describe, checked against the package, and any file in reviewPackage.changes whose path is absent from priorReview.examinedPaths',
+    revision:'The revision is only the edits, tests included, that the change, verification and siblings texts of that entry describe, checked against the package',
+    joined:'any file in reviewPackage.changes whose path is absent from priorReview.examinedPaths, which means it joined the review after that round. A path listed in priorReview.examinedPaths is no evidence that the file is unchanged since',
     wholeFile:'Naming a file in paths does not make the rest of that file part of the revision.',
-    citation:'State in evidence which described edit or unseen file introduces or exposes the failure.',
+    citation:'State in evidence which described edit or newly joined file introduces or exposes the failure.',
     carried:'- Any other P2, including one you cannot tie to such an edit or file: report it as P3 and do not block on it. Start its message with "Carried over:"',
     unresolved:'An unresolved P0, P1 or P2 finding of priorReview, or another violation of its rule, is not a new finding and still blocks.',
   }))assert.ok(CARRIED_OVER_RULE.includes(text),part);
+  assert.doesNotMatch(CARRIED_OVER_RULE,/never saw|unseen/,'examinedPaths also lists files that review saw only as a hash');
+});
+// Why the rule and the documents claim no more than "joined after round one": an in-scope
+// file round one saw only as path and hash is already one of its examinedPaths.
+test('round one examined paths include unchanged in-scope files, so only added files are recognisable later',t=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-examined-paths-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const write=(name,text)=>fs.writeFileSync(path.join(root,name),text);
+  write('a.mjs','export const a=1;\n');write('b.mjs','export const b=1;\n');write('requirements.md','# Synthetic\n');
+  const scope=['a.mjs','b.mjs','added.mjs'],checks=[{id:'syntax',command:['fixture'],outcome:'passed',exitCode:0,evidence:'Synthetic check'}];
+  const baselines=[1,2].map(attempt=>captureReviewBaseline({root,identity:{...identity,attempt},scope,requirements:['requirements.md']}));
+  write('a.mjs','export const a=2;\n');
+  const first=createReviewPackage({root,baseline:baselines[0],checks}),examinedPaths=reviewPaths(first);
+  assert.deepEqual(first.changes.map(change=>change.path),['a.mjs']);
+  assert.deepEqual(first.unchangedScope.map(file=>Object.keys(file).sort()),[['path','sha256']],'round one gets no contents of b.mjs');
+  const reply={verdict:'approved',packageDigest:first.packageDigest,examinedPaths,findings:[],summary:'Synthetic'};
+  assert.ok(examinedPaths.includes('b.mjs'));assert.doesNotThrow(()=>reviewResult(reply,first));
+  assert.throws(()=>reviewResult({...reply,examinedPaths:examinedPaths.filter(name=>name!=='b.mjs')},first),/missing_material/);
+  write('b.mjs','export const b=2;\n');write('added.mjs','export const c=1;\n');
+  const second=createReviewPackage({root,baseline:baselines[1],checks});
+  assert.deepEqual(second.changes.map(change=>change.path).filter(name=>!examinedPaths.includes(name)),['added.mjs'],
+    'the later edit of b.mjs is not recognisable from the paths');
 });
 test('only an accounting round after blocking findings carries the rule; every other prompt keeps the usual rules',()=>{
   const onlyP3=[{...finding,severity:'P3'}];
@@ -742,6 +766,9 @@ test('the written contract limits the carried-over rule to the cm-ai host and st
   const contract=read('runtime/review.md');
   assert.match(contract,/Carried-over findings apply only to the cm-ai JavaScript host's second round when review accounting is on/);
   assert.match(contract,/does not apply to cm-fix, cm-refactor, compatibility runs that follow N1–N8 by hand, runs with accounting off/);
-  assert.match(contract,/Known limit: .*not which lines changed in a file round one already saw/);
+  assert.match(contract,/Known limit: when the revision edits a file that already existed in the task scope and the developer's answers do not mention that edit/);
+  assert.match(contract,/examined paths also include in-scope files it saw only as a path and hash/);
+  for(const name of ['skills/cm-ai/references/N4-review.md','docs/js-workflow-control.md','CHANGELOG.md'])
+    assert.match(read(name),/已知限制：返修时改了任务范围内已有的文件、却没在答复里写出来的，这处改动引入的只够 P2 的问题/,name);
   assert.match(read('skills/cm-ai/references/N4-review.md'),/仅 cm-ai 的 JS 宿主第二轮审查.*手工走 N1–N8 的任务.*都不适用/);
 });

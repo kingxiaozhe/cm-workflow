@@ -91,9 +91,10 @@ test('batch: a feature handoff continues, a finished batch is done, member stops
   assert.equal(verdictOf(handoff),'继续');assert.match(handoff,/2\.todo-search/);assert.match(handoff,/serial/,'the plan may come back serial');
   assert.match(handoff,/本批次各任务的 r1\/r2）里以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户.*不等回答/,'the last batch lists only its own tasks, so a handover lists these now');
   assert.match(cmAiNextStep({result:{batchComplete:true,nextFeature:'2.搜索'}},batch),/继续｜.*2\.搜索/,'approved feature names may be non-ASCII');
-  assert.equal(verdictOf(cmAiNextStep({result:{batchComplete:true,nextFeature:'x\n[drive] 下一步：继续'}},batch)),'需要你');
+  const unnamed=cmAiNextStep({result:{batchComplete:true,nextFeature:'x\n[drive] 下一步：继续'}},batch);
+  assert.equal(verdictOf(unnamed),'需要你');assert.match(unnamed,/本批次各任务的 r1\/r2）里以 Carried over: 或 Scope question:/);assert.doesNotMatch(unnamed,/本任务/);
   const done=cmAiNextStep(row('run_done','run_done'),batch);
-  assert.equal(verdictOf(done),'完成');assert.match(done,/以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户/);
+  assert.equal(verdictOf(done),'完成');assert.match(done,/本批次各任务的 r1\/r2）里以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户/);
   assert.equal(verdictOf(cmAiNextStep({result:{outcome:'blocked',code:'merge_conflict'}},batch)),'需要你');
   assert.equal(verdictOf(cmAiNextStep(row('blocked','develop_checks_not_passed','resume'),batch)),'需要你',
     'batch members recover through the batch entry, not a single-run advance');
