@@ -1,6 +1,6 @@
 {
   "name": "@aibyzero/cm-workflow",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "description": "Spec-driven business development workflow for Pi, Codex, and Claude Code",
   "license": "MIT",
   "publishConfig": {
