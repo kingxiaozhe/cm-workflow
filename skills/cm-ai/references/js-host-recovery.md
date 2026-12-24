@@ -264,7 +264,7 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 其余情况（超时结束、没有观测到进程关闭、`process_cleanup_unknown`、已收到最终消息、可能执行过工具或旧记录分不清原因的越界退出、事件流不合法、在途审查、2 次已用完）仍为 `unknown`，`abandon_review`／`abandon_effect` 拒绝为 `external_review_reconciliation_required`（2 次用完为 `review_abandon_budget_exhausted`）。此时 `reason` 不再指向做不了的操作，直接写「交维护者」和要附的信息（runId、attempt、invocationId、providerThreadId、status 输出、存档里这次审查的记录）。审查没有被接收的结论时，status 另带 `reviewStderrTail`（审查 CLI stderr 末尾，已截断、脱敏）。同一代码根上被它挡住的新运行报 `external_prior_attempt_unresolved`，`reason` 写明是哪个运行、怎么解；完整说明见 [外部模型](../../../docs/external-models.md) 的「中断与兼容边界」。
 
-例外：宿主中途退出、结果没进存档的**在途 Claude 审查**（适配器 `claude-review-adapter`，存档最后一条是本次调用的 registered／started，没有结果与收据），宿主读进程表确认没有任何带 CM 审查参数的 Claude 进程后，`abandon_review` 放行（v2 带此前 status 的 `controlTarget` 作 `expectedControl`、单行 `reason`）；放弃记录带 `processProof`，随后 `advance` 重派一轮新审查，占每轮 2 次无结论重派的一次。还有这类进程报 `review_process_alive`，读不了进程表报 `review_process_unverified`，存档不变。
+例外：宿主中途退出、结果没进存档的**在途 Claude 审查**（适配器 `claude-review-adapter`，存档最后一条是本次调用的 registered／started，没有结果与收据），宿主读进程表确认没有任何带 CM 审查参数的 Claude 进程后，`abandon_review` 放行（v2 带此前 status 的 `controlTarget` 作 `expectedControl`、单行 `reason`）；放弃记录带 `processProof`，随后 `advance` 重派一轮新审查，占每轮 2 次无结论重派的一次。还有这类进程报 `review_process_alive`，读不了进程表报 `review_process_unverified`，存档不变。v2 运行直接 `advance` 即自动完成这一步，见「放弃审查调用与 effect」。
 
 ### 已批准规格材料（第 24 步）
 
@@ -280,7 +280,9 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 ## 放弃审查调用与 effect
 
-**v2：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后按下文「已审交接后的任务重跑」的 v2 段核对能否重开。
+**v2 在途 Claude 审查先直接 `advance`：**宿主在审查途中退出、调用没有结果时，`status` 带 `reviewAutoAbandonable:true`、驾驶员「下一步」为继续；`advance` 自己核对进程表、代码和规格，没有残留的 CM 审查进程且内容没变就自动作废（记录 `reason` 以 `auto:` 开头）并重派本轮审查，占每轮 2 次无结论重派的一次，结果带 `reviewAbandonAuto.abandoned:true`（批次另带 `reviewAbandonAutoTasks` 任务名单），不用问用户。`abandoned:false` 时按它的 `code`、`reason` 处理：`review_process_alive` 等该进程退出后再 `advance`；`package_mismatch`、`spec_drift` 是代码或规格在中断后变了，还原后再 `advance`；`review_abandon_budget_exhausted` 按结果的 `reason` 处理；其余走下面的人工放弃。不自动处理：Codex 审查；开发、检查、完成中途退出（`abandon_effect`）；结果已进存档但检查点没写；旧协议运行；批次里两个及以上任务同组并行的成员。
+
+**v2 人工放弃：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后按下文「已审交接后的任务重跑」的 v2 段核对能否重开。
 
 单任务 V3 的审查调用若已登记（可能已 started）但没有 result，或如上所述已有未被接收的结果，操作员先确认旧 host 与 Review 进程都退出，
 再用原 runId 恢复并显式放弃该调用：
@@ -292,7 +294,7 @@ node scripts/cm-ai-host.mjs serve --config run.json --mode resume --host-context
 ```
 
 legacy 协议示例：向宿主 JSONL 输入发送 `{"version":1,"requestId":"abandon-1","operation":"abandon_review","identity":{"repositoryId":"…","runId":"…","taskId":"…","attempt":1},"reason":"已确认旧进程退出"}`。
-`reason` 为非空单行、≤500 UTF-8 字节。旗标一次性消费，不持久化、不影响配置指纹；宿主无法验证进程已退出。
+`reason` 为非空单行、≤500 UTF-8 字节。旗标一次性消费，不持久化、不影响配置指纹；人工放弃由操作员确认进程已退出，非严格运行的宿主不替你验证。
 成功后 journal 追加 `review-invocation-abandoned` 并写 `review_abandoned` 运行日志，状态为
 `pending_review/review_abandoned`，`pendingAction: resume`。新宿主以原配置和原 runId
 恢复并发送 `advance`，绑定当前材料、登记新 invocation 后直接审查。

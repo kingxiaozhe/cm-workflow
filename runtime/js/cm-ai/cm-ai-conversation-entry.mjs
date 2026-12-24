@@ -138,6 +138,7 @@ const summary=(operation,status,outcome)=>freeze({version:1,workflow:'cm-ai',ope
   ...(status.reviewRedispatchStopRequired===true?{reviewRedispatchStopRequired:true}:{}),
   ...(reviewFailureClass(status)!==null?{reviewFailure:reviewFailureClass(status),
     ...(reviewInvocationId(status)?{reviewInvocationId:reviewInvocationId(status)}:{})}:{}),
+  ...(status.reviewAutoAbandonable===true?{reviewAutoAbandonable:true}:{}),
   ...(typeof status.reviewAbandonRefusal==='string'?{reviewAbandonRefusal:status.reviewAbandonRefusal}:{}),
   ...(reviewStderrTail(status)!==null?{reviewStderrTail:reviewStderrTail(status)}:{}),
   ...(typeof status.reason==='string'?{reason:status.reason}:{}),
@@ -333,7 +334,7 @@ export function createCmAiConversationEntry(options) {
   if(runner&&Object.hasOwn(runner,'qaCadence'))runnerKeys.push('qaCadence');
   if(runner&&Object.hasOwn(runner,'qaPolicyMode'))runnerKeys.push('qaPolicyMode');
   if(runner&&Object.hasOwn(runner,'reviewLimitEvidence'))runnerKeys.push('reviewLimitEvidence');
-  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','autoContinueReview','repairReviewPublication'])
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','autoContinueReview','autoAbandonReview','repairReviewPublication'])
     if(runner&&Object.hasOwn(runner,key))runnerKeys.push(key);
   if(runner&&Object.hasOwn(runner,'verificationBlocks'))runnerKeys.push('verificationBlocks');
   if(runner&&Object.hasOwn(runner,'completionBlocks'))runnerKeys.push('completionBlocks');
@@ -366,7 +367,7 @@ export function createCmAiConversationEntry(options) {
   if(Object.hasOwn(runner,'qaCadence'))need(typeof runner.qaCadence==='function');
   if(Object.hasOwn(runner,'qaPolicyMode'))need(typeof runner.qaPolicyMode==='function');
   if(Object.hasOwn(runner,'reviewLimitEvidence'))need(typeof runner.reviewLimitEvidence==='function');
-  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','autoContinueReview','repairReviewPublication'])
+  for(const key of ['reviewContinuationAvailability','reviewContinuationActive','authorizeReviewContinuation','autoContinueReview','autoAbandonReview','repairReviewPublication'])
     if(Object.hasOwn(runner,key))need(typeof runner[key]==='function');
   // Third controlled review deliveries keep attempt 2 under their own effect ids.
   const round=identity=>`${identity.attempt}${runner.reviewContinuationActive?.()===true?'-continuation':''}`;
@@ -509,7 +510,8 @@ export function createCmAiConversationEntry(options) {
   // Admission summaries do not describe a runner transition. Track their
   // origin privately; other awaiting results still need progress projection.
   const admissionReports=new WeakSet();
-  async function route(raw) {
+  // notes: what this handle did besides the operation itself, kept even if a later step throws.
+  async function route(raw,notes={}) {
     const operation=readOperation(raw);
     need(sameTask(operation.identity,ownerIdentity),'identity_mismatch');
     need(operation.identity.attempt>=ownerIdentity.attempt,'identity_mismatch');
@@ -545,6 +547,10 @@ export function createCmAiConversationEntry(options) {
       // identity and review_limit. Only no-result transport timeouts may redispatch.
       const call=(name,packageDigest,extra={})=>route({version:1,operation:name,
         requestId:operation.requestId,identity:runner.status().identity,...(packageDigest===undefined?{}:{packageDigest}),...extra});
+      // v2: a Claude review whose host died mid-call is abandoned here when the process
+      // table proves its reviewer gone; the ordinary redispatch below then takes the round.
+      const abandonAuto=runner.autoAbandonReview?.()??null;
+      if(abandonAuto!==null)notes.reviewAbandonAuto=abandonAuto;
       let result=await call('status');
       for(let round=identity.attempt;round<=2;round++){
         if(result.code===null&&['ready','changes_requested'].includes(result.state)||retryDeveloper(result))result=await call('start');
@@ -1065,7 +1071,7 @@ export function createCmAiConversationEntry(options) {
     return reviewLimitCard(evidence,{continuation});
   };
   const handle=async raw=>{
-    let token=null,operation=null;const epoch=cancellationEpoch;
+    let token=null,operation=null;const epoch=cancellationEpoch,notes={};
     try{
       operation=readOperation(raw);
       if(!['status','cancel','reconcile_review','abandon_review','abandon_effect','bootstrap_review_recover','develop_redo','completion_rework','development_rework','revise_scope'].includes(operation.operation)){
@@ -1074,19 +1080,19 @@ export function createCmAiConversationEntry(options) {
       // Heal a missing review-file projection of a journaled receipt before
       // acting; a failure stays visible as review_publication_required.
       if(['advance','start','decision','complete'].includes(operation.operation))try{runner.repairReviewPublication?.();}catch{}
-      const routed=autoContinue(operation,await route(operation));
+      const routed=autoContinue(operation,await route(operation,notes));
       const card=reviewLimitCardFor(routed);
       // The granted continuation (by launch or by policy) is a durable fact: every
       // result names it, so the next step asks for the continuation answer file.
       const continuing=routed?.state==='changes_requested'&&runner.reviewContinuationActive?.()===true;
-      const projected={...routed,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed}),
+      const projected={...routed,...notes,completion:completionSummary({specsDir:options.specsDir,feature:options.feature,result:routed}),
         ...(card?{reviewLimitCard:card}:{}),...(continuing?{reviewContinuationActive:true}:{})};
       const guidance=operatorGuidance(projected,{executionActive:inFlightHandles.size>(token===null?0:1)});
       const result=freeze({...projected,...(guidance?{guidance}:{})});
       if(!admissionReports.has(routed)&&(epoch===cancellationEpoch||operation.operation==='cancel'))projectHostResult({specsDir:options.specsDir,
         feature:options.feature,result,readCurrent:()=>runner.status()});
       return result;
-    }catch(error){return freeze({...rejected(ownerIdentity,error),
+    }catch(error){return freeze({...rejected(ownerIdentity,error),...notes,
       ...(['finish','run_finalize'].includes(operation?.operation)
         ?closeoutSummary(knowledgeCloseout,null,error.code??'inspection_failed'): {})});}
     finally{if(token!==null)inFlightHandles.delete(token);}

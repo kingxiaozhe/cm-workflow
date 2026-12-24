@@ -63,6 +63,7 @@ cm-ai 宿主返回的可选 `guidance` 说明当前阻塞与下一步：`summary
   再发送 `bootstrap_review_recover`，不重新派发开发。
 - `unknown`：先核对原运行、实际文件及进程。只有原宿主报告可放弃操作时，才说明对应的
   `abandon_effect`／`abandon_review`、显式权限与 reason；旧进程须退出，放弃不代表成功。
+  v2 运行的 Claude 审查途中宿主退出时先直接 `advance`，宿主能证明审查进程已不在就自动作废并重派（见下文「v2 自动作废在途 Claude 审查」）。
 - 完成复核可重试时只建议 `complete`；旧 `checks_not_passed`、规格漂移、规则基准冲突、
   已完成任务的补正审查和未知阻塞不获得通用开发重试许可。
 
@@ -1666,7 +1667,7 @@ cm-ai 批次直接派发当前任务的 fresh 审查；review.json 绑定模型�
 | `blocked/protected_scope` | 任务 scope 含受保护的规则或工作流文件；开发在派发前被拒绝，未写入文件。旧版本创建的运行原记为 `unknown/execution_error`，现按原记录回放为此状态 | 终态；从 scope 移除 `reason` 列出的路径，按原门禁用新 runId 新建运行；规则文件走「项目规则文件的修改通道」 |
 | `state: "unknown"` + pending develop/complete intent（后面可有 control 记录） | 宿主在 effect intent 后、checkpoint 前退出 | `pendingAction: "abandon_effect"`；核对旧 host 与它启动的进程后，在原 run 显式退出 |
 | `state: "unknown"` + pending review intent，尚无 host-joined／review 登记 | reviewer 启动前退出 | `pendingAction: "abandon_effect"`；确认旧 host 已退出后在原 run 显式退出 |
-| `state: "unknown"` + 已登记且无结果的 review invocation | 审查调用未完成 | `pendingAction: "abandon_review"`；核对旧 host 和 reviewer 进程后在原 run 显式退出 |
+| `state: "unknown"` + 已登记且无结果的 review invocation | 审查调用未完成 | `pendingAction: "abandon_review"`；v2 运行的 Claude 审查先直接 `advance`，由宿主核对进程表后自动作废重派；其他情况核对旧 host 和 reviewer 进程后在原 run 显式退出 |
 | `state: "unknown"` + `reason` 以 `review_process_exited:` 开头（外部模型或执行策略运行） | 审查进程已退出（非超时）、没有最终消息、没有回执，常见于审查 CLI 启动失败 | `pendingAction: "abandon_review"`；先确认审查 CLI 在同一环境能正常回答，再在原 run 显式放弃并 `advance` 重派，每轮共 2 次；详见 [外部模型](external-models.md) |
 | 新建运行报 `external_prior_attempt_unresolved` | 同一代码根上另一个外部模型或执行策略运行还没有了结 | 按错误 `reason` 里写的 runId 恢复那个运行并处理它的 `pendingAction`；了结后再新建 |
 | `state: "unknown"` + `transport_timeout`，结果已入 journal 且有最终消息 | reviewer 给出最终消息后被超时截断，结论从未被接收 | `pendingAction: "abandon_review"`；确认 reviewer 已退出后在原 run 显式放弃这条结果，再按一次重派恢复 |
@@ -1694,8 +1695,19 @@ cm-ai 批次直接派发当前任务的 fresh 审查；review.json 绑定模型�
    带上冲突的 `path` 与 `dest`）。
 2. 若是单任务 V3 journal 停在 `review-invocation-registered` 或 `review-invocation-started`，且没有
    `review-invocation-result`，先确认旧 host 和 review 进程都已退出，再按下述命令在**原 runId** 上
-   发送 `abandon_review`。若 develop/complete 的 `effect-intent` 后仅有 control 记录，先确认旧 host 与它启动的检查、构建进程均已退出，再用下述 `abandon_effect`。review 的 `effect-intent` 后尚无 `host-joined` 和 `review-invocation-registered` 时，也可确认旧 host 退出后使用 `abandon_effect`；一旦登记 review，改走 `abandon_review`。这是操作员对进程已退出的确认；宿主无法自行验证。
+   发送 `abandon_review`。若 develop/complete 的 `effect-intent` 后仅有 control 记录，先确认旧 host 与它启动的检查、构建进程均已退出，再用下述 `abandon_effect`。review 的 `effect-intent` 后尚无 `host-joined` 和 `review-invocation-registered` 时，也可确认旧 host 退出后使用 `abandon_effect`；一旦登记 review，改走 `abandon_review`。这是操作员对进程已退出的确认；人工放弃时宿主不替你验证。例外见下面的自动作废。
    provider-mode 开发和已写 `task-commit-intent` 的运行不能走 `abandon_effect`。先核对 `tasks.md` 是否已改名或勾选、提交回执及旧进程，再按原提交恢复路径处理；不要猜测提交未发生。`review_package_changed` 和 `completion_package_changed` 是有路径的可恢复阻断，先清理或还原后继续原运行；`develop_checks_not_passed`、`check_output_out_of_scope` 和 `completion_checks_changed` 属于上表可恢复的 blocked 状态，先走原运行；旧 `checks_not_passed` 为终态。旧版驾驶员在 bootstrap T-002 的 `init_generate` 断联并返回 `unknown/reconcile` 时，也先按原 journal 核对 pending develop intent、旧进程和实际指令文件；符合条件才在原 run 显式 `abandon_effect`，然后按新运行的旧证据、代码漂移和 writer 门禁重新建 run，并改用当前会话宿主应答。其他未知状态按诊断处理真实原因，核对无未结操作后再考虑新的运行；旧 unknown 不会被自动重分类。
+   **v2 自动作废在途 Claude 审查**：v2 控制策略的运行里，宿主在 Claude 审查途中退出、存档最后一条就是这次调用的
+   registered 或 started、没有结果时，直接 `advance`，不需要旗标、reason 或 `expectedControl`。宿主读进程表，一个带 CM 审查参数的
+   Claude 进程都没有，再用重派前同样的核对确认规格和送审内容没变，才写入与人工放弃相同的 `review-invocation-abandoned` 记录（`reason` 以 `auto:` 开头），并在同一次 `advance` 里
+   重派本轮审查。它占用同一份每轮 2 次无结论重派，不算审查轮次。结果带只读字段
+   `reviewAbandonAuto`：`{abandoned:true}`，或 `{abandoned:false, code, reason}`（`review_process_alive` 进程还在、
+   `review_process_unverified` 读不了进程表或平台不支持、`package_mismatch` 代码或送审材料在中断后变了、`spec_drift` 规格变了、`review_abandon_budget_exhausted` 2 次用满），后者存档不变、不占额度，结果写明原因和人工出口。还可能自动作废时，`status` 带
+   `reviewAutoAbandonable:true`，驾驶员的「下一步」是继续（直接 `advance`，不问用户）；`advance` 试过没成才转为问用户。
+   批次里的串行成员和单独一组的成员经批次 `advance` 同样生效；同一次 `advance` 可能接着推进到别的任务，批次结果另带
+   `reviewAbandonAutoTasks`（本次自动作废过审查的任务名单），驾驶员据此打印「已自动作废」；两个及以上任务同组并行的成员由批次逐步推进，不走这条，仍按批次给出的
+   `abandon_review` 人工处理。以下情况也不自动处理：① Codex 审查，没有对应的进程核对；② 开发、检查、完成步骤中途退出（`abandon_effect`）；
+   ③ 审查结果已进存档、检查点还没写；④ 没有控制策略的旧协议运行，仍要 `--allow-abandon-review`。
 3. 不要手工改写执行日志或伪造一个终态。已完成的提交、已登记的审查记录都不因此作废，
    重跑是从该任务重新开始，不是从整个 feature 重新开始。
 

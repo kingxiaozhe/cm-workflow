@@ -697,7 +697,8 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
         return {outcome:'blocked',code:'execution_adapter_required',providerCalls:0};
       }
       const result=await host.handle(request);
-      if(['abandon_review','abandon_effect'].includes(request.operation)&&['abandoned','recorded'].includes(result.outcome))logAbandonments();
+      if(['abandon_review','abandon_effect'].includes(request.operation)&&['abandoned','recorded'].includes(result.outcome)
+        ||result.reviewAbandonAuto?.abandoned===true)logAbandonments();
       return result;
     }};
     const controlHost=controlPolicy?withControlPolicyHost(legacyHost,{identity,snapshot:()=>store.snapshot(),launchTarget:controlLaunchTarget}):null;
