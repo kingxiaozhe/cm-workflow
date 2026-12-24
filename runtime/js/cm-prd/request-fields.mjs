@@ -16,6 +16,7 @@ export function prdRequestFields(operation,request={}){
   if(operation==='publish_summary')return ['summaryDigest'];
   if(operation==='select_design_reviews')return ['draftDigest','risks'];
   if(operation==='promote_design')return ['draftDigest','reason'];
+  if(operation==='revise_product_decision')return ['id','decision','userWords'];
   if(operation==='prepare_revision')return ['reason'];
   if(operation==='decision')return ['proposalDigest','approved','allowUserCaseChanges'];
   if(operation==='final_review')return ['stage','feature','mode'];

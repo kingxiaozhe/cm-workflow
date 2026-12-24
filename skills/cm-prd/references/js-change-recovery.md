@@ -4,6 +4,30 @@
 
 ## 需求变更
 
+### 一条命令走到确认（改已有功能时优先用）
+
+先做完 `change-mode.md` 的 C1–C4 影响分析，疑问都已由用户答完。改动只涉及一个已有功能的已有文件时，用驾驶员的 `change`：
+
+1. PLAN 填 `change`、`request.text`（用户的真实变更原话）、`contextChecks`、`contextJudgements`（按改动后的规格逐项判断），不填 `session`。
+2. 答案目录写 `change.json`，只写要改的那几段：
+
+```json
+{"summary":"改了什么、影响哪些已完成任务和验收标准","edits":[
+  {"file":"1.guide/requirements.md","before":"原文里只出现一次的片段","after":"改成的文字"}]}
+```
+
+3. 运行 `cm-prd-drive.mjs --plan PLAN.json change`。它先在本地拼出完整规格并跑宿主同一套检查，不合格就停下写明原因，此时没有建会话。
+   接手分步会话时，若分析或起草时提的问题还在等用户回答，它会停下，不代答；先用 `advance` 交用户的回答。
+   通过后按下面的 1–3 步逐步走原宿主，停在 `change_confirmation`（退出码 0）；没走到确认时退出码非 0。
+4. 把输出的 `changedFiles`、`proposal`、`selfCheck` 给用户看，附 `fullResult` 路径。确认与保存仍分两步：`runId` 填进 PLAN 的 `session`，再走下面第 4、5 步。
+
+- `before` 必须在该文件里恰好出现一次，按顺序应用；改过的每份文档都要有一条改动追加新版本行；新任务标 `[NEW]`，改动的待办标 `[CHANGED]`。
+- 功能没有 `test-cases.json` 时加 `"testCasesReason":"no_observable_behavior"`（关闭用例生成的项目不用填）。
+- 自检没过（`change_check_failed`）时，只改任务或用例就改 `change.json` 后带同一 `session` 重跑，共两次任务稿；要改需求或设计，先 `cancel`，去掉 `session` 重跑。
+- 新增或删除功能、新增或删除文件、同时改多个功能、分析阶段还有疑问要问用户时，走下面的分步流程。
+
+### 分步流程
+
 启动原`cm-prd-host.mjs serve`命令并追加`--change "1.feature"`（只传编号亦可；多匹配先选）。
 保留代码根/specs根、runtime、用例参数与原写权限。不会发起provider或开发，也不增加C模式没有的审查轮次。
 
@@ -16,6 +40,9 @@
 3. `change_check`用advance执行原自检。仅失败可修正，最多两次任务稿；不是独立审查或自动批准。
    `change_confirmation`向用户展示proposal的summary、增改删文件/feature、completed保留数、
    `changedUserCases`逐条内容与未决项。确认前不覆盖规格。
+   经驾驶员运行时，变更模式每一步只打印短摘要：`changedFiles`（新增与修改的文件列出全部改动行和新 SHA-256，删除的文件只列路径）、
+   `proposal`（摘要、`proposalDigest`、计数、没有用例合同的原因、`changedUserCases`）、`selfCheck`（`pass`/`fail`/`not_run` 与未通过项）。
+   按 `changedFiles` 核对改动即可，不用读回全文；宿主完整回包在 `fullResult` 指向的 `change-result.json`（答案目录，没填 `answers` 时在 PLAN 旁边；每步覆盖）。它含全部规格原文，不外发；答案目录放在代码仓库外，免得被一起提交，两个会话不要共用一个目录。
 4. 取得真实明确决定后发送`decision {proposalDigest,approved,allowUserCaseChanges}`；三个字段
    分别绑定展示的提案、是否执行、是否明确允许列出的用户用例删除/弱化。模型的建议不算用户决定。
    普通变更不额外要求同意用例变更；仅changedUserCases非空时必须特别确认。拒绝不保存。
@@ -32,7 +59,7 @@
 该参数只在状态仍是这份提案保存后的`awaiting_review`、且规格文件与保存时一致才写审批位，否则拒绝为
 `revision_digest_mismatch`/`revision_files_changed`；核对后到写入前有变化则拒绝为`revision_changed_during_approval`。被拒时停下重新展示。审批后按卡上写明的动作继续，不再追问。
 常设授权开启时（`cm-autonomy.mjs`，见cm-ai `js-host.md`「常设授权」）不展示卡片等回复：把`change_confirmation`返回的
-proposal存成文件，先运行`cm-autonomy.mjs check-proposal --specs-dir <SPECS_DIR> --proposal <文件>`；退出码1（改需求、增删
+proposal存成文件（经驾驶员时直接用 `fullResult` 指向的文件），先运行`cm-autonomy.mjs check-proposal --specs-dir <SPECS_DIR> --proposal <文件>`；退出码1（改需求、增删
 功能、动用户用例、减弱任意来源必验义务、无法证明既有条款未减弱或内容不全）即致命停车：不发decision、不保存，先立即提醒用户，再展示具体差异等原规则确认。通过才decision、save_draft，
 再用`--approve --standing-authorization --expect-revision-digest <proposalDigest>`；准入再次核对归档与磁盘规格一致才写审批位。
 不适用：`changedUserCases`非空（用例删除/弱化须单独确认）、用户只回“确认提案”等非开始短语（只保存，停在
