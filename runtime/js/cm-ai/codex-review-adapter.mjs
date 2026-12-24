@@ -156,8 +156,8 @@ function presentationPrompt(data,instructions,policy,provider){
   const full=`${instructions}\n<cm-review-data-json>\n${JSON.stringify(data)}`;
   let prompt=full;
   if(policy)readExecutionPolicy(policy);
-  // An immutable legacy policy stays null. Only an input too large for the
-  // provider in full form needs this lossless fallback; small legacy prompts stay exact.
+  // An immutable legacy policy stays null. Without one, Codex needs this lossless form
+  // only for an input too large in full form (small legacy prompts stay exact); Claude always takes it.
   const claude=provider==='claude';
   if(policy||claude||Buffer.byteLength(full,'utf8')>CODEX_INPUT_LIMIT){
     const compact=`${presentationInstructions(instructions)}\n<cm-review-data-json>\n${JSON.stringify(compactReviewData(data))}`;
