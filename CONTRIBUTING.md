@@ -65,7 +65,7 @@ node scripts/cm-test-suite.mjs run history --concurrency 4
 
 | Group | Coverage and requirements |
 | --- | --- |
-| `ordinary` | All `scripts/*.test.mjs` except the fixed native group; new tests are included automatically. CI runs four weighted shards. |
+| `ordinary` | All `scripts/*.test.mjs` except the fixed native group; new tests are included automatically. CI runs six weighted shards. |
 | `native` | Nine files that need a local Codex CLI and working native sandbox. Linux hosts must permit the sandbox's network isolation. These tests are also required by release smoke. |
 | `history` | `experiments/js-orchestration/*.test.mjs`; historical compatibility evidence. CI allows this job to fail, but the local command still exits unsuccessfully on a failing test. |
 
@@ -80,11 +80,14 @@ option, Node's existing default applies. Select the same weighted shards as CI
 with the existing `ci-test-shards.mjs` implementation:
 
 ```bash
-node scripts/cm-test-suite.mjs list ordinary --shards 4 --index 0
-node scripts/cm-test-suite.mjs run ordinary --shards 4 --index 0 --concurrency 2
+node scripts/cm-test-suite.mjs list ordinary --shards 6 --index 0
+node scripts/cm-test-suite.mjs run ordinary --shards 6 --index 0 --concurrency 2
 ```
 
-Shard indices start at zero. Run indices 0 through 3 to cover all four shards.
+Shard indices start at zero. Run indices 0 through 5 to cover all six shards.
+A shard cannot finish before its slowest file, so split a test file that
+`scripts/cm-test-suite.test.mjs` reports as heavier than half an average shard, and
+update `scripts/ci-test-weights.json` as its `note` describes.
 An empty run selection, an invalid inventory, and failed tests return nonzero;
 interrupts are forwarded to the test process group on POSIX. The entrypoint
 does not change fixture timeouts. The fixed native list lives only in

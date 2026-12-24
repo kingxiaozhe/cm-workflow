@@ -4,7 +4,7 @@
 // 现在用 ci-test-weights.json 里记的秒数做贪心分配（最重的先放进当前最轻的一份），
 // 表里没有的新文件按表中位数计，所以新增测试不用先改表也会被分到某一份。
 // 只决定哪份跑哪些文件，不跳过、不过滤任何文件。
-// 用法：node scripts/ci-test-shards.mjs --shards 4 --index 0 scripts/a.test.mjs scripts/b.test.mjs ...
+// 用法：node scripts/ci-test-shards.mjs --shards 6 --index 0 scripts/a.test.mjs scripts/b.test.mjs ...
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
