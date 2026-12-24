@@ -4,6 +4,29 @@
 
 ## 需求变更
 
+### 一条命令走到确认（改已有功能时优先用）
+
+先做完 `change-mode.md` 的 C1–C4 影响分析，疑问都已由用户答完。改动只涉及一个已有功能的已有文件时，用驾驶员的 `change`：
+
+1. PLAN 填 `change`、`request.text`（用户的真实变更原话）、`contextChecks`、`contextJudgements`（按改动后的规格逐项判断），不填 `session`。
+2. 答案目录写 `change.json`，只写要改的那几段：
+
+```json
+{"summary":"改了什么、影响哪些已完成任务和验收标准","edits":[
+  {"file":"1.guide/requirements.md","before":"原文里只出现一次的片段","after":"改成的文字"}]}
+```
+
+3. 运行 `cm-prd-drive.mjs --plan PLAN.json change`。它先在本地拼出完整规格并跑宿主同一套检查，不合格就停下写明原因，此时没有建会话。
+   通过后按下面的 1–3 步逐步走原宿主，停在 `change_confirmation`（退出码 0）；没走到确认时退出码非 0。
+4. 把输出的 `changedFiles`、`proposal`、`selfCheck` 给用户看，附 `fullResult` 路径。确认与保存仍分两步：`runId` 填进 PLAN 的 `session`，再走下面第 4、5 步。
+
+- `before` 必须在该文件里恰好出现一次，按顺序应用；改过的每份文档都要有一条改动追加新版本行；新任务标 `[NEW]`，改动的待办标 `[CHANGED]`。
+- 功能没有 `test-cases.json` 时加 `"testCasesReason":"no_observable_behavior"`（关闭用例生成的项目不用填）。
+- 自检没过（`change_check_failed`）时，只改任务或用例就改 `change.json` 后带同一 `session` 重跑，共两次任务稿；要改需求或设计，先 `cancel`，去掉 `session` 重跑。
+- 新增或删除功能、新增或删除文件、同时改多个功能、分析阶段还有疑问要问用户时，走下面的分步流程。
+
+### 分步流程
+
 启动原`cm-prd-host.mjs serve`命令并追加`--change "1.feature"`（只传编号亦可；多匹配先选）。
 保留代码根/specs根、runtime、用例参数与原写权限。不会发起provider或开发，也不增加C模式没有的审查轮次。
 

@@ -15,7 +15,7 @@ import {inspectAcceptedPrdDesign} from './accepted-design.mjs';
 import {inspectPrdDesignRiskSelection} from './design-risk.mjs';
 import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {prdDraftJson} from './validation-reason.mjs';
-import {inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,prdAiDraftAskedIds,prdAiDraftDeadZoneQuestion,
+import {inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,prdAiDraftAskedIds,prdAiDraftDeadZoneQuestion,revisePrdProductDecision,
   PRD_AI_DRAFT_ANALYZE_INSTRUCTIONS,PRD_AI_DRAFT_PLAN_INSTRUCTIONS,PRD_AI_DRAFT_AFTER_DESIGN_INSTRUCTIONS} from './ai-draft.mjs';
 
 const initialTaskInstructions=' For FIRST task planning only: combine related low-risk work around one independently verifiable and reversible objective. Retain every AC, original user test, expected result and verification prerequisite; keep AC-to-test-to-task references complete. Same file/component alone is not evidence to combine. Keep high-risk work, unknown-risk work, explicit user requests for independent tasks and unrelated objectives separate; preserve legitimate contract-first tasks and real dependencies. Use requirement/design/context evidence, not keyword risk classification or another model call. No fixed merge ratio or task-count target. Do not repartition an existing draft, revision, restored task list, change or in-flight task. Scope expansion during development requires the existing explicit change and renewed approval. Keep configured developer/reviewer roles and each task independent N4 unchanged.';
@@ -39,7 +39,7 @@ export function createCmPrdAnalysis({input,runtime,analyze,record,processMateria
   let selfCheckRevision=null,selfCheckRevisionSaved=false;
   let designRiskSelection=null;
   let designPromotion=null;
-  let promotionOriginal=null;
+  let promotionOriginal=null;const decisionRevisions=[];
   const materials=[...snapshot.sourceInspection.sources,
     ...(snapshot.sourceInspection.userCases?[snapshot.sourceInspection.userCases]:[])];
   const nonempty=value=>typeof value==='string'&&value.trim().length>0;
@@ -80,14 +80,18 @@ export function createCmPrdAnalysis({input,runtime,analyze,record,processMateria
       acceptedDesign,designRiskSelection,designPromotion,promotionOriginal}=restored);
     selfCheckRevision=restored.selfCheckRevision??null;selfCheckRevisionSaved=restored.selfCheckRevisionSaved??false;
     messages.push(...restored.messages);planning.push(...restored.planning);selfCheckHistory.push(...restored.selfCheckHistory);
+    decisionRevisions.push(...restored.decisionRevisions??[]);
     if(stage==='cancelled')controller.abort();
   }
+  const reviewStarted=feature=>['design','split'].some(reviewStage=>['-r1.md','-r2.md','-dispatch.json','-disposition.json'].some(suffix=>
+    readCmInitSource(admission.specs,`.reviews/prd-${feature.name}-${reviewStage}${suffix}`)!==null));
   return Object.freeze({
     validateCurrent:pendingSplit=>current(pendingSplit),
     checkpoint:()=>json({stage,result,sourceDigest,configDigest,materialEvidence,draft,designDraft,designPlanning,
       acceptedDesign,designRiskSelection,designPromotion,promotionOriginal,selfCheckRound,contextCheck,selfCheckHistory,messages,planning,
-      ...(selfCheckRevision===null?{}:{selfCheckRevision,selfCheckRevisionSaved})},4*1024*1024),
-    status:()=>json({stage,result,sourceDigest,materialEvidence,draft,designDraft,designRiskSelection,designPromotion,selfCheckRound,contextCheck,selfCheckHistory,writeAuthorized:false,completionAuthorized:false}),
+      ...(selfCheckRevision===null?{}:{selfCheckRevision,selfCheckRevisionSaved}),...(decisionRevisions.length?{decisionRevisions}:{})},4*1024*1024),
+    status:()=>json({stage,result,sourceDigest,materialEvidence,draft,designDraft,designRiskSelection,designPromotion,selfCheckRound,contextCheck,selfCheckHistory,
+      ...(decisionRevisions.length?{decisionRevisions:decisionRevisions.map(({id,from,to,userWords,stage,selfCheckRound})=>({id,from,to,userWords,stage,selfCheckRound}))}:{}),writeAuthorized:false,completionAuthorized:false}),
     cancel(){controller.abort();stage='cancelled';},
     promoteDesign(value){
       shape(value,['draftDigest','reason']);
@@ -107,9 +111,7 @@ export function createCmPrdAnalysis({input,runtime,analyze,record,processMateria
               'prd_design_promotion_saved_conflict');savedCount++;
           }
         }
-        for(const reviewStage of ['design','split'])for(const suffix of ['-r1.md','-r2.md','-dispatch.json','-disposition.json'])
-          need(readCmInitSource(admission.specs,`.reviews/prd-${feature.name}-${reviewStage}${suffix}`)===null,
-            'prd_design_promotion_review_exists');
+        need(!reviewStarted(feature),'prd_design_promotion_review_exists');
       }
       need(savedCount===0||savedCount===totalFiles,'prd_design_promotion_partial_save');
       const projected=inspectPrdDesignDraft({status:'design',summary:draft.summary,features:draft.features.map(feature=>({
@@ -122,6 +124,33 @@ export function createCmPrdAnalysis({input,runtime,analyze,record,processMateria
       // Keep the old full draft and consumed round. Subsequent task planning uses
       // the existing revision/history path, never resets the self-check budget.
       designDraft=projected;designPlanning=true;stage='design_ready';return this.status();
+    },
+    // The user's answer to one product decision changed (user decision 2026-12-24): keep every other
+    // answer and plan again, instead of cancelling the session. Only while nothing of this batch is
+    // saved or reviewed; saved specifications go through the change workflow. The two self-check
+    // rounds start again because the draft they judged is gone; what was spent stays in the record.
+    async reviseProductDecision(value){
+      shape(value,['id','decision','userWords']);need(aiDraft(),'prd_decision_revision_session');
+      const asking=['awaiting_planning_user','awaiting_design_user'].includes(stage);
+      need(result?.status==='analyzed'&&(asking||['analysis_ready','design_ready','draft_ready','draft_self_check_failed',
+        'self_check_failed','self_check_needs_human','self_check_reported_passed'].includes(stage)),'prd_decision_revision_not_ready');
+      const drafted=[draft,designDraft,promotionOriginal].flatMap(item=>item?.features??[]);
+      need(acceptedDesign===null&&drafted.every(feature=>!reviewStarted(feature)&&['requirements.md','design.md','tasks.md','test-cases.json']
+        .every(file=>readCmInitSource(admission.specs,`${feature.directory}/${file}`)===null)),'prd_decision_revision_saved');
+      current();
+      const {prior,productDecisions}=revisePrdProductDecision({result,planning},value);
+      const told=[...messages,{role:'user',text:`产品决定 ${value.id} 改为：${value.decision.trim()}。用户原话：${value.userWords}。之前的分析与草稿和它冲突的地方，以这一条为准。`}];
+      need(Buffer.byteLength(JSON.stringify(told))<=256*1024,'prd_context_limit');
+      await record({event:'decision',phase:'product_decision',data:{operation:'revise_product_decision',decision_id:value.id,stage,self_check_round:selfCheckRound}});
+      decisionRevisions.push(json({id:value.id,from:prior&&{decision:prior.decision,source:prior.source},to:value.decision.trim(),userWords:value.userWords,stage,
+        draftDigest:draft?.draftDigest??null,designDraftDigest:designDraft?.draftDigest??null,selfCheckRound,contextCheck,selfCheckHistory:[...selfCheckHistory]},4*1024*1024));
+      result={...result,productDecisions};messages.splice(0,messages.length,...told);
+      // Questions and answers stay; replies that were drafts go with the draft.
+      planning.splice(0,planning.length,...planning.filter(item=>item.role==='user'||item.result?.status==='question'));
+      draft=designDraft=contextCheck=designRiskSelection=designPromotion=promotionOriginal=null;selfCheckRound=0;selfCheckHistory.length=0;
+      // A question waiting for its answer keeps waiting.
+      if(!asking){stage='analysis_ready';designPlanning=false;}
+      return this.status();
     },
     selectDesignReviews(value){
       need(stage==='design_ready'&&designRiskSelection===null,'prd_design_risk_not_ready');current();

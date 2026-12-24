@@ -20,6 +20,9 @@ export const PRD_AI_DRAFT_REFUSALS=Object.freeze(['prd_technical_question_forbid
   'prd_ai_draft_decision_not_recorded','prd_ai_draft_design_basis_missing','prd_ai_draft_summary_invalid','prd_ai_draft_summary_missing_area',
   'prd_ai_draft_open_questions_forbidden','prd_ai_draft_question_after_design']);
 const nonempty=value=>typeof value==='string'&&value.trim().length>0;
+// revise_product_decision refusals, reported by name like the ones above.
+export const PRD_DECISION_REVISION_REFUSALS=Object.freeze(['prd_decision_revision_session','prd_decision_revision_not_ready',
+  'prd_decision_revision_invalid','prd_decision_revision_saved','prd_decision_unknown','prd_decision_unchanged']);
 const decisionId=value=>typeof value==='string'&&/^[A-Za-z][A-Za-z0-9-]{0,31}$/.test(value);
 // Whole-id match: R1-Q1 is not found inside R1-Q10, PD-1 not inside PD-12.
 const mentions=(text,id)=>new RegExp(`(?<![A-Za-z0-9-])${id}(?![A-Za-z0-9-])`).test(text);
@@ -69,6 +72,20 @@ export function inspectPrdAiDraftNewQuestion(reply,history,{designAccepted=false
 export const prdAiDraftAskedIds=messages=>[...new Set(messages.filter(item=>item.role==='assistant'
   &&item.result?.status==='question'&&Array.isArray(item.result.productDecisions))
   .flatMap(item=>item.result.productDecisions.map(label=>label.id)))];
+// Questions asked while planning are answered in the conversation, not in the analysed decision list.
+const planningLabels=planning=>planning.flatMap(item=>item.role==='assistant'&&item.result?.status==='question'?item.result.productDecisions??[]:[]);
+export const prdProductDecisionIds=({result,planning=[]})=>[...new Set([...(result?.productDecisions??[]),...planningLabels(planning)].map(item=>item.id))];
+// The user changed one product decision: the decision list with that entry replaced (or, for a
+// planning question, added), now decided by the user with their words as its basis.
+export function revisePrdProductDecision({result,planning},{id,decision,userWords}){
+  // One line, as the requirements.md decision line must repeat it verbatim.
+  need([id,decision,userWords].every(value=>nonempty(value)&&value.length<=2000)&&!/[\r\n]/.test(decision),'prd_decision_revision_invalid');
+  const text=decision.trim(),prior=result.productDecisions.find(item=>item.id===id)??null;
+  const label=prior??planningLabels(planning).find(item=>item.id===id);
+  need(label,'prd_decision_unknown');need(prior?.decision.trim()!==text,'prd_decision_unchanged');
+  const next={id,category:label.category,topic:prior?.topic??id,decision:text,source:'user',basis:[...(prior?.basis??[]),`用户改定：${userWords}`]};
+  return {prior,productDecisions:inspectDecisions(prior?result.productDecisions.map(item=>item===prior?next:item):[...result.productDecisions,next])};
+}
 // A prototype dead zone is a scope question; an AI-draft session asks it in a
 // fixed template from the verified element record, not as host-written free text.
 export function prdAiDraftDeadZoneQuestion(records){

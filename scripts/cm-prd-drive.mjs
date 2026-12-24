@@ -18,12 +18,16 @@
 // prepare_summary                   prd_summary; cm-prd-host.mjs -> summary.mjs.
 // resume                            original pending kind only; cm-prd-host.mjs dispatch -> session.replay.
 // plan_design follows the new analysis plan route; same prd_generate kind (analysis.mjs plan).
-// status/read_batch/cancel/replace_inputs/promote_design/select_design_reviews/
+// change (driver only, --change mode): runs start/advance above one by one in child drivers, with
+//   the replies built from change.json (change-edits.mjs); stops at change_confirmation.
+// status/read_batch/cancel/replace_inputs/promote_design/select_design_reviews/revise_product_decision/
 // final_review_package/review_findings/save_draft/save_design/publish_summary/
 // inspect_correction/resume_correction/prepare_revision/decision: none; cm-prd-host.mjs handle/dispatch.
 // prd_materials needs PDF/browser observation; this driver has no such runner and refuses it.
 // prd_self_check evidence comes from actual PLAN.contextChecks commands, never a static evidence file.
 import fs from 'node:fs';
+import os from 'node:os';
+import {spawn} from 'node:child_process';
 import {readPrdRepairBinding,recoverPrdResponse} from '../runtime/js/cm-prd/response-recovery.mjs';
 import {inspectPrdReviewResponse} from '../runtime/js/cm-prd/review-publication.mjs';
 import {prdRequestForOperation} from '../runtime/js/cm-prd/request-fields.mjs';
@@ -38,7 +42,8 @@ import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatur
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
 import {readPrdPredecessorReceipt} from '../runtime/js/cm-prd/inputs-replaced.mjs';
 import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,inspectPrdChangeVersionHistory} from '../runtime/js/cm-prd/change.mjs';
-import {presentPrdChange} from '../runtime/js/cm-prd/change-summary.mjs';
+import {presentPrdChange,PRD_CHANGE_RESULT_FILE} from '../runtime/js/cm-prd/change-summary.mjs';
+import {planPrdChangeReplies,prdChangeSessionConflict} from '../runtime/js/cm-prd/change-edits.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
 import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES,executorRelease} from '../runtime/js/executor-version.mjs';
@@ -50,7 +55,7 @@ import {readCmInitSource} from '../runtime/js/cm-init/draft-inspection.mjs';
 import {preparePrdReview} from '../runtime/js/cm-prd/review-preparation.mjs';
 import {inspectPrdSummaryEvidence} from '../runtime/js/cm-prd/summary.mjs';
 import {prdDesignRiskSignals} from '../runtime/js/cm-prd/design-risk.mjs';
-import {prdAiDraftPolicy,prdAiDraftAskedIds,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
+import {prdProductDecisionIds,prdAiDraftPolicy,prdAiDraftAskedIds,prdAiDraftCorrectionGaps,inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,inspectPrdAiDraftSummary} from '../runtime/js/cm-prd/ai-draft.mjs';
 import {reviewResultForPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,errorLine} from '../runtime/js/cm-ai/drive-core.mjs';
 import {diagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
@@ -63,15 +68,20 @@ const SKILL=fileURLToPath(new URL('../skills/cm-prd',import.meta.url));
 const KNOWN=new Set(['repair_review_response','start','advance','plan_design','promote_design','select_design_reviews','status','cancel',
   'final_review_package','final_review','review_findings','review_disposition','save_draft','save_design',
   'correct_findings','prepare_summary','publish_summary','inspect_correction','resume_correction','narrow_review','narrow_status','narrow_user_decision',
-  'prepare_revision','decision','resume','read_batch','replace_inputs']);
+  'prepare_revision','decision','resume','read_batch','replace_inputs','change','revise_product_decision']);
 const FILES={prd_analyze:'analyze.json',prd_generate:'generate.json',prd_review:'review.json',
   prd_correct:'correct.json',prd_summary:'summary.json'};
+// Stages `change` can continue from; anything else is over or was never its own.
+const CHANGE_STAGES=new Set(['ready','awaiting_user','change_requirements','change_design','change_tasks','change_check','change_check_failed','change_confirmation']);
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const nonempty=v=>typeof v==='string'&&v.trim().length>0;
 const fail=(label,code)=>stop(2,`${label}: ${code}`);
 const check=(ok,label)=>{if(!ok)fail('答案格式错误',label);};
 const exact=(v,keys,label)=>check(object(v)&&Object.keys(v).every(k=>keys.includes(k)),label);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+// Which feature, rule code and line the host's change checks refused.
+const changeProblem=e=>[e.code??e.message,...(e.failedChecks??[]).map(({feature,code,reason})=>
+  `  ${feature} ${code}${reason?`：${[...(reason.problems??reason.tasks??[]),...(reason.expected?[reason.expected]:[])].join('\n    ')}`:''}`)].join('\n');
 const sessionFile=(specs,id)=>path.join(specs,'.reviews','prd-sessions',id,'state.json');
 function checkSuccessorStart(file,{session,project,specs,runtime}){
   let receipt;try{({receipt}=readPrdPredecessorReceipt(file));}catch(e){fail('predecessor 无效（需 inputs-replaced.json 的真实绝对路径）',errorLine(e));}
@@ -81,9 +91,41 @@ function checkSuccessorStart(file,{session,project,specs,runtime}){
   if(project!==next.entry.project)stop(2,`带 predecessor 的 start 需要 PLAN.project=${next.entry.project}（与前序批次一致）`);
   if(runtime!==next.runtime)stop(2,`带 predecessor 的 start 需要 PLAN.runtime=${next.runtime}（与前序批次一致）`);
 }
+// prd_self_check evidence is run by the driver; the commands and each judgement must be ready before launch.
+function checkSelfCheckInputs({plan,project,answersRoot,draft}){
+  if(!Array.isArray(plan.contextChecks)||plan.contextChecks.length===0)
+    stop(2,'步骤会反问 prd_self_check，但 PLAN.contextChecks 缺少真实命令列表');
+  try{createHostCheck({cwd:project,commands:plan.contextChecks});}
+  catch(e){fail('PLAN.contextChecks 格式错误',e.code??e.message);}
+  const judgements=plan.contextJudgements;
+  if(!object(judgements))stop(2,'prd_self_check 缺少 PLAN.contextJudgements（逐项人工判断）');
+  if(!draft)stop(2,'prd_self_check 缺少当前草稿');
+  const missing=draft.features.flatMap(feature=>draft.mechanicalSelfCheck.pending.filter(id=>
+    !['passed','failed',...(id==='brownfield_references_and_B2_B3_B5_if_applicable'?['not_applicable']:[])].includes(judgements[feature.directory]?.[id]))
+    .map(id=>`${feature.directory}.${id}`));
+  if(missing.length)stop(2,`PLAN.contextJudgements 缺少 ${missing.join('、')} 的合法判断`);
+  if(answersRoot&&fs.existsSync(path.join(answersRoot,'self-check.json')))
+    stop(2,'self-check.json 是执行证据；不能从静态答案文件应答 prd_self_check');
+}
+// Everything `change` will send is built and checked here, so a bad edit never creates a session.
+function prepareChange({plan,base,answersRoot,admission,config,specs,state}){
+  const file=path.join(answersRoot??base,'change.json'),input=readJson(file,'change.json');
+  if(input===undefined)stop(2,`change 需要 change.json，文件不存在: ${file}`);
+  const stored=state?.checkpoint?.change??null,again='用 cancel 结束它，再去掉 PLAN.session 重跑 change';
+  if(state&&!stored)stop(2,`这个会话还没有走完第一步；${again}`);
+  if(stored&&!CHANGE_STAGES.has(stored.stage))stop(2,`会话停在 ${stored.stage}，不能再用 change；去掉 PLAN.session 新开一次`);
+  let planned;
+  try{planned=planPrdChangeReplies({before:stored?.before??inspectPrdChangeSnapshot(specs),directory:admission.feature,input,config,
+    rules:prdSessionVersions(state,specs).selfCheckRules,userCasesProvided:Boolean(plan.cases)});}
+  catch(e){fail('change.json 不能用（没有启动宿主，也没有改任何文件）',changeProblem(e));}
+  const conflict=stored&&prdChangeSessionConflict(stored,planned);
+  if(conflict)stop(2,`${conflict}；${again}`);
+  checkSelfCheckInputs({plan,project:admission.project,answersRoot,draft:planned.proposal});
+  return {replies:planned.replies,stage:stored?.stage??null};
+}
 function load(){
   if(process.argv.length===3&&['--help','-h'].includes(process.argv[2])){
-    process.stdout.write('用法: cm-prd-drive.mjs --plan PLAN.json <operation>\nPLAN: project, specs, runtime, session, predecessor, change, cases, permissions, hostContext, answers, request, contextChecks。路径相对 PLAN；permissions 是顶层字符串数组（如 ["--allow-spec-write","--allow-review-write","--allow-disposition-write"]），hostContext 是与它并列的顶层字符串（真实作者上下文 ID，--allow-review-write 时必填）；session 用于继续同一批次；replace_inputs 的新批次用 start 并填 session=successorSessionId、predecessor=inputs-replaced.json。\n');process.exit(0);
+    process.stdout.write('用法: cm-prd-drive.mjs --plan PLAN.json <operation>\nchange 一条命令改已有规格：PLAN 填 change、request.text、contextChecks、contextJudgements，答案目录放 change.json {summary,edits:[{file,before,after}]}，走到 change_confirmation 停下，不确认也不保存。revise_product_decision 改一条产品决定：request {id,decision,userWords}。\nPLAN: project, specs, runtime, session, predecessor, change, cases, permissions, hostContext, answers, request, contextChecks。路径相对 PLAN；permissions 是顶层字符串数组（如 ["--allow-spec-write","--allow-review-write","--allow-disposition-write"]），hostContext 是与它并列的顶层字符串（真实作者上下文 ID，--allow-review-write 时必填）；session 用于继续同一批次；replace_inputs 的新批次用 start 并填 session=successorSessionId、predecessor=inputs-replaced.json。\n');process.exit(0);
   }
   const {operation,plan,base}=loadPlanFile({name:'cm-prd-drive.mjs',known:KNOWN});
   requireFields(plan,['project','specs']);
@@ -113,7 +155,8 @@ function load(){
   const successorStart=operation==='start'&&plan.predecessor!==undefined;
   if(successorStart)checkSuccessorStart(resolve(plan.predecessor),{session:plan.session,project,specs,runtime});
   const store=plan.session?sessionFile(specs,plan.session):null;
-  if(operation!=='start'&&!plan.session)stop(2,`${operation} 需要 PLAN.session（现有 runId）`);
+  if(operation==='change'&&(!plan.change||plan.predecessor!==undefined))stop(2,'change 需要 PLAN.change（要改的功能），且不填 predecessor');
+  if(!['start','change'].includes(operation)&&!plan.session)stop(2,`${operation} 需要 PLAN.session（现有 runId）`);
   if(store&&!fs.existsSync(store)&&!successorStart)stop(2,`恢复存档不存在: ${store}`);
   if(operation==='start'&&store&&fs.existsSync(store))stop(2,'start 必须创建新 session；继续请用 advance');
   const state=store&&fs.existsSync(store)?readJson(store,'恢复存档'):null;
@@ -132,8 +175,9 @@ function load(){
   const request=plan.request??{};
   exact(request,['text','stage','feature','mode','packageDigest','decisions','artifacts','summaryDigest','draftDigest',
     'risks','reason','proposalDigest','approved','allowUserCaseChanges','resolution','successorSpecs','successorSessionId','binding',
-    'round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decision','userWords','acceptedFindingIds'], 'PLAN.request');
-  const needed={repair_review_response:['binding'],start:['text'],advance:['text'],plan_design:['text'],promote_design:['draftDigest','reason'],
+    'round','designSha256','reviewer','sessionId','independent','at','verdict','summary','findings','degradedReason','decision','userWords','acceptedFindingIds','id'], 'PLAN.request');
+  const needed={repair_review_response:['binding'],start:['text'],change:['text'],advance:['text'],plan_design:['text'],promote_design:['draftDigest','reason'],
+    revise_product_decision:['id','decision','userWords'],
     select_design_reviews:['draftDigest','risks'],final_review_package:['stage','feature'],final_review:['stage','feature','mode'],
     review_findings:['stage','feature'],review_disposition:['stage','feature','packageDigest','decisions','artifacts'],
     correct_findings:['stage','feature'],inspect_correction:['stage','feature'],resume_correction:['stage','feature'],narrow_status:['stage','feature'],
@@ -163,7 +207,7 @@ function load(){
       if(review.packageDigest!==request.packageDigest)throw Error('packageDigest 不匹配');}
     catch(e){fail('review_disposition 内容或 scope 无效',e.code??e.message);}
   }
-  if(['start','advance','plan_design'].includes(operation)&&!nonempty(request.text))stop(2,`${operation} 需要非空 request.text`);
+  if(['start','advance','plan_design','change'].includes(operation)&&!nonempty(request.text))stop(2,`${operation} 需要非空 request.text`);
   if(operation==='resume'){
     if(!Object.hasOwn(request,'resolution'))stop(2,'resume 缺少 PLAN.request.resolution（null 或绑定的回执）');
     if(request.resolution!==null){
@@ -190,6 +234,12 @@ function load(){
       if(v.abandon!==true&&['prd_materials','prd_self_check'].includes(pending.kind))
         stop(2,`resume 的 ${pending.kind} 是执行证据，不能从静态 resolution.result 应答；改用 resolution {callId,requestDigest,abandon:true,evidence} 放弃原操作，再重发同一操作（${pending.kind==='prd_materials'?'PLAN.liveEvidence 实时读取材料':'PLAN.contextChecks 重新执行检查'}）`);
     }
+  }
+  if(operation==='revise_product_decision'){
+    const analysis=state.checkpoint?.analysis;
+    if(prdAiDraftPolicy(state)===null||state.checkpoint?.change||!analysis)stop(2,'revise_product_decision 只用于新建模式的 AI 起草会话；已保存的规格走规格变更');
+    const known=prdProductDecisionIds(analysis);
+    if(!known.includes(request.id))stop(2,`没有编号为 ${request.id} 的产品决定；可改的编号：${known.join('、')||'无（分析还没完成，直接用 advance 回答）'}`);
   }
   if(operation==='replace_inputs'){
     if(request.approved!==true||!nonempty(request.reason)||!path.isAbsolute(request.successorSpecs)
@@ -241,12 +291,6 @@ function load(){
     validate(kind,value,{stage,change,sources,config,specs,state,request:asked,operation,admission,hostContext:plan.hostContext,aiDraft});return value;
   });
   if(asks.includes('prd_self_check')){
-    if(!Array.isArray(plan.contextChecks)||plan.contextChecks.length===0)
-      stop(2,'步骤会反问 prd_self_check，但 PLAN.contextChecks 缺少真实命令列表');
-    try{createHostCheck({cwd:admission.project,commands:plan.contextChecks});}
-    catch(e){fail('PLAN.contextChecks 格式错误',e.code??e.message);}
-    const judgements=plan.contextJudgements;
-    if(!object(judgements))stop(2,'prd_self_check 缺少 PLAN.contextJudgements（逐项人工判断）');
     let draft=state?.checkpoint?.change?.proposal??state?.checkpoint?.analysis?.draft;
     if(operation==='review_disposition'){
       const documents=request.artifacts.map(item=>({path:item.path.slice(request.feature.length+1),
@@ -256,16 +300,10 @@ function load(){
         name:request.feature.replace(/^\d+\./,''),documents}]};
       draft.mechanicalSelfCheck=checkPrdDraftMechanics(draft,prdTaskScopeOptions(specs,request.feature));
     }
-    if(!draft)stop(2,'prd_self_check 缺少当前草稿');
-    for(const feature of draft.features)for(const id of draft.mechanicalSelfCheck.pending){
-      const status=judgements[feature.directory]?.[id];
-      if(!['passed','failed',...(id==='brownfield_references_and_B2_B3_B5_if_applicable'?['not_applicable']:[])].includes(status))
-        stop(2,`PLAN.contextJudgements 缺少 ${feature.directory}.${id} 的合法判断`);
-    }
-    if(answersRoot&&fs.existsSync(path.join(answersRoot,'self-check.json')))
-      stop(2,'self-check.json 是执行证据；不能从静态答案文件应答 prd_self_check');
+    checkSelfCheckInputs({plan,project:admission.project,answersRoot,draft});
   }
-  return {operation,plan,base,project,specs,runtime,entry,admission,config,sources,state,request,asks,answers,answersRoot,live};
+  const changeRun=operation==='change'?prepareChange({plan,base,answersRoot,admission,config,specs,state}):null;
+  return {operation,plan,base,project,specs,runtime,entry,admission,config,sources,state,request,asks,answers,answersRoot,live,changeRun};
 }
 function validate(kind,value,ctx){
   const progress=ctx.state?.checkpoint?.analysis;
@@ -298,8 +336,7 @@ function validate(kind,value,ctx){
         // under (none recorded = rule 1); a new operation uses the one its session bound.
         const rules=ctx.operation==='resume'?ctx.state.active?.selfCheckRules??1:prdSessionVersions(ctx.state,ctx.specs).selfCheckRules;
         try{inspectPrdChangeProposal(inspectPrdChangeSnapshot(ctx.specs),value,ctx.state.checkpoint.change.selected,ctx.config,{rules,parts:ctx.state.checkpoint.change.parts??null});}
-        catch(e){fail('generate.json 不符合变更草稿或 scope',[e.code??e.message,...(e.failedChecks??[]).map(({feature,code,reason})=>
-          `  ${feature} ${code}${reason?`：${[...(reason.problems??reason.tasks??[]),...(reason.expected?[reason.expected]:[])].join('\n    ')}`:''}`)].join('\n'));}
+        catch(e){fail('generate.json 不符合变更草稿或 scope',changeProblem(e));}
       }else{
         check(value.status==='documents'&&nonempty(value.summary)&&Array.isArray(value.features)&&Array.isArray(value.removed),'generate.json');
         const selected=ctx.state.checkpoint.change.selected;
@@ -443,8 +480,45 @@ async function answerFor(row,answers,paths,control){
   if(row.kind==='prd_summary')return {...v,evidenceDigest:row.payload.evidenceDigest};
   return v??null;
 }
+// One child driver per host step: same preflight, same host, same session record as typing each step.
+// Only the reviewed plan fields go along, never a write permission: this stops before confirmation.
+async function runChange({plan,project,specs,runtime,base,answersRoot,entry,changeRun,request}){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-change-')),planFile=path.join(dir,'plan.json'),reply=path.join(dir,PRD_CHANGE_RESULT_FILE);
+  process.on('exit',()=>fs.rmSync(dir,{recursive:true,force:true}));
+  let child=null;
+  for(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>{child?.kill(signal);process.exitCode=1;stopped=true;});
+  let stopped=false,session=plan.session,stage=changeRun.stage;
+  const put=(name,value)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(value),{mode:0o600});
+  const step=async operation=>{
+    if(['ready','awaiting_user',null].includes(stage))put('analyze.json',changeRun.replies.prd_analyze);
+    const generated=changeRun.replies[stage==='change_check_failed'?'change_tasks':stage];if(generated)put('generate.json',generated);
+    put('plan.json',{project,specs,runtime,change:plan.change,...(entry.cases?{cases:entry.cases}:{}),...(session?{session}:{}),answers:dir,
+      permissions:(plan.permissions??[]).filter(item=>item==='--execution-optimizations'),
+      contextChecks:plan.contextChecks,contextJudgements:plan.contextJudgements,...(operation==='status'?{}:{request:{text:request.text}})});
+    fs.rmSync(reply,{force:true});stderr(`change：${stage??'新会话'} → ${operation}`);
+    child=spawn(process.execPath,[...process.execArgv,fileURLToPath(import.meta.url),'--plan',planFile,operation],{stdio:['ignore','pipe','inherit']});
+    let out='';child.stdout.setEncoding('utf8').on('data',chunk=>{out+=chunk;});
+    const code=await new Promise(done=>{child.once('error',()=>done(1));child.once('close',value=>done(value??1));});child=null;
+    let row=null;try{row=fs.existsSync(reply)?JSON.parse(fs.readFileSync(reply,'utf8')):JSON.parse(out);}catch{}
+    session=row?.result?.runId??session;
+    return {code,row,stage:row?.result?.stage??null};
+  };
+  let last;
+  do{last=await step(stage===null?'start':stage==='change_confirmation'?'status':'advance');stage=last.stage;}
+  while(!stopped&&last.code===0&&['change_requirements','change_design','change_tasks','change_check'].includes(stage));
+  if(last.row){let shown=last.row;
+    try{shown=presentPrdChange(last.row,answersRoot??base);}catch{stderr('短摘要生成失败，下面是宿主的完整回包；业务结果不受影响');}
+    process.stdout.write(JSON.stringify(shown,null,2)+'\n');}
+  const at=session?`PLAN.session = ${session}`:'没有拿到会话编号';
+  if(!stopped&&last.code===0&&stage==='change_confirmation'){
+    stderr(`change 已停在确认，规格还没有改；${at}。给用户看 changedFiles 与 proposal，得到明确答复后再发 decision、save_draft`);return;}
+  process.exitCode=last.code||2;
+  stderr(stage==='change_check_failed'?`change 没过自检（见 selfCheck.failed）；${at}。只改任务或用例就改 change.json 后同一会话重跑（共两次任务稿）；要改需求或设计就 cancel 后去掉 session 重跑`
+    :`change 没走到确认，规格没有改；${at}。看上面的原因，修好后填这个 session 重跑会从停下的阶段继续`);
+}
 function main(){
-  loaded=load();const {operation,plan,project,specs,runtime,request,answers}=loaded;
+  loaded=load();if(loaded.operation==='change')return runChange(loaded);
+  const {operation,plan,project,specs,runtime,request,answers}=loaded;
   const args=['serve','--skill-dir',SKILL,'--project',project,'--specs',specs,'--runtime',runtime,'--allow-log-write',
     ...(plan.cases?['--cases',path.resolve(loaded.base,plan.cases)]:[]),...(plan.change?['--change',plan.change]:[]),
     ...(plan.session?['--session',plan.session]:[]),...(plan.predecessor?['--predecessor',path.resolve(loaded.base,plan.predecessor)]:[]),

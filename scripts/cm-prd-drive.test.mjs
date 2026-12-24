@@ -446,6 +446,7 @@ test('the per-operation field table is pinned operation by operation',async()=>{
     final_review_package:['stage','feature'],review_findings:['stage','feature'],correct_findings:['stage','feature'],
     inspect_correction:['stage','feature'],resume_correction:['stage','feature'],narrow_status:['stage','feature'],
     review_disposition:['stage','feature','packageDigest','decisions','artifacts'],publish_summary:['summaryDigest'],
+    revise_product_decision:['id','decision','userWords'],
     select_design_reviews:['draftDigest','risks'],promote_design:['draftDigest','reason'],prepare_revision:['reason'],
     decision:['proposalDigest','approved','allowUserCaseChanges'],final_review:['stage','feature','mode'],resume:['resolution'],
     repair_review_response:['binding'],replace_inputs:['approved','reason','successorSpecs','successorSessionId'],
@@ -524,4 +525,100 @@ test('a change summary lists added features, removed features and dropped contra
   const saved=process.env.PATH;
   try{process.env.PATH='';assert.throws(()=>summarizePrdChange(state('change_confirmation',null)),/prd_change_diff_failed/);}
   finally{process.env.PATH=saved;}
+});
+
+const sessions=f=>{try{return fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'));}catch{return [];}};
+const savedDocs=(f,feature='1.guide')=>Object.fromEntries(['requirements.md','design.md','tasks.md'].map(name=>[name,fs.readFileSync(path.join(f.project,feature,name),'utf8')]));
+function changeFixture(t){
+  const f=fixture(t);const tail='\n\n| 日期 | 版本 | 说明 |\n| --- | --- | --- |\n| 2026-12-01 | v1 | 初始 |\n';
+  for(const name of ['1.guide','2.other']){fs.mkdirSync(path.join(f.project,name));
+    for(const doc of draft.features[0].documents)fs.writeFileSync(path.join(f.project,name,doc.path),doc.content+tail);}
+  f.row='| 2026-12-01 | v1 | 初始 |';f.row2=`${f.row}\n| 2026-12-24 | v2 | 增加卸载说明 |`;
+  f.requirement=[{file:'1.guide/requirements.md',before:'Document setup.',after:'Document setup and $& removal.'},{file:'1.guide/requirements.md',before:f.row,after:f.row2}];
+  f.task=[{file:'1.guide/tasks.md',before:'  - 范围: `README.md`',after:'  - 范围: `README.md`\n- [ ] T-002: [NEW] Document removal\n  - 范围: `README.md`'},{file:'1.guide/tasks.md',before:f.row,after:f.row2}];
+  f.input={summary:'增加卸载说明；没有已完成任务受影响',testCasesReason:'no_observable_behavior',edits:[...f.requirement,...f.task]};
+  f.change=(patch={})=>f.write('change.json',{...f.input,...patch});f.change();
+  Object.assign(f.plan,{change:'1.guide',contextChecks:[{id:'node',command:[process.execPath,'--version']}],
+    contextJudgements:{'1.guide':Object.fromEntries(pending.map(id=>[id,'passed']))}});
+  return f;
+}
+test('change: one command takes text edits to the confirmation stop, and only decision plus save_draft write the specs',t=>{
+  const f=changeFixture(t),original=savedDocs(f);
+  const temporary=()=>fs.readdirSync(os.tmpdir()).filter(name=>/^cm-prd-change-[A-Za-z0-9]{6}$/.test(name)),before=new Set(temporary());
+  // A write permission in the PLAN is not passed on: this command stops before confirmation.
+  f.plan.permissions=['--allow-spec-write'];
+  const run=f.drive('change');assert.equal(run.status,0,run.stderr);const result=run.json.result;
+  assert.equal(result.stage,'change_confirmation');assert.equal(result.selfCheck.status,'pass');assert.equal(result.confirmation,null);
+  assert.deepEqual(result.changedFiles.map(file=>file.path),['1.guide/requirements.md','1.guide/tasks.md']);
+  assert.match(run.stderr,/已停在确认，规格还没有改/);assert.deepEqual(savedDocs(f),original);
+  assert.deepEqual(sessions(f),[result.runId]);assert.equal(result.fullResult,path.join(f.answers,'change-result.json'));
+  assert.deepEqual(temporary().filter(name=>!before.has(name)&&fs.existsSync(path.join(os.tmpdir(),name,'plan.json'))
+    &&fs.readFileSync(path.join(os.tmpdir(),name,'plan.json'),'utf8').includes(f.project)),[],'the private working copy is removed');
+  f.plan.session=result.runId;
+  // Asked again with the same edits it shows the same proposal; with other edits it does not pretend.
+  const again=f.drive('change');assert.equal(again.status,0,again.stderr);assert.equal(again.json.result.proposal.proposalDigest,result.proposal.proposalDigest);
+  f.change({edits:[...f.input.edits,{file:'1.guide/tasks.md',before:'Document removal',after:'Document clean removal'}]});
+  const other=f.drive('change');assert.equal(other.status,2);assert.match(other.stderr,/提案已经生成.*不一致.*cancel/s);
+  f.plan.request={proposalDigest:result.proposal.proposalDigest,approved:true,allowUserCaseChanges:false};
+  assert.equal(f.drive('decision').status,0);assert.deepEqual(savedDocs(f),original);
+  const saved=f.drive('save_draft');assert.equal(saved.status,0,saved.stderr);
+  assert(savedDocs(f)['requirements.md'].includes('Document setup and $& removal.'));assert(savedDocs(f)['tasks.md'].includes('T-002: [NEW]'));
+  assert.equal(savedDocs(f)['design.md'],original['design.md']);assert.deepEqual(savedDocs(f,'2.other'),original);
+});
+test('change: an edit that cannot be used is refused with its reason before any session exists',t=>{
+  const f=changeFixture(t),edit=(file,before,after='x')=>({edits:[{file:`${file}`,before,after}]});
+  const refused=(pattern,patch={},plan={})=>{f.change(patch);const run=f.drive('change',plan);
+    assert.equal(run.status,2,run.stderr);assert.match(run.stderr,pattern);assert.deepEqual(sessions(f),[]);};
+  refused(/找不到/,edit('1.guide/requirements.md','No such text'));
+  refused(/不止一处/,edit('1.guide/tasks.md','| ---'));
+  refused(/不止一处/,edit('1.guide/requirements.md','##'));
+  refused(/只能是 1\.guide\//,edit('2.other/requirements.md','Document setup.'));
+  refused(/只能是 1\.guide\//,edit('1.guide/../2.other/tasks.md','T-001'));
+  refused(/不存在/,edit('1.guide/test-cases.json','x'));
+  refused(/互相抵消/,{edits:[{file:'1.guide/tasks.md',before:'T-001',after:'T-009'},{file:'1.guide/tasks.md',before:'T-009',after:'T-001'}]});
+  refused(/prd_change_version_history_missing/,{edits:[f.requirement[0]]});
+  refused(/prd_change_version_history_missing/,{edits:[f.task[0]]});
+  refused(/prd_change_task_history_missing/,{edits:[{file:'1.guide/tasks.md',before:'T-001: Update guide',after:'T-001: Rewrite guide'},f.task[1]]});
+  refused(/testCasesReason/,{testCasesReason:undefined});
+  refused(/格式是/,{edits:[]});refused(/格式是/,{note:'x'});
+  refused(new RegExp(`1\\.guide\\.${pending[1]}、1\\.guide\\.${pending[2]}`),{},{contextJudgements:{'1.guide':{...f.plan.contextJudgements['1.guide'],[pending[1]]:undefined,[pending[2]]:'maybe'}}});
+  refused(/contextChecks/,{},{contextChecks:[]});
+  refused(/需要 PLAN\.change/,{},{change:undefined});
+  fs.rmSync(path.join(f.answers,'change.json'));const missing=f.drive('change');assert.equal(missing.status,2);assert.match(missing.stderr,/文件不存在/);
+});
+test('change: a failed self-check stops the command; the same session takes corrected tasks but not another requirement',t=>{
+  const f=changeFixture(t),original=savedDocs(f);f.plan.contextJudgements['1.guide'][pending[0]]='failed';
+  // A session begun step by step is continued from the stage it stopped at.
+  f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
+  const begun=f.drive('start');assert.equal(begun.json.result.stage,'change_requirements',begun.stderr);f.plan.session=begun.json.result.runId;
+  const failed=f.drive('change');assert.equal(failed.status,2,failed.stderr);
+  assert.equal(failed.json.result.stage,'change_check_failed');assert.deepEqual(failed.json.result.selfCheck.failed.map(check=>check.id),[pending[0]]);
+  assert.match(failed.stderr,/没过自检/);assert(failed.stderr.includes(`PLAN.session = ${failed.json.result.runId}`));
+  assert.equal(failed.json.result.runId,f.plan.session);f.plan.contextJudgements['1.guide'][pending[0]]='passed';
+  f.change({edits:[{...f.requirement[0],after:'Document setup and purge.'},f.requirement[1],...f.task]});
+  const moved=f.drive('change');assert.equal(moved.status,2);assert.match(moved.stderr,/已收下 1\.guide\/requirements\.md，不能再改.*cancel/s);
+  f.change({edits:[...f.requirement,{...f.task[0],after:f.task[0].after.replace('Document removal','Document removal steps')},f.task[1]]});
+  const fixed=f.drive('change');assert.equal(fixed.status,0,fixed.stderr);assert.equal(fixed.json.result.stage,'change_confirmation');
+  assert.equal(fixed.json.result.round,2);assert.match(JSON.stringify(fixed.json.result.changedFiles),/Document removal steps/);
+  assert.deepEqual(sessions(f),[f.plan.session]);assert.deepEqual(savedDocs(f),original);
+});
+test('revise_product_decision: a changed answer keeps the session, drops the unsaved draft and is refused once saved',t=>{
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);f.plan.session=start.json.result.runId;
+  f.write('generate.json',draft);assert.equal(f.drive('advance').json.result.stage,'draft_ready');
+  const revise=(patch={})=>f.drive('revise_product_decision',{request:{id:'PD-1',decision:'只交付安装说明',userWords:'先只要安装说明',...patch}});
+  const unknown=revise({id:'PD-9'});assert.equal(unknown.status,2);assert.match(unknown.stderr,/没有编号为 PD-9 的产品决定；可改的编号：PD-1/);
+  const same=revise({decision:'按需求文档范围交付'});assert.equal(same.json.result.reason,'prd_decision_unchanged',same.stderr);
+  const revised=revise();assert.equal(revised.status,0,revised.stderr);const result=revised.json.result;
+  assert.equal(result.stage,'analysis_ready');assert.equal(result.draft,null);assert.equal(result.selfCheckRound,0);
+  assert.deepEqual(result.decisionRevisions,[{id:'PD-1',from:{decision:'按需求文档范围交付',source:'document'},to:'只交付安装说明',userWords:'先只要安装说明',stage:'draft_ready',selfCheckRound:1}]);
+  // The old decision line no longer satisfies the draft check; the revised one does.
+  const stale=f.drive('advance');assert.equal(stale.status,2);assert.match(stale.stderr,/prd_ai_draft_decision_not_recorded/);
+  const next=structuredClone(draft);next.features[0].documents[0].content=next.features[0].documents[0].content.replace('- PD-1 按需求文档范围交付','- PD-1 只交付安装说明');
+  f.write('generate.json',next);assert.equal(f.drive('advance').json.result.stage,'draft_ready');
+  f.plan.contextChecks=[{id:'node',command:[process.execPath,'--version']}];f.plan.contextJudgements={'1.guide':Object.fromEntries(pending.map(id=>[id,'passed']))};
+  assert.equal(f.drive('advance').json.result.stage,'self_check_reported_passed');
+  f.plan.permissions=['--allow-spec-write'];const saved=f.drive('save_draft');assert.equal(saved.status,0,saved.stderr);
+  const late=revise({decision:'全部交付'});assert.equal(late.json.result.reason,'prd_decision_revision_saved',late.stderr);
+  assert.match(savedDocs(f)['requirements.md'],/PD-1 只交付安装说明/);
 });

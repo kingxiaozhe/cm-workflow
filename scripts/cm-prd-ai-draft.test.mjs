@@ -503,3 +503,47 @@ test('round 6: a split correction is attributed gap by gap against the saved bat
   // Repairs it: both empty.
   assert.deepEqual(prdAiDraftCorrectionGaps(saved,feature(withDecision,withTable),[AI_DRAFT_DECISION]),{introduced:[],unrepaired:[]});
 });
+
+test('a revised product decision restarts the two self-check rounds, keeps every answer and is refused after a review starts',async t=>{
+  const {dir,entry}=project(t),payloads=[],logged=[];
+  const spec=(note,task='- [ ] T-001: Update guide\n  - 范围: `README.md`')=>({status:'draft',summary:'Draft',features:[{name:'guide',testCasesReason:'no_observable_behavior',documents:[
+    {path:'requirements.md',content:`## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.\n\n## 范围与覆盖核对\n\n${note}`},
+    {path:'design.md',content:'## 方案摘要\nGuide'+AI_DRAFT_DESIGN_BASIS},{path:'tasks.md',content:task}]}]});
+  const first='- PD-1 按需求文档范围交付（来源：R1-Q1）',shown='\n- R2-Q1 显示（来源：R2-Q1 用户答复）',hidden='\n- R2-Q1 不显示（来源：用户改定）';
+  const replies=[aiDraftQuestion('显示导出进度吗？','R2-Q1','experience_priority'),spec(first+shown,'- [ ] T-001: Guide'),spec(first+shown,'- [ ] T-001: Guide'),spec(first+hidden)];
+  let restored=null;
+  const make=()=>createCmPrdAnalysis({input:entry,runtime:'codex',record:async row=>{logged.push(row);},aiDraft:()=>PRD_AI_DRAFT_POLICY,restored,
+    analyze:(()=>{const r=[aiDraftQuestion('谁在用？'),aiDraftAnalyzed({status:'analyzed',summary:'x',sourcePaths:['docs/input.md'],openQuestions:[]})];return async()=>r.shift();})(),
+    generate:async payload=>{payloads.push(payload);return replies.shift();}});
+  const change=(owner,id,decision,userWords='改主意了')=>owner.reviseProductDecision({id,decision,userWords});
+  let owner=make();await assert.rejects(change(owner,'PD-1','x'),code(/prd_decision_revision_not_ready/));
+  await owner.advance('Analyze');await assert.rejects(change(owner,'PD-1','x'),code(/prd_decision_revision_not_ready/));
+  await owner.advance('R1-Q1 开发者');await owner.plan('Draft');
+  // A question waiting for its answer keeps waiting while another decision changes.
+  assert.equal((await change(owner,'PD-1','只写安装')).stage,'awaiting_planning_user');
+  assert.equal((await change(owner,'PD-1','按需求文档范围交付')).stage,'awaiting_planning_user');
+  assert.equal((await owner.plan('R2-Q1 显示')).stage,'draft_self_check_failed');
+  assert.equal((await owner.plan('Again')).stage,'self_check_needs_human');
+  for(const bad of ['','a\nb'])await assert.rejects(change(owner,'R2-Q1',bad),code(/prd_decision_revision_invalid/));
+  await assert.rejects(change(owner,'R2-Q1','不显示',''),code(/prd_decision_revision_invalid/));
+  await assert.rejects(change(owner,'R9-Q9','x'),code(/prd_decision_unknown/));
+  // The number of a planning question is revised too: it joins the decision list with its category.
+  const revised=await change(owner,'R2-Q1','不显示','还是不要进度条');
+  assert.equal(revised.stage,'analysis_ready');assert.equal(revised.selfCheckRound,0);assert.deepEqual(revised.selfCheckHistory,[]);
+  assert.deepEqual(revised.result.productDecisions.at(-1),{id:'R2-Q1',category:'experience_priority',topic:'R2-Q1',decision:'不显示',source:'user',basis:['用户改定：还是不要进度条']});
+  assert.deepEqual(revised.result.productDecisions[0].basis.slice(0,2),AI_DRAFT_DECISION.basis);
+  // Nothing spent disappears: both failed rounds stay in the private record, and it survives a restart.
+  restored=JSON.parse(JSON.stringify(owner.checkpoint()));const record=restored.decisionRevisions.at(-1);
+  assert.deepEqual([record.stage,record.selfCheckRound,record.selfCheckHistory.length,record.userWords],['self_check_needs_human',2,1,'还是不要进度条']);
+  assert.equal(logged.filter(row=>row.phase==='product_decision').length,3);assert.doesNotMatch(JSON.stringify(logged),/进度条/);
+  owner=make();assert.equal((await owner.plan('Draft again')).stage,'draft_ready');
+  const sent=payloads.at(-1);assert.equal(sent.revision,null);assert.match(sent.userAnswers.at(-1).text,/R2-Q1 改为：不显示。用户原话：还是不要进度条/);
+  assert(sent.userAnswers.some(item=>item.text==='R1-Q1 开发者'));assert(sent.messages.some(item=>item.text==='R2-Q1 显示'));
+  assert(!sent.messages.some(item=>item.result?.status==='draft'));
+  fs.mkdirSync(path.join(dir,'.reviews'));fs.writeFileSync(path.join(dir,'.reviews/prd-guide-split-dispatch.json'),'{}');
+  await assert.rejects(change(owner,'PD-1','只写安装'),code(/prd_decision_revision_saved/));fs.rmSync(path.join(dir,'.reviews'),{recursive:true});
+  fs.mkdirSync(path.join(dir,'1.guide'));fs.writeFileSync(path.join(dir,'1.guide/design.md'),'partial');
+  await assert.rejects(change(owner,'PD-1','只写安装'),code(/prd_decision_revision_saved/));
+  const legacy=createCmPrdAnalysis({input:entry,runtime:'codex',record:async()=>{},analyze:async()=>({status:'analyzed',summary:'x',sourcePaths:['docs/input.md'],openQuestions:[]})});
+  await legacy.advance('Analyze');await assert.rejects(change(legacy,'PD-1','x'),code(/prd_decision_revision_session/));
+});

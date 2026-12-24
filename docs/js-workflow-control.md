@@ -1780,7 +1780,8 @@ node scripts/cm-ai-drive.mjs --plan abandon-effect.json abandon_effect
 当前同一宿主支持新建、原C1–C8变更和已审整稿受控修订。操作及返回合同以
 `skills/cm-prd/references/js-host.md`、`js-change-recovery.md`和CLI帮助为准。
 `--change`后分析→需求→设计→任务/测试合同→自检→展示精确提案→当前用户decision→save_draft；
-只写awaiting_review，不自动批准或开发。清单增删、已完成任务保护、用户用例特殊确认与旧审查历史保留由JS控制。
+只写awaiting_review，不自动批准或开发。改一个已有功能的几处文字时，驾驶员 `change` 从 `change.json` 的改动片段一条命令走到确认，确认与保存仍分开。
+新建模式的 AI 起草会话在保存和审查前，可用 `revise_product_decision {id,decision,userWords}` 改一条产品决定，其余答案保留。清单增删、已完成任务保护、用户用例特殊确认与旧审查历史保留由JS控制。
 `--session`恢复私有问答/草稿/风险/轮次；unknown只接原宿主实际回执，不重发调用。
 下方保留生成/审查子模块合同；旧单独模块“内存”指该模块本身，不否定当前CLI持久化。
 
@@ -1912,7 +1913,7 @@ PDF/HTML现通过同一CLI的`prd_materials`宿主请求处理，先于prd_analy
 - `advance` / `start` / `plan_design` **必须带 `text`**，且非空。
 - `save_draft` / `prepare_summary` 等**不接受 `draftDigest`**；只有
   `promote_design` 与 `select_design_reviews` 带 `draftDigest`，`publish_summary` 带
-  `summaryDigest`。多给一个字段即被拒。
+  `summaryDigest`；`revise_product_decision` 带 `id`、`decision`、`userWords`。多给一个字段即被拒。
 - 用 `--session prd-ID` 恢复既有会话时**不要再发 `start`**，否则 `prd_turn_not_ready`；
   先 `status` 读回当前 stage 再继续。
 - `prd_analyze` 回复的 `analyzed.sourcePaths` 必须**覆盖 `sources` 的全部条目**，
