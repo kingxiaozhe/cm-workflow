@@ -171,6 +171,10 @@ test('a failed task commit names the git step and its output, and the same batch
     assert.equal(stopped.result.outcome,'blocked',stopped.stderr+JSON.stringify(stopped.result));
     assert.equal(stopped.result.code,'batch_git_commit_failed');
     assert.equal(stopped.result.reason,'git commit 失败：退出码 1；git 输出：lint: task1.mjs line 1 / lint: 1 problem');
+    const log=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8'),failures=log.trim().split('\n').map(JSON.parse).filter(row=>row.phase==='git_failure');
+    assert.deepEqual(failures.map(row=>[row.run_id,row.from_key,row.code,row.git_step,row.command,row.outcome]),
+      [['batch-host-run','1.work/T-001','batch_git_commit_failed','commit','git commit','退出码 1']]);
+    assert(!log.includes('lint: task1.mjs'),'hook output stays out of the project log');
     fs.unlinkSync(hook);
     const end=await execute(f);assert.equal(end.result.code,'run_done',end.stderr+JSON.stringify(end.result));
     const tracked=spawnSync('git',['-C',f.codeProject,'ls-files'],{encoding:'utf8'}).stdout;

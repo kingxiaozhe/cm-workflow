@@ -1440,6 +1440,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       // One advance may abandon a dead review, finish that task and stop on a later one:
       // the returned member result no longer says so, the batch names the tasks itself.
       return autoAbandonedTasks.size?Object.freeze({...settledResult,reviewAbandonAutoTasks:Object.freeze([...autoAbandonedTasks])}):settledResult;
+    }catch(error){
+      // Diagnostic only: progress() reads a fixed list of phases, so no executor replays this
+      // row. A log that cannot be written must not replace the git error.
+      if(request.operation!=='status'&&gitFailures.has(error))try{record('git_failure',{from_key:liveKey,...gitFailures.get(error)});}catch{/* the reply still carries it */}
+      throw error;
     }finally{active?.close();active=null;releaseLock?.();releaseLock=null;busy=false;}
   }});
 }
@@ -1453,17 +1458,24 @@ export function manualCleanupCommands({repo,worktree,branch}){
 function gitOptions(){return {encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};}
 // A bare code hid which git step failed and why, so every retry looked the same: the
 // code names the step, the one-line reason carries the exit state and git's own last lines.
-export function gitFailure(args,result,code=`batch_git_${args[0].replaceAll('-','_')}_failed`){
+const gitFailures=new WeakMap();
+export function gitFailure(args,result,code){
+  const step=args.find(arg=>!arg.startsWith('-'))??'command';
+  code??=`batch_git_${step.replaceAll('-','_')}_failed`;
   const line=(value,limit)=>value.replace(/[\s\x00-\x1f\x7f\u2028\u2029]+/gu,' ').trim().slice(0,limit);
   // A commit's arguments are the whole task description; the step name is enough.
-  const command=line(`git ${(args[0]==='commit'?['commit']:args).join(' ')}`,300);
+  const command=line(`git ${(step==='commit'?[step]:args).join(' ')}`,300);
   const outcome=result.error?.code==='ETIMEDOUT'?`超过 ${gitOptions().timeout/1000} 秒被中止`
     :result.error?`无法执行（${result.error.code??'未知错误'}）`
     :result.signal?`收到信号 ${result.signal}`:`退出码 ${result.status}`;
   // Commit hooks print to stderr too; git reports "nothing to commit" on stdout.
   const said=[result.stderr,result.stdout].find(value=>value?.trim())??'';
   const tail=said.trim().split(/\r?\n/).slice(-10).map(value=>line(value,200)).filter(Boolean).join(' / ');
-  return tagDiagnosticReason(Object.assign(new Error(code),{code}),`${command} 失败：${outcome}${tail?`；git 输出：${tail}`:'；git 没有输出'}`);
+  const error=Object.assign(new Error(code),{code});
+  // The project log is often committed. Commit and worktree steps run the project's own
+  // hooks, whose output may hold anything, so the log says only where to see it.
+  gitFailures.set(error,{code,git_step:step,command,outcome,output:['commit','worktree'].includes(step)?'not logged: may contain hook output; see the returned reason':tail});
+  return tagDiagnosticReason(error,`${command} 失败：${outcome}${tail?`；git 输出：${tail}`:'；git 没有输出'}`);
 }
 function git(cwd,args,code){
   const result=spawnSync('git',['-C',cwd,...args],gitOptions());

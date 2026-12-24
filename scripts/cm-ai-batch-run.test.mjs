@@ -122,6 +122,7 @@ test('a git failure names its step, exit state and last output on one bounded li
     ['batch_git_commit_failed','git commit 失败：超过 60 秒被中止；git 没有输出']);
   assert.deepEqual(failure(['commit','-m','x'],{stdout:'nothing to commit\n'},'batch_merge_commit_failed'),
     ['batch_merge_commit_failed','git commit 失败：退出码 1；git 输出：nothing to commit']);
+  assert.equal(failure(['--literal-pathspecs','ls-tree','-z','HEAD'],{})[0],'batch_git_ls_tree_failed');
   const long=failure(['add','路'.repeat(5000)],{stderr:`${'错'.repeat(5000)}\n`.repeat(50)})[1];
   assert(Buffer.byteLength(long)<=8192&&!/[\r\n\0]/.test(long),`${Buffer.byteLength(long)} bytes`);
 });
