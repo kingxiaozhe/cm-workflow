@@ -6,7 +6,7 @@ import path from 'node:path';
 import {captureReviewBaseline,createReviewPackage} from '../runtime/js/cm-ai/review-package.mjs';
 import {createHostHandoff} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {createHostReviewAuthority} from '../runtime/js/cm-ai/host-review-authority.mjs';
-import {createCodexReviewRun} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
+import {buildReviewPrompt,createCodexReviewRun} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
 import {createFixFinalReview,inspectFixFinalResult,inspectFixRepairReview,fixRevisionReviewConfiguration,fixFinalReviewConfiguration} from '../runtime/js/cm-fix/final-review.mjs';
 import {prepareFixRepair} from '../runtime/js/cm-fix/repair.mjs';
 import {createFixRedTest} from '../runtime/js/cm-fix/red-test.mjs';
@@ -87,6 +87,9 @@ test('final review uses existing grant, prompt and normalized inspection without
             await authority.hostDecisionProvider.decide({identity:next,packageDigest:nextPackage.packageDigest},signal);
             const nextRun=createFixFinalReview({reviewPackage:nextPackage,configuration:nextConfiguration,timeoutMs:2000},{authorize:authority.authorize,run:async(request,{onEvent})=>{
               assert.equal(request.payload.priorReview.findings[0].id,'F1');
+              // cm-fix's second round has a blocking prior finding but no accounting answers: usual rules.
+              assert.equal(Object.hasOwn(request.payload,'reviewAccounting'),false);
+              assert.doesNotMatch(buildReviewPrompt(request,'codex'),/carried[- ]over/i);
               if(!onEvent({event:'thread.started',provider_thread:thread}))return {status:'failed',code:'excluded'};
               for(const event of [{event:'turn.started',item_type:null},{event:'item.completed',item_type:'agent_message'},{event:'turn.completed',item_type:null},{event:'process_closed',exit_code:0,signal:null,timed_out:false}])onEvent(event);
               return {status:'succeeded',value:{verdict:'approved',packageDigest:nextPackage.packageDigest,examinedPaths:['value.mjs'],findings:[],summary:'Synthetic'}};

@@ -22,9 +22,12 @@ const line=(verdict,text)=>`${NEXT_STEP_PREFIX}${verdict}｜${text}`;
 // Second-round review findings that only name a further input variant are P3
 // "Scope question:" notes (codex-review-adapter.mjs VARIANT_NOTE), and edge-case
 // defects the first round left unreported are P3 "Carried over:" notes
-// (review-verdict-rules.mjs CARRIED_OVER_RULE): they do not stop the run, so the
-// report is where the user is asked once about them.
-const REVIEW_NOTES='；审查报告（.reviews 下本任务的 r1/r2）里以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户，问一次是否处理或纳入范围';
+// (review-accounting-schema.mjs CARRIED_OVER_RULE): they do not stop the run, so the
+// report is where the user is asked once about them. A batch that hands over to the
+// next feature lists them too, without waiting: the last batch only covers its own tasks.
+const listNotes=task=>`审查报告（.reviews 下${task}的 r1/r2）里以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户`;
+const REVIEW_NOTES=`；${listNotes('本任务')}，问一次是否处理或纳入范围`;
+const HANDOVER_NOTES=`；同时把${listNotes('本批次各任务')}，说明可随时回复是否处理或纳入范围，不等回答`;
 const keepGoing=text=>line('继续',`${text}。这是本运行已授权范围内的会话工作，不要结束本轮。`);
 // A keep-going stop whose next step is the session writing or fixing code itself:
 // the driver records the hand-over time so run analysis can time that work
@@ -78,8 +81,8 @@ function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conver
   if(surface==='batch'){
     if(result.batchComplete===true){
       const next=name(result.nextFeature);
-      return next?keepGoing(`本批次的功能已全部完成；用 cm-ai-batch-plan.mjs 以新的批次 ID 为下一个功能 ${next} 生成计划，按它返回的 batch／serial／complete 结果继续`)
-        :askUser('本批次已完成，但下一个功能名无法核对');
+      return next?keepGoing(`本批次的功能已全部完成；用 cm-ai-batch-plan.mjs 以新的批次 ID 为下一个功能 ${next} 生成计划，按它返回的 batch／serial／complete 结果继续${HANDOVER_NOTES}`)
+        :askUser(`本批次已完成，但下一个功能名无法核对${REVIEW_NOTES}`);
     }
     if(result.state==='run_done')return line('完成',`本批次已收尾；向用户汇报结果${REVIEW_NOTES}`);
     // 2026-12-01 probe: a stop with neither reason nor guidance must not point at guidance that is not there.

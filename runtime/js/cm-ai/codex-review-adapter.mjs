@@ -1,4 +1,4 @@
-import {VERDICT_RULES,BOUNDARY_RULE,REUSE_RULE,CARRIED_OVER_RULE} from './review-verdict-rules.mjs';
+import {VERDICT_RULES,BOUNDARY_RULE,REUSE_RULE} from './review-verdict-rules.mjs';
 import {compactReviewData} from './review-presentation.mjs';
 import {compactReviewDataV2} from './review-presentation-delta.mjs';
 import {readExecutionPolicy} from './execution-policy.mjs';
@@ -9,8 +9,8 @@ import {readReviewPackage} from './review-package.mjs';
 import {reviewPaths} from './review-runner.mjs';
 import {readFixCausePackage,causeReviewPaths} from '../cm-fix/cause-package.mjs';
 import {readCarriedReview} from './reviewed-evidence-supersession-record.mjs';
-import {reviewAccountingEnabled} from './review-accounting.mjs';
-import {REVIEW_ACCOUNTING_INSTRUCTIONS,CLOSE_DISPUTED_NOTE,CARRIED_OVER_POINTER} from './review-accounting-schema.mjs';
+import {reviewAccountingEnabled,hasBlockingFindings} from './review-accounting.mjs';
+import {REVIEW_ACCOUNTING_INSTRUCTIONS,CLOSE_DISPUTED_NOTE,CARRIED_OVER_RULE} from './review-accounting-schema.mjs';
 
 const REQUEST_LIMIT=10*1024*1024,PROMPT_LIMIT=11*1024*1024;
 // Codex rejects native input above 1,048,576 characters. Bound UTF-8 bytes
@@ -36,8 +36,7 @@ const EXCERPT_NOTE=` Its requirementsExcerpt, when present, is the approved requ
 // blocked, so each task stopped for a person 4–7 times. The second round now
 // reports unnamed variants as a scope question instead of blocking on them.
 export const VARIANT_NOTE=` In this second round, a newly found failure is a scope question, not a defect, when all of these hold: the task classifies or parses free text or another open-ended input by heuristics; the failing input is a further variant (another wording, number form, script or punctuation) that no acceptance criterion or related testCase names; and it does not crash, lose or corrupt data, break security, or change a result that was correct before this change. Report it as P3 with a message that starts with "Scope question:" and names the variant; do not block on it. Close a prior finding once the inputs it cited and the variants the criteria name are handled; report further unnamed variants of its rule as such scope questions instead of keeping it open. For such variants this replaces any instruction to check a prior rule across its entire input class.`;
-const reducedInstructions=text=>text.replace(BOUNDARY_RULE+'\n','').replace(REUSE_RULE+'\n','').replace(EXCERPT_NOTE,'').replace(CLOSE_DISPUTED_NOTE,'').replace(VARIANT_NOTE,'')
-  .replace(CARRIED_OVER_RULE+'\n','').replace(CARRIED_OVER_POINTER,'');
+const reducedInstructions=text=>text.replace(BOUNDARY_RULE+'\n','').replace(REUSE_RULE+'\n','').replace(EXCERPT_NOTE,'').replace(CLOSE_DISPUTED_NOTE,'').replace(VARIANT_NOTE,'').replace('\n'+CARRIED_OVER_RULE,'');
 // Root-cause review judges a diagnosis before any code exists: the duplicated-code
 // rule has nothing to compare there, so that prompt keeps the rules without it.
 const CAUSE_VERDICT_RULES=VERDICT_RULES.replace(REUSE_RULE+'\n','');
@@ -60,7 +59,6 @@ ${VERDICT_RULES}
 blocked: use it only when no code revision inside the approved scope can make the package approvable: the approved specification is contradictory or wrong, required material is missing from the data block, the fix needs files outside scope, or a human decision is needed. blocked ends the task run for a human to change the specification or scope. If the developer can fix it inside scope, use changes_requested, never blocked. State the reason in summary and findings.
 Specification, design and task files are not examinedPaths. Report a problem they cause against the changed path it affects; if the specification itself must change, use blocked.
 When priorReview exists, it is the previous round's result for this task; check whether each of its findings is resolved.${VARIANT_NOTE}
-${CARRIED_OVER_RULE}
 When supersededReview exists, it is the previous run's findings (context, not a verdict): the last review of an earlier, superseded run of this task. Check whether this package repeats those problems, but judge only this package; its verdict and findings never decide yours, and its paths need not be examinedPaths.`;
 
 function readReviewerRequest(raw,provider,cause=false) {
@@ -99,8 +97,10 @@ export function buildReducedReviewPrompt(raw,provider,executionPolicy=null,{caus
   const {request,reviewPackage}=readReviewerRequest(raw,provider);
   return fittedPrompt(reviewPromptData(reviewPackage,request.payload),reviewInstructions(request.payload),executionPolicy,provider,true).prompt;
 }
+// An implemented delivery cannot reach review with a prior blocking finding left
+// unanswered (validateReviewResponses), so these two facts mean the answers exist.
 const reviewInstructions=payload=>reviewAccountingEnabled(payload)
-  ?INSTRUCTIONS+'\n'+REVIEW_ACCOUNTING_INSTRUCTIONS:INSTRUCTIONS;
+  ?INSTRUCTIONS+'\n'+REVIEW_ACCOUNTING_INSTRUCTIONS+(hasBlockingFindings(payload.priorReview)?'\n'+CARRIED_OVER_RULE:''):INSTRUCTIONS;
 function reviewPromptData(reviewPackage,payload){
   return json({reviewPackage,priorReview:payload.priorReview,
     ...(Object.hasOwn(payload,'supersededReview')?{supersededReview:payload.supersededReview}:{}),

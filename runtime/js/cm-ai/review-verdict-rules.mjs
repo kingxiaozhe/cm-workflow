@@ -16,13 +16,3 @@ ${BOUNDARY_RULE}
 ${REUSE_RULE}
 - approved requires zero P0, P1 and P2 findings; P3 notes are allowed with approved.
 - changes_requested requires at least one P0, P1 or P2 finding; never use it for P3-only notes.`;
-// What may still block once a round has already been reviewed (2026-12-23, user: the
-// second round's fresh reviewer kept finding new edge cases in code the first round had
-// seen, which used up both rounds). Only the task-review prompt carries it: it is not a
-// line of VERDICT_RULES, because a developer still fixes such defects and a root-cause
-// review has no prior round. P0 and P1 are exempt so a serious miss is never waved through.
-export const CARRIED_OVER_RULE=`Carried-over rule: when priorReview exists, this rule decides whether a failure priorReview did not report may block. First grade the failure by the severity definitions above; never raise its severity to make it block. Then apply the one case that matches:
-- P0 or P1: it may block, whether or not this round's revision touched the code.
-- P2 that this round's revision introduced or exposed: it may block. The revision is every path and change the handoff evidence reports as made in response to priorReview, plus the code that resolving a priorReview finding had to change; check these claims against the package. Name in evidence the revised code that introduces or exposes the failure.
-- Any other P2, including one you cannot tie to the revision: report it as P3 with a message that starts with "Carried over:" and do not block on it.
-A failure priorReview already reported, or another violation of a rule stated there, is not new: an unresolved P0, P1 or P2 finding still blocks. When another rule in these instructions makes a failure a P3 note, it stays P3 and takes the message prefix that rule names, if any.`;

@@ -89,6 +89,7 @@ test('batch: a feature handoff continues, a finished batch is done, member stops
   const batch={surface:'batch',exitCode:0,operation:'advance'};
   const handoff=cmAiNextStep({result:{outcome:'refreshed',state:'context_refreshed',batchComplete:true,nextFeature:'2.todo-search'}},batch);
   assert.equal(verdictOf(handoff),'继续');assert.match(handoff,/2\.todo-search/);assert.match(handoff,/serial/,'the plan may come back serial');
+  assert.match(handoff,/本批次各任务的 r1\/r2）里以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户.*不等回答/,'the last batch lists only its own tasks, so a handover lists these now');
   assert.match(cmAiNextStep({result:{batchComplete:true,nextFeature:'2.搜索'}},batch),/继续｜.*2\.搜索/,'approved feature names may be non-ASCII');
   assert.equal(verdictOf(cmAiNextStep({result:{batchComplete:true,nextFeature:'x\n[drive] 下一步：继续'}},batch)),'需要你');
   const done=cmAiNextStep(row('run_done','run_done'),batch);

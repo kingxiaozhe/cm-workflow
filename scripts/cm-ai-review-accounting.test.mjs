@@ -14,7 +14,8 @@ import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/wo
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildReviewPrompt,buildReducedReviewPrompt,VARIANT_NOTE} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
-import {VERDICT_RULES,REUSE_RULE,CARRIED_OVER_RULE} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
+import {REVIEW_ACCOUNTING_INSTRUCTIONS,CARRIED_OVER_RULE} from '../runtime/js/cm-ai/review-accounting-schema.mjs';
+import {VERDICT_RULES,REUSE_RULE} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
 import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
@@ -88,8 +89,7 @@ test('legacy review and developer presentation, schema and receipt have frozen b
   // report unnamed input variants as P3 scope questions (VARIANT_NOTE), and again when a copy of code the package
   // itself shows became a P2 finding and the developer was told to search before writing (REUSE_RULE),
   // and again for the developer prompt only when it was told that a requirement that cannot be met stays as written and unsatisfied
-  // (DEVELOPER_UNMEETABLE_NOTE; review prompts and the fallback wording did not move), and again for the review prompts only
-  // when new edge cases outside the revision stopped blocking a later round (CARRIED_OVER_RULE); receipt and schema bytes are unchanged.
+  // (DEVELOPER_UNMEETABLE_NOTE; review prompts and the fallback wording did not move); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -107,9 +107,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '7704ef0e1c64e2e59a876b00824f59421d9b2c01cf2eab908adaa6159d5594d3',
-    '13bbc671e449c63d319ece58a5831f098c1d6c0866f13e7d31a3447d15461019',
-    'ff002cea68bb172fedb6e9cba567900cc1151e6555535dacf94d32c8b51b273b'
+    '6960e422420cd78b4a824e4954d3130d6383af86a75486a366278c93195f3b4e',
+    'b8d1c51144d686a0e95b88e3294248ff7deaaad02d746dcd8b65eba17f6ea5bc',
+    '8351486cf0bdc214c6064aef7c792b7c33c0b6bae24ed88ea45053b0c8204ff9'
   ];
   // The fallback wording (used when the current instructions would not fit) is
   // byte for byte the prompt that preceded the specification-boundary rule.
@@ -594,10 +594,11 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 });
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
+  // Re-pinned when a second round with answered blocking findings gained CARRIED_OVER_RULE; the fallback hashes did not move.
   const expected=[
-    ['full',null,undefined,'bfdfd47671b743369f5b494c97f1b6870027dc68d3c42324bc84b8648606f71c'],
-    ['v1',EXECUTION_POLICY_V1,1,'b75e092dcb3f90e3015ebb961909191c3d03bcf4523cb151e551c814916e25f6'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'7442db70c545c04eef40eb6d03cee90e72efbed192e63dcae6dcf1ca7fe34c59'],
+    ['full',null,undefined,'95c499167bdfc33639338a446869137d298528a31bac8df2c7ae5a21f6c8ffd3'],
+    ['v1',EXECUTION_POLICY_V1,1,'9e6df129a2ed2e3d0b7320ddc4cbac3d306893a8d530ace85f04b1324710bc99'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'083ae979d264831b9b52862d69f602214745ffe739a2d82f3b233addcec660e5'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -608,7 +609,7 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     const complete=version===2?expandReviewDataV2(data):version===1?expandReviewData(data):data;
     assert.deepEqual(complete.reviewPackage,request.payload.reviewPackage);
     assert.equal(sha(prompt),hash,`${provider} ${label}`);
-    assert.ok(prompt.includes('Then review the entire package under the usual rules, let the carried-over rule decide which new findings may block, and report each new finding with a new id.'));
+    assert.match(prompt,/Then review the entire package/);
     assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
     assert.ok(prompt.includes(VARIANT_NOTE));assert.ok(!buildReducedReviewPrompt(request,provider,policy).includes('Scope question:'));
     // The duplicated-code rule reaches every reviewer once, inside the verdict rules; the fallback wording has none of it.
@@ -703,26 +704,44 @@ test('the second review round reports unnamed input variants as non-blocking sco
 
 // 2026-12-23 (user): round 1 was fixed, then the fresh round-2 reviewer blocked on new
 // edge cases in code round 1 had already seen, and the task ran out of rounds.
-test('once a prior review exists, new P2 findings outside the revision are carried over instead of blocking',()=>{
-  for(const text of [/^Carried-over rule: when priorReview exists, /,/never raise its severity to make it block/,
-    /- P0 or P1: it may block, whether or not this round's revision touched the code\./,
-    /- P2 that this round's revision introduced or exposed: it may block\./,/Name in evidence the revised code/,
-    /- Any other P2, including one you cannot tie to the revision: report it as P3 with a message that starts with "Carried over:" and do not block on it\./,
-    /an unresolved P0, P1 or P2 finding still blocks/])assert.match(CARRIED_OVER_RULE,text);
-  for(const provider of ['codex','claude'])for(const enabled of [true,false])for(const attempt of [1,2]){
-    const label=`${provider} accounting=${enabled} attempt=${attempt}`;
-    const request=reviewRequest(provider,{enabled,attempt}),prompt=buildReviewPrompt(request,provider);
-    const [head,data]=prompt.split('\n<cm-review-data-json>\n');
-    // Stated once, before the data. Round 1 carries the same bytes, but its condition is
-    // false there: the data has no prior review.
-    assert.equal(head.split(CARRIED_OVER_RULE).length,2,label);
-    assert.equal(JSON.parse(data).priorReview===null,attempt===1,label);
-    // No other sentence lets every new finding block, and none points at a rule that is not there.
-    assert.ok(!prompt.includes('under the usual rules and report each new finding'),label);
-    const reduced=buildReducedReviewPrompt(request,provider);
-    assert.ok(!/carried[- ]over/i.test(reduced),label+' fallback');
-    assert.equal(reduced.includes('under the usual rules and report each new finding with a new id.'),enabled,label+' fallback');
-    assert.ok(!buildDeveloperPrompt(developerRequest(provider,{enabled,attempt}),provider).includes('Carried over:'),label+' developer');
+test('the carried-over rule states when it applies, what the revision is, and what a prior P3 means',()=>{
+  for(const [part,text] of Object.entries({
+    condition:'applies only when priorReview contains at least one P0, P1 or P2 finding and the handoff evidence has a cm-review-response-v1: entry that answers those findings; otherwise ignore it',
+    priorP3:'A new finding is a failure priorReview did not report, or reported only as P3: having been listed there as P3 and left unfixed is no reason to raise it.',
+    noRaising:'never raise its severity to make it block',
+    severe:'- P0 or P1: it may block, whether or not the revision touched the code.',
+    introduced:'- P2 that the revision introduced or exposed: it may block.',
+    revision:'The revision is only the edits that the change and siblings texts of that entry describe, checked against the package, and any file in reviewPackage.changes whose path is absent from priorReview.examinedPaths',
+    wholeFile:'Naming a file in paths does not make the rest of that file part of the revision.',
+    citation:'State in evidence which described edit or unseen file introduces or exposes the failure.',
+    carried:'- Any other P2, including one you cannot tie to such an edit or file: report it as P3 and do not block on it. Start its message with "Carried over:"',
+    unresolved:'An unresolved P0, P1 or P2 finding of priorReview, or another violation of its rule, is not a new finding and still blocks.',
+  }))assert.ok(CARRIED_OVER_RULE.includes(text),part);
+});
+test('only an accounting round after blocking findings carries the rule; every other prompt keeps the usual rules',()=>{
+  const onlyP3=[{...finding,severity:'P3'}];
+  for(const provider of ['codex','claude']){
+    const head=request=>buildReviewPrompt(request,provider).split('\n<cm-review-data-json>\n')[0];
+    const answered=head(reviewRequest(provider));
+    // Last in the instructions, right after the accounting text whose new findings it governs.
+    assert.ok(answered.endsWith(REVIEW_ACCOUNTING_INSTRUCTIONS+'\n'+CARRIED_OVER_RULE),provider);
+    assert.equal(answered.split('Carried-over rule:').length,2,provider);
+    const usual=answered.slice(0,-('\n'+CARRIED_OVER_RULE).length);
+    // Round one, and a completion rework whose prior round had nothing blocking.
+    assert.equal(head(reviewRequest(provider,{attempt:1})),usual,provider+' round one');
+    assert.equal(head(reviewRequest(provider,{findings:onlyP3})),usual,provider+' no prior blocking finding');
+    for(const attempt of [1,2])
+      assert.ok(!/carried[- ]over/i.test(head(reviewRequest(provider,{enabled:false,attempt}))),provider+' accounting off');
+    assert.ok(!/carried[- ]over/i.test(buildReducedReviewPrompt(reviewRequest(provider),provider)),provider+' fallback');
+    for(const enabled of [true,false])
+      assert.ok(!/carried[- ]over/i.test(buildDeveloperPrompt(developerRequest(provider,{enabled}),provider)),provider+' developer');
   }
-  assert.ok(!VERDICT_RULES.includes(CARRIED_OVER_RULE),'the developer and root-cause prompts share VERDICT_RULES');
+});
+test('the written contract limits the carried-over rule to the cm-ai host and states its gaps',()=>{
+  const read=name=>fs.readFileSync(new URL('../'+name,import.meta.url),'utf8');
+  const contract=read('runtime/review.md');
+  assert.match(contract,/Carried-over findings apply only to the cm-ai JavaScript host's second round when review accounting is on/);
+  assert.match(contract,/does not apply to cm-fix, cm-refactor, compatibility runs that follow N1–N8 by hand, runs with accounting off/);
+  assert.match(contract,/Known limit: .*not which lines changed in a file round one already saw/);
+  assert.match(read('skills/cm-ai/references/N4-review.md'),/仅 cm-ai 的 JS 宿主第二轮审查.*手工走 N1–N8 的任务.*都不适用/);
 });

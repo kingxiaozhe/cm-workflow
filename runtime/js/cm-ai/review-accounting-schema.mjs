@@ -18,10 +18,18 @@ Each response has id, status ("fixed" or "disputed"), paths (1–16 relative pat
 With no prior blocking findings, use null or an empty list. A blocked outcome may use null.`;
 
 export const CLOSE_DISPUTED_NOTE=` Close a disputed id when the specification-boundary verdict rule applies to it.`;
-// Points at CARRIED_OVER_RULE (review-verdict-rules.mjs), which the same prompt states
-// once; named so the fallback wording, which has no such rule, can leave it out.
-export const CARRIED_OVER_POINTER=`, let the carried-over rule decide which new findings may block,`;
 export const REVIEW_ACCOUNTING_INSTRUCTIONS=`Review accounting v1: write a rule for every P0–P2 finding. State the violated invariant in one nonempty line of at most 300 UTF-8 bytes, without control characters. The rule must apply to the entire class of inputs. A P3 rule may be null.
 When priorReview contains P0–P2 findings, first check each of their rules across the entire affected input class. Use the cm-review-response-v1: handoff evidence to locate changes, checks and related cases. Treat these as developer claims and verify them against the supplied package.
 Return exactly one resolutions entry per prior P0–P2 id with status "closed" or "open" and nonempty evidence of at most 1000 UTF-8 bytes.${CLOSE_DISPUTED_NOTE} Repeat every open id in current findings at P0–P2. Omit closed ids from current findings. An approved verdict requires all prior blocking ids closed and no current blocking findings. With no prior blocking findings, use null or an empty list.
-Then review the entire package under the usual rules${CARRIED_OVER_POINTER} and report each new finding with a new id. Fit all findings, rules and resolutions in the 12288-byte result budget by keeping text concise. The host preserves the findings and resolutions when trimming review text.`;
+Then review the entire package under the usual rules and report each new finding with a new id. Fit all findings, rules and resolutions in the 12288-byte result budget by keeping text concise. The host preserves the findings and resolutions when trimming review text.`;
+// Which new findings may block the second round (2026-12-23, user: the fresh second
+// reviewer kept finding new edge cases in code the first round had seen, which used up
+// both rounds). Sent only when the prior round has blocking findings the developer
+// answered (codex-review-adapter.mjs): those answers are what ties a finding to the
+// revision. A completion rework, a run without accounting, the third controlled review
+// and cm-fix have no such answers and keep the usual rules, as does the fallback wording.
+export const CARRIED_OVER_RULE=`Carried-over rule: this rule applies only when priorReview contains at least one P0, P1 or P2 finding and the handoff evidence has a cm-review-response-v1: entry that answers those findings; otherwise ignore it. Where it applies, it decides, in place of the usual rules, whether a new finding may block. A new finding is a failure priorReview did not report, or reported only as P3: having been listed there as P3 and left unfixed is no reason to raise it. First grade the failure by the severity definitions above; never raise its severity to make it block. Then apply the one case that matches:
+- P0 or P1: it may block, whether or not the revision touched the code.
+- P2 that the revision introduced or exposed: it may block. The revision is only the edits that the change and siblings texts of that entry describe, checked against the package, and any file in reviewPackage.changes whose path is absent from priorReview.examinedPaths, because that review never saw it. Naming a file in paths does not make the rest of that file part of the revision. State in evidence which described edit or unseen file introduces or exposes the failure.
+- Any other P2, including one you cannot tie to such an edit or file: report it as P3 and do not block on it. Start its message with "Carried over:", or keep the prefix priorReview gave it.
+An unresolved P0, P1 or P2 finding of priorReview, or another violation of its rule, is not a new finding and still blocks. When another rule in these instructions makes a failure a P3 note, it stays P3 and takes the prefix that rule names, if any.`;
