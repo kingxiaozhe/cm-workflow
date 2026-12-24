@@ -88,7 +88,8 @@ the session never opened this file and ended without a verdict.
 
 For `cm-ai` single-task runs and `cm-fix` runs driven by the JS drivers, the driver
 prints these lines itself on stderr after the final result
-(`runtime/js/session-boundary.mjs`); the model relays them verbatim. Two real
+(`runtime/js/session-boundary.mjs`), for `cm-ai` followed by the completion summary
+and a three-line time bill when the log has timings; the model relays them verbatim. Two real
 runs showed the model rewriting a template-only verdict into one sentence.
 
 Report the verdict in the user's language in this shape:

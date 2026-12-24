@@ -56,7 +56,10 @@ function unionDuration(intervals){
   }
   return total;
 }
-function timingReport(rows,returnedReviews){
+// onStep (closeout bill only): every cm-ai host operation with its attempt, and
+// interval [start,end] ms or null when it could not be paired. Rows outside that
+// protocol (such as progress rows a model wrote itself) are never reported as gaps.
+function timingReport(rows,returnedReviews,onStep=()=>{}){
   const groups=new Map();let unrecognized=0;
   rows.forEach((row,index)=>{
     if(row.event!=='progress'||!['start','complete'].includes(row.phase))return;
@@ -75,21 +78,23 @@ function timingReport(rows,returnedReviews){
   const stages=new Map(),intervalsByRun=new Map(),reviews=[];let incomplete=0,pauses=0,paired=0,combined=0;
   for(const group of groups.values()){
     const {start,complete}=group;
+    const report=interval=>{if(group.protocol==='cm-ai-host-operation')onStep({stage:group.stage,attempt:(start[0]??complete[0]).row.attempt,interval});};
     // One entry per review invocation: start = review began, complete = the reviewer's result returned.
     const review=group.protocol==='cm-ai-host-operation'&&group.stage==='review_starting'
       ?(()=>{const row=(start[0]??complete[0]).row;const item={runId:row.run_id,feature:row.feature,task:row.task,attempt:row.attempt,
         operationId:row.operation_id,order:(start[0]??complete[0]).index,durationMs:null,outcome:complete.length===1?complete[0].row.outcome??null:null,reason:null};
         reviews.push(item);return item;})():null;
     if(start.length!==1||complete.length!==1){
-      incomplete++;
+      incomplete++;report(null);
       if(review)review.reason=start.length>1||complete.length>1?'duplicate_events':start.length?'end_event_missing':'start_event_missing';
       continue;
     }
     const first=start[0],last=complete[0],a=timestamp(first.row.at),b=timestamp(last.row.at);
     const allowed=group.protocol==='cm-ai-host-operation'?['returned','failed','aborted']:['completed','awaiting_input','blocked'];
     if(a===null||b===null||b<a||first.index>=last.index||!allowed.includes(last.row.outcome)){
-      incomplete++;if(review)review.reason='pair_invalid';continue;
+      incomplete++;report(null);if(review)review.reason='pair_invalid';continue;
     }
+    report([a,b]);
     if(review)review.durationMs=b-a;
     if(review&&last.row.outcome==='returned')returnedReviews.set(last.index,a);
     paired++;if(last.row.outcome==='awaiting_input')pauses++;
@@ -192,11 +197,15 @@ function fixStepReport(fixTiming,runIds){
 // a conversation-mode batch plan writes one batch row (scope:"batch", member_runs)
 // whose first-round work ends at the first host operation of any member run.
 const SESSION_KINDS=['develop','revision','continuation','repair'];
-function sessionWorkReport(rows){
+// onStep: as in timingReport, with the hand-over's work kind instead of a stage.
+function sessionWorkReport(rows,onStep=()=>{}){
   const open=new Map(),batches=new Map(),kinds=Object.fromEntries(SESSION_KINDS.map(kind=>[kind,{count:0,totalMs:0}]));
   let paired=0,invalid=0,merged=0,total=0,longest=0;
+  const step=(handoff,interval=null)=>onStep({kind:handoff.kind,attempt:handoff.attempt,interval});
+  const reject=row=>{invalid++;step({kind:row.work_kind,attempt:row.attempt});};
   const close=(handoff,at)=>{
-    if(at===null||at<handoff.at){invalid++;return;}
+    if(at===null||at<handoff.at){invalid++;step(handoff);return;}
+    step(handoff,[handoff.at,at]);
     const ms=at-handoff.at;paired++;total+=ms;longest=Math.max(longest,ms);
     kinds[handoff.kind].count++;kinds[handoff.kind].totalMs+=ms;
   };
@@ -206,14 +215,14 @@ function sessionWorkReport(rows){
       const at=timestamp(row.at);
       if(row.scope==='batch'){
         if(row.phase!=='handed_over'||row.work_kind!=='develop'||!label(row.feature)||at===null||!Array.isArray(row.member_runs)
-          ||!row.member_runs.length||row.member_runs.length>64||!row.member_runs.every(label)){invalid++;continue;}
+          ||!row.member_runs.length||row.member_runs.length>64||!row.member_runs.every(label)){reject(row);continue;}
         if(batches.has(row.run_id)){merged++;continue;}
         batches.set(row.run_id,{at,kind:'develop',runs:new Set(row.member_runs)});continue;
       }
-      if(row.phase!=='handed_over'||!identifiedTask(row)||!SESSION_KINDS.includes(row.work_kind)||at===null){invalid++;continue;}
+      if(row.phase!=='handed_over'||!identifiedTask(row)||!SESSION_KINDS.includes(row.work_kind)||at===null){reject(row);continue;}
       const id=key([row.run_id,row.feature,row.task]);
       if(open.has(id)){merged++;continue;}
-      open.set(id,{at,kind:row.work_kind});continue;
+      open.set(id,{at,kind:row.work_kind,attempt:row.attempt});continue;
     }
     if(row.event!=='progress'||row.phase!=='start'||!identifiedTask(row))continue;
     const at=timestamp(row.at);
@@ -223,6 +232,7 @@ function sessionWorkReport(rows){
     open.delete(id);close(handoff,at);
   }
   const unpaired=open.size+batches.size;
+  for(const handoff of [...open.values(),...batches.values()])step(handoff);
   return {status:paired?(invalid||unpaired?'partial':'observed'):invalid||unpaired?'partial':'unavailable',
     paired,unpaired,invalid,mergedHandoffs:merged,totalMs:paired?total:null,longestMs:paired?longest:null,kinds,
     scope:'From the driver handing code work to the session until that run\'s next host operation; includes any time the session waited for a person; a batch\'s first round is shared by its members and counted once; runs before 2026-12-10 are not covered.'};
@@ -326,7 +336,8 @@ function checkCommandReport(rows,returnedReviews,invalid){
     .map(item=>({...item,averageMs:item.totalMs/item.count}));
   return {status:items.length?(invalid?'partial':'observed'):invalid?'invalid':'unavailable',invalid,items,reasons};
 }
-export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
+// The rows one analysis may use: valid, one per event id, of the selected run.
+function selectRunRows(input,runId){
   if(!Array.isArray(input)||input.length>MAX_ROWS||runId!==null&&!label(runId))fail();
   const seen=new Map(),rows=[];let historicalRows=0,duplicates=0,invalidChecks=0;
   for(const row of input){
@@ -348,6 +359,10 @@ export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
     if(runId===null||row.run_id===runId)rows.push(row);
   }
   if(runId!==null&&!rows.length&&!invalidChecks)throw Object.assign(new Error('run_analysis_run_not_found'),{code:'run_analysis_run_not_found'});
+  return {rows,historicalRows,duplicates,invalidChecks};
+}
+export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
+  const {rows,historicalRows,duplicates,invalidChecks}=selectRunRows(input,runId);
   const runs=new Set(rows.map(x=>x.run_id));
   const returnedReviews=new Map(),timing=timingReport(rows,returnedReviews),checkCommands=checkCommandReport(rows,returnedReviews,invalidChecks);
   const usage=usageReport(rows),repetitions=repetitionReport(rows),process=processReport(rows),fixSteps=fixStepReport(fixTiming,runs);
@@ -357,13 +372,49 @@ export function analyzeRunRows(input,{runId=null,fixTiming=null}={}){
     usage,timing,repetitions,process,fixSteps,checkCommands,sessionWork,
     authority:'Diagnostic observations only; no acceptance, completion, deployment or permission decision.'};
 }
-export function inspectRunAnalysis({specs,runId=null}){
+function readRunRows(specs){
   let count=0;
-  const rows=readStableLogRows(path.join(specs,'运行日志.jsonl'),()=>{if(++count>MAX_ROWS)fail();return true;},'run_analysis_log_unavailable',{maxBytes:MAX_BYTES});
+  return readStableLogRows(path.join(specs,'运行日志.jsonl'),()=>{if(++count>MAX_ROWS)fail();return true;},'run_analysis_log_unavailable',{maxBytes:MAX_BYTES});
+}
+export function inspectRunAnalysis({specs,runId=null}){
+  const rows=readRunRows(specs);
   // Timing files are separate and optional: an unsafe or changing one is counted, never fatal.
   const fixTiming=readFixStepTimingFiles(specs,runId===null?null:[runId],{toStep:fixStepFromRow,
     readRows:(file,{maxBytes,select})=>readStableLogRows(file,select,'run_analysis_timing_unavailable',{maxBytes})});
   return analyzeRunRows(rows,{runId,fixTiming});
+}
+// Closeout bill: three plain lines after the completion summary of one finished
+// run. Timing only (never the usage report, which starts Python), read-only, and
+// never an error: an unreadable log or a run without any timed step gives no lines.
+const durationText=ms=>{
+  const seconds=Math.round(ms/1000),minutes=Math.floor(seconds/60);
+  return ms<1000?'不到 1 秒':seconds<60?`${seconds} 秒`:minutes<60?`${minutes} 分 ${seconds%60} 秒`:`${Math.floor(minutes/60)} 小时 ${minutes%60} 分`;
+};
+export function closeoutTimeLines({specs,runId}){
+  try{
+    if(!label(runId))return [];
+    const {rows}=selectRunRows(readRunRows(specs),runId);
+    const code={intervals:[],missing:0,session:false},rework={intervals:[],missing:0,session:false};let firstRoundTimed=false;
+    // A reviewer's run, or anything done after a review sent the work back.
+    const add=({stage,kind,attempt,interval})=>{
+      const part=['review_starting','reviewing'].includes(stage)||['revision','continuation'].includes(kind)||attempt>1?rework:code;
+      if(kind==='develop'&&interval)firstRoundTimed=true;
+      if(!interval){part.missing++;return;}
+      part.intervals.push(interval);if(kind)part.session=true;
+    };
+    const {reviews}=timingReport(rows,new Map(),add);sessionWorkReport(rows,add);
+    if(!code.intervals.length&&!rework.intervals.length)return [];
+    const line=(name,{intervals,missing,session},notes=[])=>{
+      const shown=[...notes,...(session?['含会话停下等人的时间']:[]),...(missing?[`另有 ${missing} 步缺起止时间，未计入`]:[])];
+      return `耗时｜${name}：${intervals.length?durationText(unionDuration(intervals)):'无记录'}${shown.length?`（${shown.join('；')}）`:''}`;
+    };
+    // The log shows only whether a review call returned, never whether it returned a
+    // verdict: a worker that could not start also returns, with a failed status.
+    const returned=reviews.items.filter(item=>item.outcome==='returned').length,without=reviews.items.length-returned;
+    return [line('准备与读规则',{intervals:[],missing:0}),
+      line('写代码与跑检查',code,code.intervals.length&&!firstRoundTimed?['如果代码是在当前会话里写的，首轮写代码的时间没有记录，未计入']:[]),
+      line('审查与打回返工',rework,rework.intervals.length||without?[`审查调用返回 ${returned} 次${without?`，另有 ${without} 次没有返回`:''}`]:[])+'；QA 和收尾不在这三行内'];
+  }catch{return [];}
 }
 export function runAnalysisLines(report){
   const lines=[`CM 运行分析：${report.runs.length} 个运行，${report.rows} 条记录（只读）`];

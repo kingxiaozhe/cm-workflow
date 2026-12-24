@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {cmAiSessionBoundary,cmFixSessionBoundary,openTasks} from '../runtime/js/session-boundary.mjs';
+import {withHostProgress} from '../runtime/js/cm-ai/host-progress.mjs';
+import {closeoutTimeLines} from '../runtime/js/run-analysis.mjs';
 import {handoffPath,printHandoff,readHandoff,writeHandoff} from '../runtime/js/session-handoff.mjs';
 
 const specs=t=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'cm-boundary-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -167,4 +169,120 @@ test('reading refuses a linked .reviews directory and a hard-linked handoff, wit
   fs.rmSync(path.join(root,'.reviews'));fs.mkdirSync(path.join(root,'.reviews'));
   fs.linkSync(path.join(outside,'session-handoff.md'),handoffPath(root));
   assert.throws(()=>readHandoff(root),{code:'handoff_invalid'});
+});
+
+// Closeout time bill: three lines after the completion summary, from the run log only.
+const LOG='运行日志.jsonl',at=time=>`2026-01-01T${time}Z`;
+const logRow=(time,extra)=>({run_id:'run-7',workflow:'cm-ai',feature:'1.slug',task:'T-002',attempt:1,at:at(time),...extra});
+const step=(id,stage,start,end,attempt=1)=>[
+  logRow(start,{event:'progress',phase:'start',operation_id:id,phase_name:stage,attempt}),
+  ...(end?[logRow(end,{event:'progress',phase:'complete',operation_id:id,phase_name:stage,attempt,outcome:'returned'})]:[])];
+const handed=(time,kind,attempt=1)=>logRow(time,{event:'session_handoff',phase:'handed_over',work_kind:kind,attempt});
+const summary=version=>({version,binding:{identity,feature:'1.slug'},task:{status:'completed',review:{status:'passed'}},
+  feature:{status:'passed',tasks:{total:1,completed:1,open:[]},qa:{status:'passed'}},
+  project:{status:'completed',totalFeatures:1,completedFeatures:1,pendingTasks:0},run:{status:'finalized'}});
+const closeout=(root,version=1)=>cmAiSessionBoundary({workflow:'cm-ai',state:'run_done',completion:summary(version)},
+  {specsDir:root,feature:'1.slug',identity,write:()=>'handoff'}).split('\n');
+const writeLog=(root,rows)=>fs.writeFileSync(path.join(root,LOG),rows.map(row=>JSON.stringify(row)+'\n').join(''));
+const reworked=[handed('08:00:00','develop'),...step('d1','developing','08:10:00','08:10:00'),...step('c1','checking','08:10:00','08:12:05'),
+  ...step('r1','review_starting','08:12:05','08:20:05'),handed('08:20:05','revision',2),
+  ...step('d2','developing','08:25:05','08:25:05',2),...step('c2','checking','08:25:05','08:27:05',2),...step('r2','review_starting','08:27:05','09:30:05',2)];
+
+test('closeout appends three time lines: preparation is not recorded, rework is counted apart from the first round',t=>{
+  const root=specs(t);writeLog(root,[...reworked,...step('other','checking','10:00:00','11:00:00').map(row=>({...row,run_id:'run-8'}))]);
+  const before=fs.readFileSync(path.join(root,LOG)),shown=closeout(root);
+  assert.deepEqual(shown.slice(-3),['耗时｜准备与读规则：无记录','耗时｜写代码与跑检查：12 分 5 秒（含会话停下等人的时间）',
+    '耗时｜审查与打回返工：1 小时 18 分（审查调用返回 2 次；含会话停下等人的时间）；QA 和收尾不在这三行内']);
+  assert.match(shown.at(-4),/^本运行收尾：/,'the bill follows the completion summary');
+  assert.deepEqual(fs.readFileSync(path.join(root,LOG)),before);assert.deepEqual(fs.readdirSync(root).sort(),['1.slug',LOG].sort());
+});
+
+test('a part without timed steps says so; steps without both times are counted, never estimated',t=>{
+  const root=specs(t);writeLog(root,[...step('c1','checking','08:00:00','08:00:40'),...step('r1','review_starting','08:01:00')]);
+  assert.deepEqual(closeoutTimeLines({specs:root,runId:'run-7'}),['耗时｜准备与读规则：无记录',
+    '耗时｜写代码与跑检查：40 秒（如果代码是在当前会话里写的，首轮写代码的时间没有记录，未计入）',
+    '耗时｜审查与打回返工：无记录（审查调用返回 0 次，另有 1 次没有返回；另有 1 步缺起止时间，未计入）；QA 和收尾不在这三行内']);
+  writeLog(root,[...step('r1','review_starting','08:00:00','08:00:00'),handed('08:01:00','develop')]);
+  assert.deepEqual(closeoutTimeLines({specs:root,runId:'run-7'}).slice(1),['耗时｜写代码与跑检查：无记录（另有 1 步缺起止时间，未计入）',
+    '耗时｜审查与打回返工：不到 1 秒（审查调用返回 1 次）；QA 和收尾不在这三行内']);
+});
+
+const bill=(t,rows)=>{const root=specs(t);writeLog(root,rows);return closeoutTimeLines({specs:root,runId:'run-7'}).slice(1).map(text=>text.replace('；QA 和收尾不在这三行内',''));};
+const okCheck=[handed('07:59:00','develop'),...step('c0','checking','08:00:00','08:01:00')];
+const okCode='耗时｜写代码与跑检查：2 分 0 秒（含会话停下等人的时间）';
+
+test('session time after a review sent the work back is rework by its kind alone, and says it includes waiting for a person',t=>{
+  // Attempt 1 on the hand-over: only the kind can place it.
+  for(const kind of ['revision','continuation'])
+    assert.deepEqual(bill(t,[...okCheck,...step('r1','review_starting','08:01:00','08:03:00'),handed('08:03:00',kind),...step('c2','checking','17:03:00','17:04:00',2)]),
+      [okCode,'耗时｜审查与打回返工：9 小时 3 分（审查调用返回 1 次；含会话停下等人的时间）'],kind);
+  assert.deepEqual(bill(t,[...okCheck,...step('r1','review_starting','08:01:00','08:03:00')]),
+    [okCode,'耗时｜审查与打回返工：2 分 0 秒（审查调用返回 1 次）'],'no session time, no waiting note');
+});
+
+test('progress rows outside the host timing protocol are not gaps',t=>{
+  const own=['start','complete'].map(phase=>logRow('08:02:00',{event:'progress',phase,phase_name:'product-evidence',operation_id:'mine',attempt:undefined}));
+  const segment=logRow('08:02:00',{workflow:'cm-prd',event:'progress',phase:'start',phase_name:'task_split',operation_id:'prd',segment:1});
+  assert.deepEqual(bill(t,[...okCheck,...own,segment]),[okCode,'耗时｜审查与打回返工：无记录']);
+});
+
+test('a host step whose two events cannot be paired is a gap',t=>{
+  const gap=[okCode.replace('）','；另有 1 步缺起止时间，未计入）'),'耗时｜审查与打回返工：无记录'];
+  assert.deepEqual(bill(t,[...okCheck,...step('back','checking','08:05:00','08:04:00')]),gap,'end before start');
+  const [start,end]=step('odd','checking','08:04:00','08:05:00');
+  assert.deepEqual(bill(t,[...okCheck,start,{...end,outcome:'other'}]),gap,'unknown outcome');
+});
+
+test('an invalid hand-over row is a gap',t=>{
+  assert.deepEqual(bill(t,[...okCheck,{...handed('08:02:00','revision'),phase:'other'}]),[okCode,'耗时｜审查与打回返工：无记录（另有 1 步缺起止时间，未计入）']);
+});
+
+test('a hand-over that cannot be closed is a gap: next step earlier, or without a time',t=>{
+  const review=step('r1','review_starting','08:01:00','08:03:00'),gap='另有 1 步缺起止时间，未计入';
+  assert.deepEqual(bill(t,[...okCheck,...review,handed('08:10:00','revision',2),...step('c2','checking','08:05:00','08:06:00',2)]),
+    [okCode,`耗时｜审查与打回返工：3 分 0 秒（审查调用返回 1 次；${gap}）`]);
+  // The step without a start time is itself a second gap.
+  assert.deepEqual(bill(t,[...okCheck,...review,handed('08:04:00','revision',2),...step('c2','checking','08:05:00','08:06:00',2).map((row,n)=>n?row:{...row,at:'bad'})]),
+    [okCode,`耗时｜审查与打回返工：2 分 0 秒（审查调用返回 1 次；${gap.replace('1','2')}）`]);
+});
+
+test('review calls that never returned are named apart from the calls that did',t=>{
+  const ended=(id,start,end,outcome)=>step(id,'review_starting',start,end).map(row=>row.phase==='complete'?{...row,outcome}:row);
+  assert.deepEqual(bill(t,[...okCheck,...ended('r1','08:01:00','08:02:00','failed'),...ended('r2','08:02:00','08:03:00','aborted'),...ended('r3','08:03:00','08:04:00','returned')]),
+    [okCode,'耗时｜审查与打回返工：3 分 0 秒（审查调用返回 1 次，另有 2 次没有返回）']);
+});
+
+test('a returned review call is counted as a call, never presented as a verdict',async t=>{
+  // The real writer logs outcome:returned also for a reviewer that could not start.
+  const root=specs(t),codeProject=path.join(root,'code'),runId='run-returned-calls';fs.mkdirSync(codeProject);fs.writeFileSync(path.join(root,LOG),'');
+  const options={definition:{specsDir:root,codeProject,feature:'1.slug'},identity:{...identity,runId,attempt:1},stage:'review_starting',signal:new AbortController().signal};
+  await withHostProgress(options,async()=>({status:'failed',code:'spawn_failed'}));
+  await withHostProgress(options,async()=>({status:'completed'}));
+  const text=closeoutTimeLines({specs:root,runId}).join('\n');
+  assert.match(text,/（审查调用返回 2 次）/);assert.doesNotMatch(text,/结论|通过|没有返回/);
+});
+
+test('overlapping steps are counted once',t=>{
+  const root=specs(t);writeLog(root,[...step('a','checking','08:00:00','08:01:00'),...step('b','verifying','08:00:30','08:01:30')]);
+  assert.match(closeoutTimeLines({specs:root,runId:'run-7'})[1],/：1 分 30 秒（/);
+});
+
+test('the summary prints unchanged when the log is missing, damaged, changes while read, or has no timed step',t=>{
+  const root=specs(t),plain=closeout(root);assert.match(plain.at(-1),/^本运行收尾：/);
+  writeLog(root,[handed('08:00:00','develop')]);assert.deepEqual(closeout(root),plain);
+  writeLog(root,step('other','checking','10:00:00','11:00:00').map(row=>({...row,run_id:'run-8'})));assert.deepEqual(closeout(root),plain);
+  fs.writeFileSync(path.join(root,LOG),'not json\n');assert.deepEqual(closeout(root),plain);
+  writeLog(root,reworked);assert.equal(closeout(root).length,plain.length+3);
+  const read=fs.readSync;let changed=false;
+  fs.readSync=(...args)=>{const size=read(...args);if(!changed){changed=true;fs.appendFileSync(path.join(root,LOG),'{}\n');}return size;};
+  try{assert.deepEqual(closeout(root),plain);}finally{fs.readSync=read;}
+  assert(changed);
+});
+
+test('no bill without a version 1 summary or a run id, and none of it starts a process',t=>{
+  const root=specs(t);writeLog(root,reworked);
+  assert.doesNotMatch(closeout(root,2).join('\n'),/耗时｜/);
+  assert.deepEqual(closeoutTimeLines({specs:root}),[]);
+  const saved=process.env.PATH;process.env.PATH='';
+  try{assert.equal(closeoutTimeLines({specs:root,runId:'run-7'}).length,3);}finally{process.env.PATH=saved;}
 });

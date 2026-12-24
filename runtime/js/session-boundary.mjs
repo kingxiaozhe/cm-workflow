@@ -7,6 +7,7 @@ import {approvedTaskGrammar} from './spec-task-line.mjs';
 import {parseFeatureTaskText} from './cm-ai/cm-ai-admission.mjs';
 import {writeHandoff} from './session-handoff.mjs';
 import {completionLines} from './cm-ai/completion-summary.mjs';
+import {closeoutTimeLines} from './run-analysis.mjs';
 
 const HEADER='=== 会话边界（默认结论：把下面几行原样放在给用户回复的最后。例外：用户还要在本会话讨论本次结果时，第一行改为「会话边界：继续本会话。」；'
   +'用户拒绝换会话或宿主开不了新会话时，第一行改为「会话边界：留在本会话（原因）。」；这两种都删掉「新会话里运行」那一行，并按实际情况改写原因。'
@@ -61,7 +62,8 @@ export function cmAiSessionBoundary(result,{specsDir,feature,identity,write=writ
     todo,next,
     ...(result.completion?{completion:result.completion}:{})},write);
   const block=sessionBoundaryBlock({next,reason:'本运行已到 run_done，记录都已落盘，下一项是新单元。',handoff});
-  return [block,...completionLines(result.completion)].join('\n');
+  const summary=completionLines(result.completion);
+  return [block,...summary,...(summary.length?closeoutTimeLines({specs:specsDir,runId:identity?.runId}):[])].join('\n');
 }
 
 export function cmFixSessionBoundary(result,operation,{archive,runId,write=writeHandoff}={}){
