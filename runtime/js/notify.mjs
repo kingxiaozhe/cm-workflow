@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
 import {readRegularFileSync} from './notify-safe-read.mjs';
 import {readAutonomy} from './autonomy.mjs';
+import {STOP_CODE} from './stop-flag.mjs';
 
 export const NOTIFY_LIMITS=Object.freeze({sameKeyMs:6*3600*1000,perDay:150,
   windowMs:10*60000,perWindow:3,followUpMs:2*3600*1000,attentionTtlMs:24*3600*1000,
@@ -972,6 +973,8 @@ const READ_ONLY=new Set(['status','fix_status','cancel','qa_result','context_ref
 export const NOTIFY_WORKFLOWS=Object.freeze(Object.keys(CLASSIFY));
 // 'ask' (the person must answer or decide) is a stuck stop; only its delivery differs.
 function classifyRaw(workflow,row){
+  // The stop switch is the person's own act: telling them about it is noise.
+  if((row?.error?.code??row?.result?.code)===STOP_CODE)return null;
   if(row?.error)return 'stuck';
   const classify=CLASSIFY[workflow];
   return classify?classify(obj(row?.result)):null;

@@ -550,6 +550,8 @@ test('a batch member stopped on a too-long review is a stop, a rate-limited one 
   assert.equal(memberRunStopped(failure('reviewer_rate_limited')),false);
   assert.equal(memberRunStopped({state:'pending_review',code:'review_transport_timeout',attempt:1}),false);
   assert.equal(memberRunStopped({state:'awaiting_review',code:null,attempt:1}),false);
+  // The stop switch may catch a member in any state; that never reschedules it.
+  for(const state of ['blocked','failed','unknown','pending_review'])assert.equal(memberRunStopped({state,code:'stop_flag',attempt:1}),false,state);
 });
 test('batch driver rejects removed review grant before starting a batch',t=>{
   const f=fixture(t);prepared(f);

@@ -552,6 +552,25 @@ $cm-ai ~/projects/my-app-specs ~/code/my-app
 - **外部行为不变，只整理结构** → `$cm-refactor`；
 - **用户可见行为、接口或业务规则要变化** → `$cm-prd --change`。
 
+## 急停：让所有流程停下
+
+发现跑偏、想让本机所有 cm 流程都停下来时，自己运行下面的命令，或让正在跑 cm 的会话运行它：
+
+```bash
+node ~/.claude/scripts/cm-stop.mjs on
+```
+
+Codex 端换成 `node <workflow-root>/scripts/cm-stop.mjs on`。手动新建 `~/.cm-workflow/STOP.flag` 效果一样
+（设了 `CM_WORKFLOW_HOME` 时在那个目录下）。
+
+- 每个运行做完手头这一步就停，不再开始新的步骤。正在进行的开发或审查不会被打断。
+- 单任务在开发、审查、完成、QA 各阶段之间停；批次在任务之间、合并之前停。
+- `cm-refactor` 和 `cm-test` 的一次 `start` 会连续做完，急停到它们的下一个操作才生效；要马上停用 `cancel`。
+- 它不是取消，不写运行存档。`status` 和 `cancel` 照常可用，也不推送手机提醒。
+
+要继续时说「可以继续了」，会话运行 `cm-stop.mjs off --response "<你的原话>"`，或你自己删掉标记文件；
+然后重发原来的操作，从停下的地方接着做。会话不得自行解除。不带参数运行 `cm-stop.mjs` 查看是否开着。
+
 ## 卡住时提醒到手机（可选）
 
 流程停下来要人处理时，CM 会运行 `notify.json` 里指定的一条本机命令，由它把提醒推到手机。

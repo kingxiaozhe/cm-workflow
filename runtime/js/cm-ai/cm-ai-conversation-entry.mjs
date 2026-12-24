@@ -9,6 +9,7 @@ import {releaseVerifiedQaResources} from './qa-resource-release.mjs';
 import {QA_MAX_ROUNDS} from './qa-round-budget.mjs';
 import {qaRoundDeadlineMs} from './host-qa-executor.mjs';
 import {projectHostResult} from './host-progress.mjs';
+import {STOP_CODE,stopReason,stopRequested} from '../stop-flag.mjs';
 import {operatorGuidance,reviewLimitCard,REVIEW_LIMIT_CARD_CODES} from './operator-guidance.mjs';
 import {outstandingFeatureQa,describeOutstandingQa} from './project-qa-gate.mjs';
 import {isExternalQaSkip,externalQaTriggers} from './qa-external-policy.mjs';
@@ -547,13 +548,18 @@ export function createCmAiConversationEntry(options) {
         need(startedEpoch===cancellationEpoch&&!current.cancellationRequested&&!current.cancelAfterCommit,'cancelled');};
       // Reuse the runner's two-attempt lifecycle, including its fresh review
       // identity and review_limit. Only no-result transport timeouts may redispatch.
-      const call=(name,packageDigest,extra={})=>route({version:1,operation:name,
+      // The machine-wide stop switch is read between phases: the finished phase is already
+      // recorded and nothing is written for the stop, so a later advance simply goes on.
+      const stopped=()=>summary(operation,{...runner.status(),code:STOP_CODE,reason:stopReason()},'awaiting');
+      const PHASES=new Set(['start','decision','complete','qa','finish']);
+      const call=(name,packageDigest,extra={})=>PHASES.has(name)&&stopRequested()?stopped():route({version:1,operation:name,
         requestId:operation.requestId,identity:runner.status().identity,...(packageDigest===undefined?{}:{packageDigest}),...extra});
       // v2: a Claude review whose host died mid-call is abandoned here when the process
       // table proves its reviewer gone; the ordinary redispatch below then takes the round.
       // A reviewer that outlived its host is waited for, within a limit; every poll repeats
       // the full check, so nothing is abandoned on an older answer. A spent round is not waited for,
       // and a driver that went away ends the wait: no reviewer is dispatched for nobody.
+      if(stopRequested())return stopped();
       let abandonAuto=runner.autoAbandonReview?.()??null;
       if(abandonAuto?.code==='review_process_alive'&&runner.status().reviewAutoAbandonable===true){
         const {limitMs,pollMs}=REVIEW_EXIT_WAIT,deadline=Date.now()+limitMs,minutes=Math.round(limitMs/60000);
@@ -561,6 +567,7 @@ export function createCmAiConversationEntry(options) {
         while(abandonAuto?.code==='review_process_alive'&&Date.now()<deadline){
           await new Promise(resolve=>setTimeout(resolve,pollMs));
           if(hostPeerGone())break;
+          if(stopRequested())return stopped();
           notCancelled();abandonAuto=runner.autoAbandonReview()??null;
         }
         if(limitMs>0&&abandonAuto?.code==='review_process_alive'&&Date.now()>=deadline)
@@ -586,6 +593,7 @@ export function createCmAiConversationEntry(options) {
         result=await call('qa',result.packageDigest);
         policySkip=result.qaSkippedByPolicy??null;
         if(result.outcome==='recorded'&&result.code==='qa_triggered'&&qaExecutor!==null){
+          if(stopRequested())return stopped();
           // The host is constructed before N5 marks the task complete. Freeze the
           // execution plan only now, then retain it throughout this invocation.
           if(qaExecutor.prepare){

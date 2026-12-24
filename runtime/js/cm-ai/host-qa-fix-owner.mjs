@@ -10,6 +10,7 @@ import {bindQaFixDefinition} from './qa-fix-definition.mjs';
 import {digest,id,json,need,shape,validIdentity,hex} from './effect-contract.mjs';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {EXECUTOR_REASON_CODES} from '../executor-version.mjs';
+import {STOP_CODE,stopReason,stopRequested} from '../stop-flag.mjs';
 import {readFixControlTarget,CONTROL_FIX_RECOVERY_OPERATIONS} from './control-policy.mjs';
 
 // Q23: the child's recovery operations, each with the original cm-fix flag the
@@ -150,6 +151,8 @@ export function createQaFixOwnerHost({parent,reopenParent,hostContextId,parentHo
         // that successful incomplete exit without reading a closed store.
         if(actionResult?.observationRunEnded===true||actionResult?.escalationRunEnded===true)
           return json({outcome:'blocked',code:'qa_fix_incomplete',fixStage:actionResult.stage,actionResult},12*1024*1024);
+        if(actionResult?.code===STOP_CODE)
+          return json({outcome:'awaiting',code:STOP_CODE,fixStage:actionResult.stage,reason:actionResult.reason});
         const observed=child.status();
         result=observed.stage==='completed'&&observed.completionEligible===true
           ?json({outcome:'verified',code:'qa_fix_completed',evidence:child.completionEvidence()},12*1024*1024)
@@ -194,6 +197,8 @@ export function createQaFixOwnerHost({parent,reopenParent,hostContextId,parentHo
           const result=await dispatch.handle(request);
           if(result.code!=='qa_failed'||result.fixHandoff?.status!=='dispatch_required'||epoch!==cancellationEpoch)return result;
           need(round<2,'qa_round_invalid');
+          // The failed QA is recorded; its repair is a step of its own and has not been opened.
+          if(stopRequested())return json({...result,outcome:'awaiting',code:STOP_CODE,reason:stopReason()});
           const repaired=await dispatch.handle({version:1,requestId:request.requestId,operation:'fix_run',
             identity:result.identity,packageDigest:result.packageDigest,testRunId:result.fixHandoff.source.testRunId});
           if(repaired.code!=='qa_fix_completed'||!repaired.accepted||epoch!==cancellationEpoch)return repaired;
