@@ -974,6 +974,9 @@ test('qa:"external" single task: the fifth task without QA skips by policy and h
   policySkipped(out,['five_tasks_without_qa']);
   assert.deepEqual([out.result.state,out.result.code,out.result.pendingAction],['fixture_completed','context_refreshed','start_next_task']);
   assert.equal(out.result.nextTask.id,'T-999');
+  // The project is unfinished, so no run_done follows: the time bill comes with the hand-over, once.
+  assert.match(out.stderr,/本运行收尾：.*\n\[drive\] 耗时｜准备与读规则：无记录\n\[drive\] 耗时｜写代码与跑检查：.*\n\[drive\] 耗时｜审查与打回返工：.*审查调用返回 1 次/);
+  assert.equal(out.stderr.match(/耗时｜准备与读规则/g).length,1);
   // Mid-feature the summary shows the same policy skip; the feature is simply not finished.
   assert.deepEqual([out.result.completion.feature.qa.byPolicy,out.result.completion.feature.status],['external','pending']);
   assert.deepEqual(out.qa.map(row=>[row.task,row.status,row.reason]),[['T-005','skipped','external_qa:five_tasks_without_qa']]);

@@ -280,7 +280,7 @@ provider 开发进程为 `process_cleanup_failed`，检查/QA 命令为 `cleanup
 
 ## 放弃审查调用与 effect
 
-**v2 在途 Claude 审查先直接 `advance`：**宿主在审查途中退出、调用没有结果时，`status` 带 `reviewAutoAbandonable:true`、驾驶员「下一步」为继续；`advance` 自己核对进程表、代码和规格，没有残留的 CM 审查进程且内容没变就自动作废（记录 `reason` 以 `auto:` 开头）并重派本轮审查，占每轮 2 次无结论重派的一次，结果带 `reviewAbandonAuto.abandoned:true`（批次另带 `reviewAbandonAutoTasks` 任务名单），不用问用户。`abandoned:false` 时按它的 `code`、`reason` 处理：`review_process_alive` 等该进程退出后再 `advance`；`package_mismatch`、`spec_drift` 是代码或规格在中断后变了，还原后再 `advance`；`review_abandon_budget_exhausted` 按结果的 `reason` 处理；其余走下面的人工放弃。不自动处理：Codex 审查；开发、检查、完成中途退出（`abandon_effect`）；结果已进存档但检查点没写；旧协议运行；批次里两个及以上任务同组并行的成员。
+**v2 在途 Claude 审查先直接 `advance`：**宿主在审查途中退出、调用没有结果时，`status` 带 `reviewAutoAbandonable:true`、驾驶员「下一步」为继续；`advance` 自己核对进程表、代码和规格，没有残留的 CM 审查进程且内容没变就自动作废（记录 `reason` 以 `auto:` 开头）并重派本轮审查，占每轮 2 次无结论重派的一次，结果带 `reviewAbandonAuto.abandoned:true`（批次另带 `reviewAbandonAutoTasks` 任务名单），不用问用户。审查进程还在时 `advance` 自己最多等 5 分钟，期间不要中断它。`abandoned:false` 时按它的 `code`、`reason` 处理：`review_process_alive` 是等满 5 分钟仍未退出，等该进程退出后再 `advance`；`package_mismatch`、`spec_drift` 是代码或规格在中断后变了，还原后再 `advance`；`review_abandon_budget_exhausted` 按结果的 `reason` 处理；其余走下面的人工放弃。不自动处理：Codex 审查；开发、检查、完成中途退出（`abandon_effect`）；结果已进存档但检查点没写；旧协议运行；批次里两个及以上任务同组并行的成员。
 
 **v2 人工放弃：**下面两类放弃都先确认原 host/写入/相关进程已停止，再用相同策略 resume。`abandon_review` 与 `abandon_effect` 请求均为 version 2，携带当次 status 的固定完整 `expectedControl` 和单行 reason；成功后普通 `advance/complete` 按真实状态继续，不另加按轮审查旗标。已登记 Review 不用 effect 放弃；已写 task-commit-intent 仍只用原 complete 恢复。批次成员的支持见文末。次数用完后按下文「已审交接后的任务重跑」的 v2 段核对能否重开。
 

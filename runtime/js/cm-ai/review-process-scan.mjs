@@ -15,6 +15,11 @@ export const CLAUDE_REVIEW_SIGNATURE=Object.freeze(['--no-session-persistence','
 // v2 运行的 advance 自动作废在途审查时写进存档的固定原因（task-runner#autoAbandonReview）。
 export const AUTO_ABANDON_REASON='auto: 宿主在审查途中退出；进程表未见 CM 审查进程，自动作废这次无结果的审查调用';
 
+// 只有宿主被杀时，审查进程自成一组、会再活一会儿（2026-12-24 Wue 副本实跑：约 20 秒后自己退出）。
+// advance 自己等它退出再作废重派，不让人掐时间重试。上限按 Wue 137 次真实审查定：九成在 197 秒内。
+// 不冻结成常量，只为让测试缩短等待。
+export const REVIEW_EXIT_WAIT={limitMs:300000,pollMs:3000};
+
 // 返回 {status:'none'|'present'|'unknown', matches}
 export function scanClaudeReviewProcesses({platform=process.platform,run=spawnSync,self=process.pid}={}){
   if(platform==='win32')return {status:'unknown',matches:0};

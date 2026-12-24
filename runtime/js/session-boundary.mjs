@@ -66,6 +66,13 @@ export function cmAiSessionBoundary(result,{specsDir,feature,identity,write=writ
   return [block,...summary,...(summary.length?closeoutTimeLines({specs:specsDir,runId:identity?.runId}):[])].join('\n');
 }
 
+// 任务完成、转去下一个任务时的耗时账单：项目还有未完成任务的运行停在这里，走不到 run_done
+// （2026-12-24 Wue：近一个月 78 个运行没有一个到 run_done，账单从没出现过）。
+export function cmAiTaskTimeLines(result,{specsDir,identity}={}){
+  return result?.workflow==='cm-ai'&&result.state==='fixture_completed'&&result.pendingAction==='start_next_task'
+    ?closeoutTimeLines({specs:specsDir,runId:identity?.runId}):[];
+}
+
 export function cmFixSessionBoundary(result,operation,{archive,runId,write=writeHandoff}={}){
   if(operation==='status')return null;
   if(result?.stage!=='completed'||result?.completionEligible!==true)return null;

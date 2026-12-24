@@ -68,7 +68,7 @@ import {developmentRetryable,reviewInputTooLong} from '../runtime/js/cm-ai/cm-ai
 import {stderr,stop,readJson,loadPlanFile,requireFields,preflightAnswers,driveHost,planCheckTimeout,planCheckConcurrency} from '../runtime/js/cm-ai/drive-core.mjs';
 import {runPlanChecks} from '../runtime/js/cm-ai/drive-checks.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
-import {cmAiSessionBoundary} from '../runtime/js/session-boundary.mjs';
+import {cmAiSessionBoundary,cmAiTaskTimeLines} from '../runtime/js/session-boundary.mjs';
 import {printHandoff} from '../runtime/js/session-handoff.mjs';
 import {attemptAnswerName,inspectDriverBootstrap,readBootstrapRulesAnswers,createBootstrapRulesResponder} from '../runtime/js/cm-ai/drive-bootstrap.mjs';
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';
@@ -1130,6 +1130,7 @@ async function main(){
   driveHost({host:HOST,args:[...buildCmAiDriveHostArgs(plan,permissions,config,loaded.control?.file),...(loaded.holdRevision?['--hold-revision']:[])],cwd:definition.codeProject,operation,request,
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
+    taskTimes:result=>cmAiTaskTimeLines(result,{specsDir:definition.specsDir,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
     nextStep:(row,{operation:sent,exitCode})=>{
       const options={surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)};
