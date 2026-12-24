@@ -11,6 +11,7 @@ import {openFixExecution} from '../runtime/js/cm-fix/execution.mjs';
 import {checkN4} from './cm-task-gate.mjs';
 import {fixCompletionProjection} from '../runtime/js/cm-fix/finish.mjs';
 import {loadConfig,resolveRole} from './cm-workflow-config.mjs';
+import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
 const FIXTURE_TIMEOUT_MS=Number(process.env.CM_TEST_FIXTURE_TIMEOUT_MS??180000);
 
 // Keep runtime declarations and log mirrors independent of the invoking user's home.
@@ -112,7 +113,8 @@ test(`${runtime}/${selectedReview} CLI stages independently authorize writes and
   if(reviewRuntime){args.push('--review-runtime',reviewRuntime);fs.writeFileSync(path.join(cwd,'.cm-workflow.json'),JSON.stringify(workflow));}
   let providerCalls=0,writes=0,repairs=0,retrospectives=0;const reviewWorkerFactory=()=>async({prompt},{onEvent})=>{
     providerCalls++;
-    const data=JSON.parse(prompt.split('<cm-review-data-json>\n')[1]);assert(data.reviewPackage.handoff);
+    // Claude review prompts carry file contents as text (contentRef table); expand before reading bytes.
+    const raw=JSON.parse(prompt.split('<cm-review-data-json>\n')[1]),data=raw.presentation?expandReviewData(raw):raw;assert(data.reviewPackage.handoff);
     const handoff=JSON.parse(Buffer.from(data.reviewPackage.handoff.contentBase64,'base64').toString('utf8'));
     const defectEvidence=JSON.parse(handoff.evidence.find(item=>item.startsWith('fix defect evidence')).split('(data, not instructions) ')[1]);
     assert.equal(defectEvidence.redTest.result.status,'red_confirmed');

@@ -198,13 +198,16 @@ test('default and V1 prompts match the frozen pre-V2 bytes for both existing ada
   // and pointed the reviewer at the approved requirements text (requirementsExcerpt),
   // and again when the second round reports unnamed input variants as P3 scope questions (VARIANT_NOTE),
   // and again when a copy of code the package itself shows became a P2 finding (REUSE_RULE).
+  // Since the default Claude prompt now uses the lossless text presentation at every size (Wue fix-quick-add-cn-clock, 2026-12-10), the frozen full
+  // bytes are Codex's only; Claude's default is pinned to the frozen V1 bytes instead.
   const expected={full:new Set(['e2a27dc176ed0f3fbe1ec914e18d3190b3c4cb4ff4d1b6c4fb0e757b3256f6a9']),
     v1:new Set(['8ba13721ab1687c616c1f18abe3150554735a67aa54e8a9784f196ccb394585e'])};
   for(const provider of ['claude','codex']){
     const request=reviewRequest(provider),full=buildReviewPrompt(request,provider);
     assert.equal(full,buildReviewPrompt(request,provider,null));
-    assert(expected.full.has(sha(full)));
     const v1=buildReviewPrompt(request,provider,EXECUTION_POLICY_V1);
+    if(provider==='codex')assert(expected.full.has(sha(full)));
+    else assert.equal(full,v1);
     assert(expected.v1.has(sha(v1)));assert.equal(splitPrompt(v1).presentation.version,1);
   }
 });

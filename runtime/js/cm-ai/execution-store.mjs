@@ -8,7 +8,7 @@ const sqlite=()=>process.getBuiltinModule('node:sqlite');
 import { need,shape,id,hex,json,digest,freeze,JOURNAL_PAYLOAD_LIMIT } from './effect-contract.mjs';
 import { isSupportedExecutionPlatform } from './execution-platform.mjs';
 import { MiB,STATE_LIMIT,PHYSICAL_LIMIT } from './execution-store-limits.mjs';
-import {fixJournalWorkflow,journalPhysicalLimit,packFixJournalPayload,packFixJournalState,unpackFixJournalState} from './review-presentation.mjs';
+import {fixJournalWorkflow,packFixJournalPayload,packFixJournalState,unpackFixJournalState} from './review-presentation.mjs';
 import {createdByRecord,assertResumable,storeStateKeys,executorRelease,EXECUTOR_REASON_CODES} from '../executor-version.mjs';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
 
@@ -65,7 +65,7 @@ function validateState(raw,options) {
     shape(r,['version','seq','id','kind','payload','previousDigest','digest']);
     need(r.version===1,'store_version');need(r.seq===index+1 && r.previousDigest===previous,'store_corrupt');
     id(r.id);need(!ids.has(r.id) && kinds.has(r.kind),'store_corrupt');ids.add(r.id);
-    need(Buffer.byteLength(JSON.stringify(packFixJournalPayload(r.payload,{workflow:fixJournalWorkflow(v)})))<=journalPhysicalLimit(v),'limit_exceeded');
+    need(Buffer.byteLength(JSON.stringify(packFixJournalPayload(r.payload,{workflow:fixJournalWorkflow(v)})))<=JOURNAL_PAYLOAD_LIMIT,'limit_exceeded');
     const {digest:checksum,...data}=r;hex(checksum);need(digest(data)===checksum,'store_corrupt');previous=checksum;
   }
   const {revision,...data}=v;hex(revision);need(digest(data)===revision,'store_corrupt');return v;
@@ -270,7 +270,7 @@ export function openExecutionStore(input) {
       const v=json(input,10*MiB);shape(v,['id','kind','payload','expectedRevision']);
       id(v.id);hex(v.expectedRevision);need(kinds.has(v.kind));
       const current=snapshot(),physicalPayload=packFixJournalPayload(v.payload,{workflow:fixJournalWorkflow(current)});
-      need(Buffer.byteLength(JSON.stringify({...v,payload:physicalPayload}))<=journalPhysicalLimit(current)+1024,'limit_exceeded');
+      need(Buffer.byteLength(JSON.stringify({...v,payload:physicalPayload}))<=JOURNAL_PAYLOAD_LIMIT+1024,'limit_exceeded');
       const existing=current.records.find(r=>r.id===v.id);
       if(existing){need(existing.kind===v.kind && digest(existing.payload)===digest(v.payload),'record_conflict');return current;}
       need(v.expectedRevision===current.revision,'revision_mismatch');
@@ -281,7 +281,7 @@ export function openExecutionStore(input) {
       const next=validateState(seal({...data,records:[...current.records,{...record,digest:digest(record)}]}),options);
       const {storageEncoding,...physicalData}=physicalState;
       const encodedSequences=[...(storageEncoding?.records??[]),
-        // cm-fix 的物理压缩门槛固定 1 MiB（review-presentation PAYLOAD_LIMIT），与记录上限无关：
+        // cm-fix 的压缩门槛固定 1 MiB（review-presentation PAYLOAD_LIMIT），与记录上限无关（压缩后可到记录上限）：
         // 记录上限放大后仍按 1 MiB 打标记，否则压缩过的记录读回时不会解码
         // 只有 cm-fix 运行的载荷会被压缩；普通运行的大记录原样存，打了标记读回时会被当成损坏
         ...(fixJournalWorkflow(current)&&Buffer.byteLength(JSON.stringify(v.payload))>MiB?[record.seq]:[])];
