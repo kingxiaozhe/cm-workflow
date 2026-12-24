@@ -6,6 +6,7 @@ import {spawn} from 'node:child_process';
 import readline from 'node:readline';
 import {diagnosticReason} from './diagnostic-reason.mjs';
 import {guidanceText,completionLines,reviewAbandonAutoLine} from './operator-guidance.mjs';
+import {STOP_CODE,stopReason,stopRequested,stopsOperation} from '../stop-flag.mjs';
 import {applyRateLimitResume,nextRateLimitRetry,rateLimitedReview,rateLimitRetriesDone,RATE_LIMIT_RETRY_ENV,RATE_LIMIT_EXPECTED_ENV,
   RATE_LIMIT_PLAN_DIGEST_ENV,planFileFromArgv,planDigest,digestBytes,expectedReviewStop,readExpectedReviewStop} from './drive-rate-limit.mjs';
 
@@ -42,6 +43,8 @@ export function loadPlanFile({argv=process.argv.slice(2),name,known}){
   const operation=argv.find((arg,index)=>index!==at&&index!==at+1&&!arg.startsWith('--'));
   if(at===-1||!argv[at+1]||!operation)stop(2,`用法: ${name} --plan PLAN.json <operation>`);
   if(!known.has(operation))stop(2,`不认识的步骤 ${operation}；宿主支持的见 ${name.replace('-drive','-host')} --help`);
+  // Before the PLAN or any preflight: a stopped machine spends nothing on a step it will not take.
+  if(stopsOperation(operation))stop(2,stopReason());
   const planPath=path.resolve(argv[at+1]),base=path.dirname(planPath);
   let plan,bytes;
   try{bytes=fs.readFileSync(planPath);plan=JSON.parse(bytes.toString('utf8'));}
@@ -164,7 +167,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   // A re-run proves it wrote its own verdict through a marker file; a re-run that
   // stops before reaching driveHost (preflight stop) leaves none, and then this
   // process writes the verdict for it.
-  let printedRow=null,delegatedRetry=false;
+  let printedRow=null,delegatedRetry=false,stoppedRetry=false;
   const retryMark=path.join(os.tmpdir(),`cm-next-step-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const markVerdictWritten=()=>{const mark=process.env[NEXT_STEP_MARK_ENV];if(mark)try{fs.writeFileSync(mark,'1');}catch{}};
   if(typeof nextStep==='function')process.once('exit',code=>{
@@ -173,7 +176,7 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
       if(reRunWrote){markVerdictWritten();return;}
     }
     let verdict=null;
-    try{verdict=nextStep(printedRow,{operation,exitCode:deliberateStop?2:code});}catch{verdict='[drive] 下一步：需要你｜下一步判定失败，按上面的结果和恢复指引核对。向用户说明并等待回答，不要自行恢复。';}
+    try{verdict=nextStep(stoppedRetry?{error:{code:STOP_CODE}}:printedRow,{operation,exitCode:deliberateStop?2:code});}catch{verdict='[drive] 下一步：需要你｜下一步判定失败，按上面的结果和恢复指引核对。向用户说明并等待回答，不要自行恢复。';}
     // Host stderr may end mid-line; the verdict must start its own line.
     if(typeof verdict==='string'&&verdict)try{fs.writeSync(2,(hostStderrOpenLine?'\n':'')+verdict+'\n');markVerdictWritten();}catch{}
   });
@@ -195,7 +198,8 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
     catch{stderr('完成摘要显示失败；业务结果不受影响');}
     if(typeof taskTimes==='function')try{for(const line of taskTimes(row.result))stderr(line);}catch{}
     if(row.result?.stage)stderr(`stage = ${row.result.stage}`);
-    if(row.error)stderr(`宿主拒绝：${row.error.code}（真实原因和位置在上面 [host] 那行 diagnostic 里）`);
+    if(row.error?.code===STOP_CODE)stderr(stopReason());
+    else if(row.error)stderr(`宿主拒绝：${row.error.code}（真实原因和位置在上面 [host] 那行 diagnostic 里）`);
   };
   // A host failure after the result was chosen for a retry: show it as usual.
   const releaseRetry=()=>{printFinal(finalRow);retry=null;};
@@ -222,6 +226,14 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
         return fields?sendNotice(fields,mod):null;}).catch(()=>{});
     };
     setTimeout(()=>{
+      // A re-run would only be refused, and its parent would then print no result at all.
+      if(stopRequested()){
+        stoppedRetry=true;stderr(`审查限流等待结束，没有自动重派：${stopReason()}；下面是限流时的原结果`);
+        printFinal(finalRow);process.exitCode=hostResponseFailed(finalRow)?1:0;
+        import('../notify.mjs').then(({driveAttentionKey,cancelPendingNotice})=>{
+          const key=driveAttentionKey({host,cwd,args,operation});return key?cancelPendingNotice(key):null;}).catch(()=>{});
+        return;
+      }
       if(!frozenPlan||!expected||planDigest(planFile)!==frozenPlan){giveUp('PLAN 文件在等待期间被改过或读不了');return;}
       stderr(`审查限流等待结束，按等待时那次限流重派这一次审查（第 ${pending.attempt}/${pending.max} 次）；运行已变时宿主不派发任何操作`);
       let child;

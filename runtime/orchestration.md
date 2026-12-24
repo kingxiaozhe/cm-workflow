@@ -11,6 +11,13 @@ This contract governs `cm-ai`, `cm-fix`, and `cm-refactor` when they execute wor
   reconstructable cross-project mirror. It helps operators inspect many runs,
   but it never overrides the specs-local artifacts.
 
+## Stop switch
+
+When the user asks to stop everything, run `node {CM_WORKFLOW_ROOT}/scripts/cm-stop.mjs on`: every cm workflow on this
+machine finishes its current step and starts no other. On `stop_flag`, or a driver line saying 急停开关开着, stop and
+tell the user. Never lift the switch or delete `STOP.flag` on your own; only the user's explicit words do
+(`cm-stop.mjs off --response "<their words>"`), then repeat the same operation. It does not replace `cancel`.
+
 ## Project role routing
 
 An optional project `.cm-workflow.yml`/`.yaml`/`.json` is loaded through

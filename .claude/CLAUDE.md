@@ -46,6 +46,7 @@ macOS/Linux 的历史 `/cm:*` 别名包装。
 
 - 运行时声明：`$cm-runtime` 先查看并默认保留，主动修改才进入预设向导；高级模型入口只读说明。`show|preview <preset>|set <preset>|set --user <preset>|unset --user`；向导确认要输入随机 8 位确认码，`set --expect-preview <sha256>` 拒绝过期预览。项目 > `~/.cm-workflow/runtimes.yml` > 未声明；只影响新 run。安装器可跳过配置且默认保留，`--yes` / `-Yes` 或非 TTY 跳过。
 - 提醒渠道：`$cm-notify` / `/cm:notify` 查看、`bark|pushplus` 切换（目标密钥可解析才生效，否则不改文件）、`test`、`off`；托管发送器复制到 `<CM_WORKFLOW_HOME>/notify/cm-notify-send.mjs`，自定义命令需 `--replace-custom`。密钥只由用户填文件，不读出、不显示。定点测试 `node --test scripts/cm-notify-command.test.mjs scripts/cm-notify.test.mjs`。
+- 急停：`node scripts/cm-stop.mjs [status]|on [--reason TEXT]|off --response TEXT`；标记文件 `<CM_WORKFLOW_HOME>/STOP.flag`，各驾驶员、共用宿主传输、cm-ai 阶段间和批次任务间都读它，不写运行存档。定点测试 `CM_AI_REVIEW_ACCOUNTING=off node --test scripts/cm-stop.test.mjs`。
 - 离线基准：`node benchmarks/bench.mjs verify-fixtures|prepare|score|report`；自检 `node --test scripts/cm-bench-fixtures.test.mjs`。
 - 写入护栏（可选，默认不启用）：`node scripts/cm-pretool-guard.mjs status|enable|disable|lease|print-antigravity`；账本常驻拦写，范围／只读只在有租约时生效，出错即放行。用法与漏报见 `docs/installation.md`；定点测试 `node --test scripts/cm-pretool-guard.test.mjs`。
 - 外部模型：`node scripts/cm-model-setup.mjs configure --provider codex|claude`，一组模型／可选强度；`--external-models` 显式启用，宿主不切模型，恢复只读原快照，未知调用不重派。范围及回滚见 `docs/external-models.md`。

@@ -336,6 +336,7 @@
   "cm-standing-initial-approval.test.mjs": 2.6,
   "cm-start-check.test.mjs": 11,
   "cm-statusline.test.mjs": 0.7,
+  "cm-stop.test.mjs": 110,
   "cm-task-gate-correction.test.mjs": 1.5,
   "cm-task-gate.test.mjs": 8.6,
   "cm-task-id-grammar.test.mjs": 0.4,
