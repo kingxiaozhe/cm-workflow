@@ -15,6 +15,8 @@ import {isExternalQaSkip,externalQaTriggers} from './qa-external-policy.mjs';
 import {policySkipVerifierFor} from './qa-external-evidence.mjs';
 import {REVIEWED_HANDOFF_HINT} from './host-handoff.mjs';
 import {validStderrTail} from './review-stderr-tail.mjs';
+import {REVIEW_EXIT_WAIT} from './review-process-scan.mjs';
+import {hostPeerGone} from './host-stage-observer.mjs';
 import {readHostQaFixHandoff} from './host-qa-fix.mjs';
 import {readCloseoutPolicy,readCloseoutReport,closeoutSummary} from './knowledge-closeout.mjs';
 import {digest,freeze,hex,id,json,need,shape,text,validIdentity} from './effect-contract.mjs';
@@ -549,7 +551,21 @@ export function createCmAiConversationEntry(options) {
         requestId:operation.requestId,identity:runner.status().identity,...(packageDigest===undefined?{}:{packageDigest}),...extra});
       // v2: a Claude review whose host died mid-call is abandoned here when the process
       // table proves its reviewer gone; the ordinary redispatch below then takes the round.
-      const abandonAuto=runner.autoAbandonReview?.()??null;
+      // A reviewer that outlived its host is waited for, within a limit; every poll repeats
+      // the full check, so nothing is abandoned on an older answer. A spent round is not waited for,
+      // and a driver that went away ends the wait: no reviewer is dispatched for nobody.
+      let abandonAuto=runner.autoAbandonReview?.()??null;
+      if(abandonAuto?.code==='review_process_alive'&&runner.status().reviewAutoAbandonable===true){
+        const {limitMs,pollMs}=REVIEW_EXIT_WAIT,deadline=Date.now()+limitMs,minutes=Math.round(limitMs/60000);
+        if(limitMs>0)try{process.stderr.write(`上次的审查进程还没退出，等它结束后自动重新审查，最多等 ${minutes} 分钟。\n`);}catch{}
+        while(abandonAuto?.code==='review_process_alive'&&Date.now()<deadline){
+          await new Promise(resolve=>setTimeout(resolve,pollMs));
+          if(hostPeerGone())break;
+          notCancelled();abandonAuto=runner.autoAbandonReview()??null;
+        }
+        if(limitMs>0&&abandonAuto?.code==='review_process_alive'&&Date.now()>=deadline)
+          abandonAuto=freeze({...abandonAuto,reason:`已自动等了 ${minutes} 分钟。${abandonAuto.reason}`});
+      }
       if(abandonAuto!==null)notes.reviewAbandonAuto=abandonAuto;
       let result=await call('status');
       for(let round=identity.attempt;round<=2;round++){

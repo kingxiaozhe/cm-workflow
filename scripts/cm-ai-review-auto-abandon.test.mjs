@@ -6,11 +6,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {PassThrough} from 'node:stream';
+import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {openControlRun} from './cm-ai-run.mjs';
 import {createCmAiBatch,batchTaskRunId,batchMemberResult} from './cm-ai-batch-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
 import {readRunnerHistory} from '../runtime/js/cm-ai/durable-runner-state.mjs';
-import {CLAUDE_REVIEW_SIGNATURE,AUTO_ABANDON_REASON} from '../runtime/js/cm-ai/review-process-scan.mjs';
+import {CLAUDE_REVIEW_SIGNATURE,AUTO_ABANDON_REASON,REVIEW_EXIT_WAIT} from '../runtime/js/cm-ai/review-process-scan.mjs';
 import {operatorGuidance,guidanceText,reviewAbandonAutoLine} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {cmAiNextStep} from '../runtime/js/cm-ai/drive-next-step.mjs';
 import {createHostQaDecisionProvider} from '../runtime/js/cm-ai/host-qa-policy.mjs';
@@ -20,6 +22,8 @@ import {learning} from './cm-ai-answer-gap-fixture.mjs';
 import {isSupportedExecutionPlatform} from '../runtime/js/cm-ai/execution-platform.mjs';
 
 const skip=!isSupportedExecutionPlatform()||process.platform==='win32';
+// 本文件默认不等旧审查退出（真实上限 5 分钟）；要测等待的用例自己调。
+const realWait={...REVIEW_EXIT_WAIT};REVIEW_EXIT_WAIT.limitMs=0;
 const policy={version:2,development:'conversation',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
 
 // PATH 里放一个假的 ps：输出由 state 决定，每次调用记一行。
@@ -125,6 +129,60 @@ test(`${name}：advance 不作废、不改存档，结果和提示写明原因�
   assert.match(next(result,'advance'),/需要你｜/);
   ps.none();const [again]=await session(f,'resume',{},[['advance']]);
   assert.equal(again.state,'fixture_completed',JSON.stringify(again));assert.equal(again.reviewAbandonAuto.abandoned,true);
+});
+
+// 等待旧审查退出：每次轮询都重做整套核对。
+const waiting=(t,limitMs)=>{Object.assign(REVIEW_EXIT_WAIT,{limitMs,pollMs:20});t.after(()=>Object.assign(REVIEW_EXIT_WAIT,{...realWait,limitMs:0}));};
+const heard=async run=>{const write=process.stderr.write,lines=[];process.stderr.write=(text,...rest)=>{lines.push(String(text));return write.call(process.stderr,text,...rest);};
+  try{return {value:await run(),text:lines.join('')};}finally{process.stderr.write=write;}};
+const polled=async(ps,count)=>{for(let n=0;n<2000&&ps.calls()<count;n++)await new Promise(resolve=>setTimeout(resolve,5));assert(ps.calls()>=count,'没有等到轮询');};
+test('等待期间驾驶员断开：立刻停止等待，旧审查退出后也不作废、不派新审查',{skip},async t=>{
+  const {f,ps}=await killed(t);ps.present();waiting(t,60000);
+  const before=records(f),reviews=f.calls.review,run=await openControlRun(definition(f),'resume',execution(f)),input=new PassThrough(),output=new PassThrough();output.resume();
+  try{
+    const served=serveCmAiHost({host:run.controlHost,input,output,errorOutput:new PassThrough().resume(),heartbeat:false});
+    input.write(JSON.stringify({version:2,requestId:'gone-1',operation:'advance',identity:identity(1)})+'\n');
+    await polled(ps,2);input.end();await new Promise(resolve=>setTimeout(resolve,10));ps.none();await served;
+  }finally{run.close();}
+  assert.equal(f.calls.review,reviews);assert.equal(abandonedRows(f).length,0);assert.deepEqual(records(f),before);
+});
+test('旧审查进程还活着：advance 自己等它退出，再作废并重派，不用人重试',{skip},async t=>{
+  assert.deepEqual(realWait,{limitMs:300000,pollMs:3000});
+  const {f,ps}=await killed(t);ps.present();waiting(t,60000);
+  const gone=setInterval(()=>{if(ps.calls()>=4)ps.none();},5);t.after(()=>clearInterval(gone));
+  const {value:[result],text}=await heard(()=>session(f,'resume',{},[['advance']]));
+  assert.equal(result.state,'fixture_completed',JSON.stringify(result));assert.equal(result.reviewAbandonAuto.abandoned,true);
+  assert(ps.calls()>=4);assert.equal(abandonedRows(f).length,1);assert.equal(text.match(/上次的审查进程还没退出/g).length,1);
+});
+test('旧审查进程一直不退出：等满上限后停下，不作废、不改存档，写明等过多久',{skip},async t=>{
+  const {f,ps}=await killed(t);ps.present();waiting(t,150);
+  const before=records(f),[result]=await session(f,'resume',{},[['advance']]);
+  assert.equal(result.state,'unknown',JSON.stringify(result));assert.equal(result.reviewAbandonAuto.code,'review_process_alive');
+  assert.match(result.reviewAbandonAuto.reason,/^已自动等了 \d+ 分钟。进程表里还有 1 个.*重试 advance。$/);
+  assert.match(guidanceText(result),/已自动等了/);assert(ps.calls()>2);assert.deepEqual(records(f),before);
+});
+test('等待期间取消或代码变了：都不作废、不派新审查',{skip},async t=>{
+  for(const change of ['cancel','code']){
+    const {f,ps}=await killed(t);ps.present();waiting(t,60000);
+    const before=records(f),reviews=f.calls.review,run=await openControlRun(definition(f),'resume',execution(f));
+    try{
+      const send=operation=>run.controlHost.handle({version:2,requestId:`wait-${++serial}`,operation,identity:identity(1)});
+      const pending=send('advance');await polled(ps,2);
+      if(change==='cancel')await send('cancel');
+      else{fs.writeFileSync(path.join(f.codeProject,'a.mjs'),'edited while waiting\n');}
+      ps.none();const result=await pending;
+      if(change==='cancel'){assert.equal(result.code,'cancelled',JSON.stringify(result));assert.match(next(result,'advance'),/需要你｜/);}
+      else assert.equal(result.reviewAbandonAuto?.code,'package_mismatch',JSON.stringify(result));
+    }finally{run.close();}
+    assert.equal(abandonedRows(f).length,0,change);assert.equal(f.calls.review,reviews);assert.deepEqual(records(f),before);
+  }
+});
+test('本轮重派已用满：旧进程还在也不白等',{skip},async t=>{
+  const {f,ps}=await killed(t);
+  for(let round=0;round<2;round++){await session(f,'resume',{died:'started'},[['advance']]);bury(f);}
+  assert.equal(abandonedRows(f).length,2);ps.present();waiting(t,60000);const calls=ps.calls();
+  const {value:[result],text}=await heard(()=>session(f,'resume',{},[['advance']]));
+  assert.equal(result.reviewAbandonAuto?.abandoned,false,JSON.stringify(result));assert(ps.calls()-calls<=2);assert.doesNotMatch(text,/最多等/);
 });
 
 test('Codex 审查方：advance 与现状一致，不查进程表、不带新字段、不改存档',{skip},async t=>{

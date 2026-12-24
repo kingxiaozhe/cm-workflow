@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {cmAiSessionBoundary,cmFixSessionBoundary,openTasks} from '../runtime/js/session-boundary.mjs';
+import {cmAiSessionBoundary,cmAiTaskTimeLines,cmFixSessionBoundary,openTasks} from '../runtime/js/session-boundary.mjs';
 import {withHostProgress} from '../runtime/js/cm-ai/host-progress.mjs';
 import {closeoutTimeLines} from '../runtime/js/run-analysis.mjs';
 import {handoffPath,printHandoff,readHandoff,writeHandoff} from '../runtime/js/session-handoff.mjs';
@@ -195,6 +195,15 @@ test('closeout appends three time lines: preparation is not recorded, rework is 
     '耗时｜审查与打回返工：1 小时 18 分（审查调用返回 2 次；含会话停下等人的时间）；QA 和收尾不在这三行内']);
   assert.match(shown.at(-4),/^本运行收尾：/,'the bill follows the completion summary');
   assert.deepEqual(fs.readFileSync(path.join(root,LOG)),before);assert.deepEqual(fs.readdirSync(root).sort(),['1.slug',LOG].sort());
+});
+
+test('a finished task that hands over to the next one shows the same bill; other stops show none',t=>{
+  const root=specs(t);writeLog(root,reworked);
+  const done={workflow:'cm-ai',state:'fixture_completed',code:'context_refreshed',pendingAction:'start_next_task'},times=result=>cmAiTaskTimeLines(result,{specsDir:root,identity});
+  assert.deepEqual(times(done),closeoutTimeLines({specs:root,runId:'run-7'}));assert.equal(times(done).length,3);
+  for(const other of [{...done,pendingAction:'finish'},{...done,pendingAction:'context_refresh'},{...done,state:'run_done'},{...done,workflow:'cm-ai-batch'},null])
+    assert.deepEqual(times(other),[]);
+  assert.equal(cmAiSessionBoundary(done,{specsDir:root,feature:'1.slug',identity}),null);
 });
 
 test('a part without timed steps says so; steps without both times are counted, never estimated',t=>{

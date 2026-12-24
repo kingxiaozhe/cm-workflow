@@ -12,9 +12,11 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {writeHandoff,writeReview} from './fixtures/native-gate-fixture.mjs';
 import {acquireExternalRunGuard} from '../runtime/js/cm-ai/external-run-guard.mjs';
 import {memberSupersedeAdmitted} from './cm-ai-batch-run.mjs';
-import {CLAUDE_REVIEW_SIGNATURE,AUTO_ABANDON_REASON} from '../runtime/js/cm-ai/review-process-scan.mjs';
+import {CLAUDE_REVIEW_SIGNATURE,AUTO_ABANDON_REASON,REVIEW_EXIT_WAIT} from '../runtime/js/cm-ai/review-process-scan.mjs';
 import {guidanceText} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {createCmAiConversationEntry} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
+// 真实上限 5 分钟；等待行为由 cm-ai-review-auto-abandon.test.mjs 测。
+REVIEW_EXIT_WAIT.limitMs=0;
 async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false,adapter='codex-review-adapter',scan,controlPolicy=null}={}){
   const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-external-recovery-'))),root=path.join(tmp,'code'),specsRoot=path.join(tmp,'specs');
   fs.mkdirSync(root);fs.mkdirSync(specsRoot);fs.mkdirSync(path.join(specsRoot,'feature'));fs.mkdirSync(path.join(specsRoot,'.reviews'));

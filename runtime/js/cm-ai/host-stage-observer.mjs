@@ -9,13 +9,15 @@ const emit=context=>{
   const snapshot=latest?Object.freeze({...latest,deadlineMs:Math.min(...stages.map(stage=>stage.deadlineMs))}):null;
   try{context.observer(snapshot);}catch{/* diagnostic observers cannot change execution */}
 };
-export async function withHostStageObserver(observer,run){
-  const context={observer,stages:new Map(),closed:false};
+export async function withHostStageObserver(observer,run,{peerGone=()=>false}={}){
+  const context={observer,stages:new Map(),closed:false,peerGone};
   return operations.run(context,async()=>{
     try{return await run();}
     finally{context.stages.clear();emit(context);context.closed=true;}
   });
 }
+// The peer that asked for this operation has disconnected: nobody can receive its result.
+export const hostPeerGone=()=>operations.getStore()?.peerGone()===true;
 export function beginHostStage(kind,timeoutMs){
   const context=operations.getStore();
   if(!context||context.closed||!Number.isSafeInteger(timeoutMs)||timeoutMs<1)return ()=>{};

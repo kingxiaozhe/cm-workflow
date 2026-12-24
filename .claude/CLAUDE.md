@@ -65,7 +65,7 @@ macOS/Linux 的历史 `/cm:*` 别名包装。
 - 完整 `cm-check` 默认先调用 `scripts/cm-check-update.mjs` 查询并升级已管理安装，再检查返回目录；低层检查仍只读。定点测试：`node --test scripts/cm-check-update.test.mjs scripts/cm-check-host.test.mjs`。
 - 全局日志夹具: `./scripts/cm-check-runtime.sh --log-fixtures`
 - 交付声明：`node scripts/cm-delivery-evidence.mjs --help`；preview/status/history 只读，record 由负责人在交互终端确认，非自动产品验收或部署。
-- 本地运行分析：`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} [--run-id {RUN_ID}] [--json]`；缺失用量/时间不估算；单任务 `run_done` 自动附三行耗时账单。
+- 本地运行分析：`node scripts/cm-run-analysis.mjs --specs {SPECS_DIR} [--run-id {RUN_ID}] [--json]`；缺失用量/时间不估算；单任务完成转下一任务或 `run_done` 时自动附三行耗时账单。
 - API 用量报告: `python3 scripts/cm-usage-report.py --last 10`
 - OpenAI 兼容调用夹具: `python3 scripts/test-cm-openai-compatible-call.py`
 - 审批 manifest: `python3 scripts/cm-spec-manifest.py {specs}`
