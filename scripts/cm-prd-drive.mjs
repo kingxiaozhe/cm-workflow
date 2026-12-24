@@ -113,7 +113,8 @@ function prepareChange({plan,base,answersRoot,admission,config,specs,state}){
   if(input===undefined)stop(2,`change 需要 change.json，文件不存在: ${file}`);
   const stored=state?.checkpoint?.change??null,again='用 cancel 结束它，再去掉 PLAN.session 重跑 change';
   if(state&&!stored)stop(2,`这个会话还没有走完第一步；${again}`);
-  if(stored?.stage==='awaiting_user')stop(2,'会话有问题在等用户回答，change 不能代答；先用 advance 交用户的真实回答，走到 change_requirements 后可以再用 change 接着走');
+  // Questions asked while drafting keep their stage and only set `question`.
+  if(stored?.stage==='awaiting_user'||stored?.question)stop(2,'会话有问题在等用户回答，change 不能代答；先用 advance 交用户的真实回答，问题答完后可以再用 change 接着走');
   if(stored&&!CHANGE_STAGES.has(stored.stage))stop(2,`会话停在 ${stored.stage}，不能再用 change；去掉 PLAN.session 新开一次`);
   let planned;
   try{planned=planPrdChangeReplies({before:stored?.before??inspectPrdChangeSnapshot(specs),directory:admission.feature,input,config,

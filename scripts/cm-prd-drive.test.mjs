@@ -613,6 +613,11 @@ test('change: never answers a question waiting for the user, forwards no write p
   const asked=f.drive('start');assert.equal(asked.json.result.stage,'awaiting_user',asked.stderr);f.plan.session=asked.json.result.runId;
   const before=fs.readFileSync(f.store(f.plan.session),'utf8'),refused=f.drive('change');
   assert.equal(refused.status,2);assert.match(refused.stderr,/等用户回答，change 不能代答/);assert.equal(fs.readFileSync(f.store(f.plan.session),'utf8'),before);
+  // The same holds for a question asked while drafting, which leaves the stage name unchanged.
+  f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});assert.equal(f.drive('advance').json.result.stage,'change_requirements');
+  f.write('generate.json',{status:'question',question:'卸载要保留配置吗？'});
+  assert.equal(f.drive('advance').json.result.stage,'change_requirements');
+  const drafting=f.drive('change');assert.equal(drafting.status,2,drafting.stdout);assert.match(drafting.stderr,/等用户回答，change 不能代答/);
   assert.deepEqual(changeStepPlan({plan:{change:'1.guide',permissions:['--execution-optimizations','--allow-spec-write','--allow-review-write','--allow-disposition-write','--allow-review-abandon']}}).permissions,
     ['--execution-optimizations']);
   const input={before:inspectPrdChangeSnapshot(f.project),directory:'1.guide',input:f.input,config:loadConfig({projectRoot:f.project})};
@@ -640,4 +645,14 @@ test('revise_product_decision: a changed answer keeps the session, drops the uns
   f.plan.permissions=['--allow-spec-write'];const saved=f.drive('save_draft');assert.equal(saved.status,0,saved.stderr);
   const late=revise({decision:'全部交付'});assert.equal(late.json.result.reason,'prd_decision_revision_saved',late.stderr);
   assert.match(savedDocs(f)['requirements.md'],/PD-1 只交付安装说明/);
+});
+
+test('revise_product_decision: a design-first batch is told to hand in the design again, not a whole draft',t=>{
+  const f=fixture(t);f.write('analyze.json',analyzed);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);f.plan.session=start.json.result.runId;
+  const [feature]=draft.features;f.write('generate.json',{status:'design',summary:'Design',features:[{name:feature.name,documents:feature.documents.filter(doc=>doc.path!=='tasks.md')}]});
+  const designed=f.drive('plan_design');assert.equal(designed.json?.result.stage,'design_ready',designed.stderr);
+  const revised=f.drive('revise_product_decision',{request:{id:'PD-1',decision:'只交付安装说明',userWords:'先只要安装说明'}});
+  assert.equal(revised.json.result.stage,'analysis_ready',revised.stderr);
+  const whole=f.drive('advance');assert.equal(whole.status,2);assert.match(whole.stderr,/用 plan_design，不能用 advance/);
 });

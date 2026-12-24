@@ -12,7 +12,7 @@ import {checkPrdDraftMechanics,inspectPrdContextCheck,PRD_SELF_CHECK_RULES} from
 import {acceptedPrdDraftForSave} from './draft-save.mjs';
 import {preparePrdReview} from './review-preparation.mjs';
 import {inspectAcceptedPrdDesign} from './accepted-design.mjs';
-import {inspectPrdDesignRiskSelection} from './design-risk.mjs';
+import {inspectPrdDesignRiskSelection,requirePrdDesignRiskKept} from './design-risk.mjs';
 import {readCmInitSource} from '../cm-init/draft-inspection.mjs';
 import {prdDraftJson} from './validation-reason.mjs';
 import {inspectPrdAiDraftNewQuestion,inspectPrdAiDraftAnalysis,inspectPrdAiDraftSpecs,prdAiDraftAskedIds,prdAiDraftDeadZoneQuestion,revisePrdProductDecision,
@@ -155,10 +155,8 @@ export function createCmPrdAnalysis({input,runtime,analyze,record,processMateria
     },
     selectDesignReviews(value){
       need(stage==='design_ready'&&designRiskSelection===null,'prd_design_risk_not_ready');current();
-      const selection=inspectPrdDesignRiskSelection(admission.specs,designDraft,value),highRisk=item=>Object.values(item.signals).some(Boolean);
-      // A feature registered as high risk before a product decision was revised still needs its design review.
-      const before=decisionRevisions.flatMap(item=>item.designRiskSelection?.risks??[]).filter(highRisk).map(item=>item.feature.replace(/^\d+\./,''));
-      need(selection.risks.every(item=>highRisk(item)||!before.includes(item.feature.replace(/^\d+\./,''))),'prd_design_risk_downgraded');
+      const selection=inspectPrdDesignRiskSelection(admission.specs,designDraft,value);
+      requirePrdDesignRiskKept(decisionRevisions.flatMap(item=>item.designRiskSelection?.risks??[]),selection.risks);
       designRiskSelection=selection;return this.status();
     },
     prepareReview(reviewStage,feature){

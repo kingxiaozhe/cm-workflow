@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {requirePrdDesignRiskKept} from '../runtime/js/cm-prd/design-risk.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -566,4 +567,13 @@ test('a revised product decision never drops the design-first path or a register
   assert.equal((await owner.plan('Design again',{designOnly:true})).stage,'design_ready');
   assert.throws(()=>select(false),code(/prd_design_risk_downgraded/));assert.equal(owner.status().designRiskSelection,null);
   assert.equal(select(true).designRiskSelection.risks[0].feature,'1.guide');
+});
+
+test('renaming, merging or dropping a high-risk feature does not register the batch as low risk',()=>{
+  const risk=(feature,value)=>({feature,signals:{publicContractDataOrSecurity:value,greenfieldAdr:false}});
+  const before=[risk('1.guide',true),risk('2.other',false)],kept=risks=>requirePrdDesignRiskKept(before,risks);
+  kept([risk('2.guide',true),risk('1.other',false),risk('3.new',false)]);kept([risk('1.guides',true),risk('2.other',false)]);
+  requirePrdDesignRiskKept([],[risk('1.any',false)]);requirePrdDesignRiskKept([risk('1.any',false)],[risk('1.renamed',false)]);
+  for(const risks of [[risk('1.guide',false),risk('2.other',true)],[risk('1.guides',false),risk('2.other',false)],
+    [risk('1.guides',false),risk('2.other',true)],[risk('1.other',false)]])assert.throws(()=>kept(risks),code(/prd_design_risk_downgraded/));
 });

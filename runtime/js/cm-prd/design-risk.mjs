@@ -28,3 +28,12 @@ export function inspectPrdDesignRiskSelection(specs,draft,raw){
   }
   return json({...value,selectionDigest:digest(value),source:'current_host_risk_attestation'});
 }
+// Risks registered before a product decision was revised. A feature registered as high risk still needs
+// its design review. When its name is gone it may have been renamed or merged: names never registered
+// before must then be high risk, and at least one feature must be.
+export function requirePrdDesignRiskKept(before,risks){
+  const name=item=>item.feature.replace(/^\d+\./,''),high=item=>Object.values(item.signals).some(Boolean);
+  const kept=new Set(before.filter(high).map(name)),known=new Set(before.map(name)),now=new Set(risks.map(name));
+  const gone=[...kept].some(item=>!now.has(item));
+  need(risks.every(item=>high(item)||!kept.has(name(item))&&(!gone||known.has(name(item))))&&(!gone||risks.some(high)),'prd_design_risk_downgraded');
+}
