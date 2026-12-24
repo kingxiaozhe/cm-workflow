@@ -7,6 +7,7 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {runPrdContextChecks} from './cm-prd-drive.mjs';
+import {summarizePrdChange} from '../runtime/js/cm-prd/change-summary.mjs';
 import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
 import {aiDraftAnalyzed,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
 
@@ -460,7 +461,10 @@ test('a change step prints only the changed lines and a pass/fail check, and kee
   for(const [name,extra] of [['1.guide',''],['2.other',bulk]]){fs.mkdirSync(path.join(f.project,name));
     for(const [file,content] of Object.entries(docs))fs.writeFileSync(path.join(f.project,name,file),file==='requirements.md'?content+extra:content);}
   f.plan.change='1.guide';f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
-  const start=f.drive('start');assert.equal(start.status,0,start.stderr);
+  // No place for the full reply: the driver says so and prints the host's own reply instead of a partial summary.
+  const blocked=path.join(f.answers,'change-result.json');fs.mkdirSync(blocked);
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);assert.match(start.stderr,/短摘要生成失败/);
+  assert(start.json.result.before.files['2.other/requirements.md'].includes('Unrelated paragraph 2999'));fs.rmdirSync(blocked);
   f.plan.session=fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'))[0];
   const requirement=docs['requirements.md'].replace('Document setup.','Document setup and removal.')+'\n\n| 2026-12-24 | v2 | Changed |\n';
   const next={'requirements.md':requirement,'design.md':docs['design.md'],'tasks.md':docs['tasks.md']+'\n- [ ] T-002: [NEW] Document removal\n  - 范围: `README.md`\n\n| 2026-12-24 | v2 | Changed |\n'};
@@ -479,7 +483,9 @@ test('a change step prints only the changed lines and a pass/fail check, and kee
   const failed=f.drive('advance');assert.equal(failed.status,0,failed.stderr);
   assert.equal(failed.json.result.stage,'change_check_failed');assert.equal(failed.json.result.selfCheck.status,'fail');
   assert.deepEqual(failed.json.result.selfCheck.failed.map(check=>[check.directory,check.id]),[['1.guide',tasked.json.result.pendingChecks[0]]]);
-  assert.equal(f.drive('advance').status,0);judge('passed');
+  const retried=f.drive('advance');assert.equal(retried.status,0,retried.stderr);assert.equal(retried.json.result.stage,'change_check');
+  assert.deepEqual(retried.json.result.selfCheck,{status:'not_run',checked:0,failed:[]},'the previous draft\'s failure is not the new draft\'s');
+  judge('passed');
   const checked=f.drive('advance');assert.equal(checked.status,0,checked.stderr);const result=checked.json.result;
   assert.equal(result.stage,'change_confirmation');assert.equal(result.selfCheck.status,'pass');assert.deepEqual(result.selfCheck.failed,[]);
   assert.deepEqual(result.changedFiles.map(file=>file.path),['1.guide/requirements.md','1.guide/tasks.md']);
@@ -498,4 +504,24 @@ test('a change step prints only the changed lines and a pass/fail check, and kee
   const decided=f.drive('decision');assert.equal(decided.status,0,decided.stderr);assert.equal(decided.json.result.stage,'confirmed');
   const saved=f.drive('save_draft');assert.equal(saved.status,0,saved.stderr);
   assert.equal(fs.readFileSync(path.join(f.project,'1.guide/requirements.md'),'utf8'),requirement);
+});
+
+test('a change summary lists added features, removed features and dropped contracts, and never guesses a failed diff',()=>{
+  const before={'1.guide/tasks.md':'old\n','1.guide/test-cases.json':'{}\n','2.gone/tasks.md':'x\n','3.kept/tasks.md':'y\n'};
+  const proposal={files:{'1.guide/tasks.md':'new\n','4.more/tasks.md':'added\n'},removed:['2.gone'],draftDigest:'d2',proposalDigest:'p',
+    summary:'S',counts:{},changedUserCases:[],mechanicalSelfCheck:{pending:['boundary']},
+    features:[{directory:'1.guide',testCasesReason:'no_observable_behavior'},{directory:'4.more',testCasesReason:null}]};
+  const state=(stage,contextCheck)=>({mode:'change',stage,selected:['1.guide','2.gone'],before:{files:before},parts:null,proposal,contextCheck});
+  const failed={draftDigest:'d1',status:'failed',features:[{directory:'1.guide',checks:[{id:'boundary',status:'failed',evidence:['e']}]}]};
+  const summary=summarizePrdChange(state('change_confirmation',{...failed,draftDigest:'d2',status:'host_reported_passed',features:[]}));
+  assert.deepEqual(summary.changedFiles.map(file=>[file.path,file.change,file.diff?.slice(1)??null]),[
+    ['1.guide/tasks.md','changed',['-old','+new']],['1.guide/test-cases.json','removed',null],
+    ['2.gone/tasks.md','removed',null],['4.more/tasks.md','added',['+added']]]);
+  assert.deepEqual(summary.proposal.testCasesReasons,[{directory:'1.guide',reason:'no_observable_behavior'}]);
+  assert.equal(summary.selfCheck.status,'pass');
+  assert.equal(summarizePrdChange(state('change_check_failed',{...failed,draftDigest:'d2'})).selfCheck.status,'fail');
+  assert.equal(summarizePrdChange(state('change_check_failed',failed)).selfCheck.status,'not_run');
+  const saved=process.env.PATH;
+  try{process.env.PATH='';assert.throws(()=>summarizePrdChange(state('change_confirmation',null)),/prd_change_diff_failed/);}
+  finally{process.env.PATH=saved;}
 });

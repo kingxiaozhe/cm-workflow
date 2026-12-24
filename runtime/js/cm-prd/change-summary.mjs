@@ -33,7 +33,9 @@ export function prdChangedFiles(before,after,removed){
 }
 
 export function summarizePrdChange(result){
-  const {before,parts,proposal,contextCheck,messages,userCases,...rest}=result;
+  const {before,parts,proposal,contextCheck:recorded,messages,userCases,...rest}=result;
+  // A resubmitted draft keeps the previous draft's check in the state until its own check runs.
+  const contextCheck=result.stage!=='change_check'&&recorded?.draftDigest===proposal?.draftDigest?recorded:null;
   const current=proposal?.files??Object.fromEntries((parts?.features??[]).flatMap(feature=>
     feature.documents.map(doc=>[`${feature.directory}/${doc.path}`,doc.content])));
   const removed=proposal?.removed??parts?.removed??[];
@@ -44,8 +46,10 @@ export function summarizePrdChange(result){
   return {...rest,removed,changedFiles:files,
     ...(result.stage==='change_check'?{pendingChecks:proposal.mechanicalSelfCheck.pending}:{}),
     ...(proposal?{proposal:{proposalDigest:proposal.proposalDigest,summary:proposal.summary,counts:proposal.counts,
+      testCasesReasons:proposal.features.filter(feature=>feature.testCasesReason!==null)
+        .map(feature=>({directory:feature.directory,reason:feature.testCasesReason})),
       changedUserCases:proposal.changedUserCases}}:{}),
-    selfCheck:{status:contextCheck===null||contextCheck===undefined?'not_run':contextCheck.status==='failed'?'fail':'pass',
+    selfCheck:{status:!contextCheck?'not_run':contextCheck.status==='failed'?'fail':'pass',
       checked:checks.length,failed:checks.filter(check=>check.status==='failed')}};
 }
 

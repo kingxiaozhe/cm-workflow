@@ -16,9 +16,9 @@
 3. `change_check`用advance执行原自检。仅失败可修正，最多两次任务稿；不是独立审查或自动批准。
    `change_confirmation`向用户展示proposal的summary、增改删文件/feature、completed保留数、
    `changedUserCases`逐条内容与未决项。确认前不覆盖规格。
-   经驾驶员运行时，变更模式每一步只打印短摘要：`changedFiles`（每个改动文件的全部改动行与新 SHA-256）、
-   `proposal`（摘要、`proposalDigest`、计数、`changedUserCases`）、`selfCheck`（`pass`/`fail`/`not_run` 与未通过项）。
-   按 `changedFiles` 核对改动即可，不用读回全文；宿主完整回包在 `fullResult` 指向的 `change-result.json`（答案目录，每步覆盖，私有原文不外发）。
+   经驾驶员运行时，变更模式每一步只打印短摘要：`changedFiles`（新增与修改的文件列出全部改动行和新 SHA-256，删除的文件只列路径）、
+   `proposal`（摘要、`proposalDigest`、计数、没有用例合同的原因、`changedUserCases`）、`selfCheck`（`pass`/`fail`/`not_run` 与未通过项）。
+   按 `changedFiles` 核对改动即可，不用读回全文；宿主完整回包在 `fullResult` 指向的 `change-result.json`（答案目录，没填 `answers` 时在 PLAN 旁边；每步覆盖）。它含全部规格原文，不外发；答案目录放在代码仓库外，免得被一起提交，两个会话不要共用一个目录。
 4. 取得真实明确决定后发送`decision {proposalDigest,approved,allowUserCaseChanges}`；三个字段
    分别绑定展示的提案、是否执行、是否明确允许列出的用户用例删除/弱化。模型的建议不算用户决定。
    普通变更不额外要求同意用例变更；仅changedUserCases非空时必须特别确认。拒绝不保存。
