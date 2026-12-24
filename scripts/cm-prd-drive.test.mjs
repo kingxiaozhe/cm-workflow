@@ -452,3 +452,50 @@ test('the per-operation field table is pinned operation by operation',async()=>{
   for(const [op,fields] of Object.entries(expected))assert.deepEqual(prdRequestFields(op,{}),fields,op);
   assert.deepEqual(prdRequestFields('narrow_review',{degradedReason:'x'}).at(-1),'degradedReason');
 });
+
+test('a change step prints only the changed lines and a pass/fail check, and keeps the full reply in a private file',t=>{
+  const f=fixture(t);
+  const docs=Object.fromEntries(draft.features[0].documents.map(doc=>[doc.path,doc.content]));
+  const bulk='\n'+Array.from({length:3000},(_,i)=>`Unrelated paragraph ${i}`).join('\n');
+  for(const [name,extra] of [['1.guide',''],['2.other',bulk]]){fs.mkdirSync(path.join(f.project,name));
+    for(const [file,content] of Object.entries(docs))fs.writeFileSync(path.join(f.project,name,file),file==='requirements.md'?content+extra:content);}
+  f.plan.change='1.guide';f.write('analyze.json',{status:'analyzed',summary:'Change need',openQuestions:[]});
+  const start=f.drive('start');assert.equal(start.status,0,start.stderr);
+  f.plan.session=fs.readdirSync(path.join(f.project,'.reviews/prd-sessions'))[0];
+  const requirement=docs['requirements.md'].replace('Document setup.','Document setup and removal.')+'\n\n| 2026-12-24 | v2 | Changed |\n';
+  const next={'requirements.md':requirement,'design.md':docs['design.md'],'tasks.md':docs['tasks.md']+'\n- [ ] T-002: [NEW] Document removal\n  - 范围: `README.md`\n\n| 2026-12-24 | v2 | Changed |\n'};
+  const reply=(files,extra={})=>f.write('generate.json',{status:'documents',summary:'Changed',removed:[],
+    features:[{directory:'1.guide',documents:files.map(file=>({path:file,content:next[file]}))}],...extra});
+  f.plan.request={text:'Next'};
+  reply(['requirements.md']);const required=f.drive('advance');assert.equal(required.status,0,required.stderr);
+  assert.deepEqual(required.json.result.changedFiles.map(file=>[file.path,file.change]),[['1.guide/requirements.md','changed']]);
+  reply(['requirements.md','design.md']);assert.equal(f.drive('advance').status,0);
+  f.write('generate.json',{status:'draft',summary:'Changed',removed:[],features:[{directory:'1.guide',testCasesReason:'no_observable_behavior',
+    documents:[{path:'tasks.md',content:next['tasks.md']}]}]});
+  const tasked=f.drive('advance');assert.equal(tasked.status,0,tasked.stderr);assert.equal(tasked.json.result.selfCheck.status,'not_run');
+  f.plan.contextChecks=[{id:'node',command:[process.execPath,'--version']}];
+  const judge=status=>{f.plan.contextJudgements={'1.guide':Object.fromEntries(tasked.json.result.pendingChecks.map(id=>[id,status]))};};
+  judge('passed');f.plan.contextJudgements['1.guide'][tasked.json.result.pendingChecks[0]]='failed';
+  const failed=f.drive('advance');assert.equal(failed.status,0,failed.stderr);
+  assert.equal(failed.json.result.stage,'change_check_failed');assert.equal(failed.json.result.selfCheck.status,'fail');
+  assert.deepEqual(failed.json.result.selfCheck.failed.map(check=>[check.directory,check.id]),[['1.guide',tasked.json.result.pendingChecks[0]]]);
+  assert.equal(f.drive('advance').status,0);judge('passed');
+  const checked=f.drive('advance');assert.equal(checked.status,0,checked.stderr);const result=checked.json.result;
+  assert.equal(result.stage,'change_confirmation');assert.equal(result.selfCheck.status,'pass');assert.deepEqual(result.selfCheck.failed,[]);
+  assert.deepEqual(result.changedFiles.map(file=>file.path),['1.guide/requirements.md','1.guide/tasks.md']);
+  const lines=result.changedFiles[0].diff;
+  assert(lines.some(line=>line.startsWith('-')&&line.includes('Document setup.')));
+  assert(lines.some(line=>line.startsWith('+')&&line.includes('Document setup and removal.')));
+  assert(checked.stdout.length<10000,`${checked.stdout.length} chars`);assert(!checked.stdout.includes('Unrelated paragraph'));
+  const full=JSON.parse(fs.readFileSync(result.fullResult,'utf8'));
+  assert.equal(fs.statSync(result.fullResult).mode&0o777,0o600);
+  assert.equal(full.result.proposal.files['1.guide/requirements.md'],requirement);
+  assert.equal(full.result.proposal.proposalDigest,result.proposal.proposalDigest);
+  // js-change-recovery.md hands this file to the standing-authorization check as is: it is read, and refused for its content.
+  const precheck=spawnSync(process.execPath,[path.join(root,'scripts/cm-autonomy.mjs'),'check-proposal','--specs-dir',f.project,'--proposal',result.fullResult],{encoding:'utf8'});
+  assert.equal(precheck.status,1,precheck.stderr);assert.match(precheck.stdout,/不能自行批准/);assert.doesNotMatch(precheck.stdout,/读不到提案/);
+  f.plan.permissions=['--allow-spec-write'];f.plan.request={proposalDigest:result.proposal.proposalDigest,approved:true,allowUserCaseChanges:false};
+  const decided=f.drive('decision');assert.equal(decided.status,0,decided.stderr);assert.equal(decided.json.result.stage,'confirmed');
+  const saved=f.drive('save_draft');assert.equal(saved.status,0,saved.stderr);
+  assert.equal(fs.readFileSync(path.join(f.project,'1.guide/requirements.md'),'utf8'),requirement);
+});

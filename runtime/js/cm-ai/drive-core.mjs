@@ -108,7 +108,7 @@ export const DRIVE_LIVENESS_DEFAULTS=Object.freeze({startupMs:180000,operationMs
 // rate limited is redispatched by re-running this same driver command after a
 // wait, without printing the interim result or notifying; the re-run's result is
 // the one printed. Only the runner's automatic pending_review state qualifies.
-export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null,onStepTiming=null}){
+export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,rateLimitRetry=false,nextStep=null,onStepTiming=null,present=null}){
   const budget={...DRIVE_LIVENESS_DEFAULTS,...liveness};
   for(const value of Object.values(budget))if(!Number.isSafeInteger(value)||value<1)throw Error('driver_liveness_invalid');
   const ownGroup=process.platform!=='win32';
@@ -179,7 +179,10 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
   });
   const printFinal=row=>{
     printedRow=row;
-    process.stdout.write(JSON.stringify(row,null,2)+'\n');
+    // present (cm-prd change mode only): what is printed, never what the host decided. If it fails, print the reply itself.
+    let shown=row;
+    if(typeof present==='function')try{shown=present(row);}catch{stderr('短摘要生成失败，下面是宿主的完整回包；业务结果不受影响');}
+    process.stdout.write(JSON.stringify(shown,null,2)+'\n');
     // The driver prints the session-boundary verdict itself so the model only relays it;
     if(typeof sessionBoundary==='function'&&!row.error){let block=null;try{block=sessionBoundary(row.result,operation);}catch{stderr('会话边界结论生成失败；请按技能输出模板手写三行结论（业务结果不受影响）');}
       // stderr, not stdout: callers parse stdout as one JSON result.

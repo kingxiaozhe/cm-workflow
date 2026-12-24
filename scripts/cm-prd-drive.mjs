@@ -38,6 +38,7 @@ import {inspectPrdDraftReply,inspectPrdDesignDraft,nextPrdFeatureIndex,prdFeatur
 import {acceptedPrdDesignForPlanning} from '../runtime/js/cm-prd/accepted-design.mjs';
 import {readPrdPredecessorReceipt} from '../runtime/js/cm-prd/inputs-replaced.mjs';
 import {inspectPrdChangeSnapshot,inspectPrdChangeProposal,inspectPrdChangeVersionHistory} from '../runtime/js/cm-prd/change.mjs';
+import {presentPrdChange} from '../runtime/js/cm-prd/change-summary.mjs';
 import {checkPrdDraftMechanics} from '../runtime/js/cm-prd/self-check.mjs';
 import {prdSessionVersions,prdSessionHasPolicy,assertPrdSessionExecutor} from '../runtime/js/cm-prd/session.mjs';
 import {EXECUTOR_REASON_CODES,executorRelease} from '../runtime/js/executor-version.mjs';
@@ -449,6 +450,7 @@ function main(){
     ...(plan.session?['--session',plan.session]:[]),...(plan.predecessor?['--predecessor',path.resolve(loaded.base,plan.predecessor)]:[]),
     ...(plan.hostContext?['--host-context',plan.hostContext]:[]),...(plan.permissions??[])];
   // Send only this operation's own fields: PLAN.request may still hold an earlier step's text (cancel used to fail on it).
-  driveHost({host:HOST,args,cwd:project,operation,request:prdRequestForOperation(operation,request),answers,paths:{answers:loaded.answersRoot},answerFor});
+  driveHost({host:HOST,args,cwd:project,operation,request:prdRequestForOperation(operation,request),answers,paths:{answers:loaded.answersRoot},answerFor,
+    present:row=>presentPrdChange(row,loaded.answersRoot??loaded.base)});
 }
 if(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url))main();

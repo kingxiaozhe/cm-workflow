@@ -16,6 +16,9 @@
 3. `change_check`用advance执行原自检。仅失败可修正，最多两次任务稿；不是独立审查或自动批准。
    `change_confirmation`向用户展示proposal的summary、增改删文件/feature、completed保留数、
    `changedUserCases`逐条内容与未决项。确认前不覆盖规格。
+   经驾驶员运行时，变更模式每一步只打印短摘要：`changedFiles`（每个改动文件的全部改动行与新 SHA-256）、
+   `proposal`（摘要、`proposalDigest`、计数、`changedUserCases`）、`selfCheck`（`pass`/`fail`/`not_run` 与未通过项）。
+   按 `changedFiles` 核对改动即可，不用读回全文；宿主完整回包在 `fullResult` 指向的 `change-result.json`（答案目录，每步覆盖，私有原文不外发）。
 4. 取得真实明确决定后发送`decision {proposalDigest,approved,allowUserCaseChanges}`；三个字段
    分别绑定展示的提案、是否执行、是否明确允许列出的用户用例删除/弱化。模型的建议不算用户决定。
    普通变更不额外要求同意用例变更；仅changedUserCases非空时必须特别确认。拒绝不保存。
@@ -32,7 +35,7 @@
 该参数只在状态仍是这份提案保存后的`awaiting_review`、且规格文件与保存时一致才写审批位，否则拒绝为
 `revision_digest_mismatch`/`revision_files_changed`；核对后到写入前有变化则拒绝为`revision_changed_during_approval`。被拒时停下重新展示。审批后按卡上写明的动作继续，不再追问。
 常设授权开启时（`cm-autonomy.mjs`，见cm-ai `js-host.md`「常设授权」）不展示卡片等回复：把`change_confirmation`返回的
-proposal存成文件，先运行`cm-autonomy.mjs check-proposal --specs-dir <SPECS_DIR> --proposal <文件>`；退出码1（改需求、增删
+proposal存成文件（经驾驶员时直接用 `fullResult` 指向的文件），先运行`cm-autonomy.mjs check-proposal --specs-dir <SPECS_DIR> --proposal <文件>`；退出码1（改需求、增删
 功能、动用户用例、减弱任意来源必验义务、无法证明既有条款未减弱或内容不全）即致命停车：不发decision、不保存，先立即提醒用户，再展示具体差异等原规则确认。通过才decision、save_draft，
 再用`--approve --standing-authorization --expect-revision-digest <proposalDigest>`；准入再次核对归档与磁盘规格一致才写审批位。
 不适用：`changedUserCases`非空（用例删除/弱化须单独确认）、用户只回“确认提案”等非开始短语（只保存，停在
