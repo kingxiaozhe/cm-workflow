@@ -84,7 +84,7 @@ Installed CLI has passed this local request-surface probe. It uses the same boun
 directory for CLAUDE_CODE_TMPDIR and stops after the first valid message request. Probe-induced
 termination is not user cancellation or a successful review; real model review remains unverified.
 Do not handcraft a passing diagnostic or approval to bypass readiness evidence.
-Claude review streams accept `system/api_retry`, `hook_started`, `hook_response` and `commands_changed` only as `onNotice` summaries, sharing a 32-notice limit with `rate_limit_event`; they never enter observation or advance the verdict stage, and unknown system subtypes still fail closed (2026-09-17 dogfood: a transient API retry was misclassified as `unexpected_event`).
+Claude review and developer streams accept `system/api_retry`, `hook_started`, `hook_response`, `commands_changed`, `informational` and `post_turn_summary` (one shared list, `CLAUDE_TURN_NOTICES`) only as `onNotice` summaries, sharing a 32-notice limit with `rate_limit_event`; they never enter observation or advance the verdict stage, and unknown system subtypes still fail closed (2026-09-17 dogfood: a transient API retry was misclassified as `unexpected_event`).
 `system/ui_invalidate` is a fixed, body-free notice before or after `init`, as is
 the existing `dev_intent` startup notice. Both bind the session and share the
 same 32 slots; neither initializes a turn nor supplies a verdict. Missing init,

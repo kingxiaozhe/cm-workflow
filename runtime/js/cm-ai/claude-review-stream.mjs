@@ -22,10 +22,17 @@ const API_ERROR_CLASSES = Object.freeze({authentication_failed:'reviewer_auth_fa
 
 // Diagnostic enums also name rejected CLI 2.1.x messages. They never extend the
 // accepted stream grammar. Unknown strings, bodies and identifiers stay private.
+// Notes the CLI sends about a running turn, shared with the developer stream (worker-claude-developer.mjs)
+// so one side cannot fall behind the other. They carry no verdict and their text is never forwarded.
+// informational: e.g. "safeguards stopped the response above, continuing once"; the CLI then retries by
+// itself. post_turn_summary: its recap before every result. Both were rejected as unknown and ended every
+// review without a verdict (2026-12-10, Wue repair run). A failed retry still ends in the CLI's own error result.
+export const CLAUDE_TURN_NOTICES = Object.freeze(['api_retry','hook_started','hook_response','commands_changed',
+  'informational','post_turn_summary']);
 const DIAGNOSTIC_TYPES = new Set(['system','assistant','user','result','rate_limit_event',
   'auth_status','keep_alive','stream_event','tool_progress','tool_use_summary']);
 const DIAGNOSTIC_SUBTYPES = new Set(['init','dev_intent','ui_invalidate','thinking_tokens',
-  'api_retry','hook_started','hook_response','commands_changed','compact_boundary','status',
+  ...CLAUDE_TURN_NOTICES,'compact_boundary','status',
   'task_started','task_progress','task_notification','files_persisted','hook_progress',
   'local_command_output','success','error_during_execution','error_max_turns',
   'error_max_budget_usd','error_max_structured_output_retries']);
@@ -154,7 +161,7 @@ export function createClaudeReviewStream(onEvent, onNotice = null, allowedTools 
           thinkingCount++;
           return;
         }
-        if (!['api_retry','hook_started','hook_response','commands_changed'].includes(message.subtype))
+        if (!CLAUDE_TURN_NOTICES.includes(message.subtype))
           reject('unexpected_event',null,'unknown_system_subtype');
         if (noticeCount >= 32) reject('unexpected_event',null,'notice_limit');
         noticeCount++;

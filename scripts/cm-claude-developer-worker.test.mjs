@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {CLAUDE_TURN_NOTICES} from '../runtime/js/cm-ai/claude-review-stream.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -124,6 +125,23 @@ test('developer accepts managed hook notices on either side of init without forw
     assert.deepEqual(notices,[{kind:'claude_system_notice',subtype:'hook_started'},{kind:'claude_system_notice',subtype:'hook_response'}]);
   }
   assert.equal((await fakeWorker(root,{noticeAt:0,noticeEvents:Array.from({length:33},()=>hooks[0])})({prompt:prompt()},control)).code,'unexpected_event');
+});
+// 回归点：审查流认的通知，开发流曾少认几种，遇到就判 unexpected_event（2026-12-10 Wue 终审连挂的同类问题）。两边共用一份名单。
+test('developer accepts every CLI turn notice after init without forwarding its text',async t=>{
+  const root=fixture(t),control={signal:new AbortController().signal};
+  const baseline=await fakeWorker(root)({prompt:prompt()},control);
+  assert(['api_retry','commands_changed','informational','post_turn_summary'].every(subtype=>CLAUDE_TURN_NOTICES.includes(subtype)));
+  for(const subtype of CLAUDE_TURN_NOTICES){
+    const note={type:'system',subtype,session_id:'synthetic-claude-developer',content:'private note',status_detail:'private recap',commands:['private command']};
+    for(const noticeAt of [1,2]){
+      const notices=[],result=await fakeWorker(root,{noticeAt,noticeEvents:[note],onNotice:n=>notices.push(n)})({prompt:prompt()},control);
+      assert.deepEqual(result,baseline);assert.deepEqual(notices,[{kind:'claude_system_notice',subtype}]);
+    }
+    // Only managed hooks may report before init, and every notice shares the 32-notice budget.
+    if(!subtype.startsWith('hook_'))assert.equal((await fakeWorker(root,{noticeAt:0,noticeEvents:[note]})({prompt:prompt()},control)).code,'missing_init');
+    assert.equal((await fakeWorker(root,{noticeAt:1,noticeEvents:Array.from({length:33},()=>note)})({prompt:prompt()},control)).code,'unexpected_event');
+  }
+  assert.equal((await fakeWorker(root,{noticeAt:1,noticeEvents:[{type:'system',subtype:'unknown_note',session_id:'synthetic-claude-developer'}]})({prompt:prompt()},control)).code,'unexpected_event');
 });
 test('developer dev_intent binds init session and shares a 32-notice budget',async t=>{
   const root=fixture(t),control={signal:new AbortController().signal};
