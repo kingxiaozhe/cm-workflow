@@ -59,8 +59,9 @@ export function validateHostWorkflowConfiguration(raw){
     need(Array.isArray(config[key])&&config[key].length<=256&&config[key].every(item=>typeof item==='string'),'invalid_workflow_config');
   if(config.qa!==null){
     shape(config.qa,['commands','environment',...(Object.hasOwn(config.qa,'timeoutMs')?['timeoutMs']:[]),
-      ...(Object.hasOwn(config.qa,'criticalPaths')?['criticalPaths']:[])]);
+      ...['criticalPaths','nativeBrowserCommands'].filter(key=>Object.hasOwn(config.qa,key))]);
     if(Object.hasOwn(config.qa,'criticalPaths'))readQaCriticalPaths(config.qa.criticalPaths);
+    if(Object.hasOwn(config.qa,'nativeBrowserCommands'))need(config.qa.nativeBrowserCommands===true,'invalid_workflow_config');
     // A real browser walkthrough of one blocking case runs for minutes, so this
     // follows the shared call-timeout range rather than a fixed minute. The
     // default below is unchanged; only an explicit configuration may raise it.
@@ -106,6 +107,7 @@ export function createHostWorkflowCapabilities({definition,configuration,bridge,
       ...(definition.codeProjects?{codeProjects:definition.codeProjects}:{}),
       ...(bootstrap?{bootstrap:{requirements:bootstrap.configuration.bootstrapRequirements,scope:definition.scope}}:{}),
       commands:configuration.qa.commands,environment:configuration.qa.environment,timeoutMs:1800000,logHome,
+      ...(configuration.qa.nativeBrowserCommands?{nativeBrowserCommands:true}:{}),
       ...(protectedExecution?{specsRoot:specsDir}:{}),
       logic:(request,signal)=>bridge.call('qa_logic',request,signal,requestTimeout),
       browser:(request,signal)=>bridge.call('qa_browser',request,signal,requestTimeout)}),requestTimeoutMs:requestTimeout.timeoutMs});

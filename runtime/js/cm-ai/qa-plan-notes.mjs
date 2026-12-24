@@ -43,6 +43,9 @@ const MESSAGES={
   capability_missing:'没有接入浏览器或设备执行方，这类用例跑不了',
   command_no_result:'对应的测试命令没有跑出结果',
   logic_command_mapping:'逻辑用例没有对应的测试命令；在 QA commands 的 caseIds 里映射',
+  native_command_mapping_missing:'模拟器用例缺少对应的 xcodebuild 命令，请在 QA commands 的 caseIds 中登记',
+  native_command_unavailable:'模拟器用例对应的 xcodebuild 命令未取得执行结果',
+  native_command_failed:'模拟器用例对应的 xcodebuild 命令失败，未派发交互复核',
   evidence:'浏览器或设备用例缺少有效的证据文件',
   cleanup:'用例要求的清理没有完成',
   unclassified:'原因未归类，请看 QA 报告里的这一行',
@@ -72,6 +75,7 @@ function need(row,environment,reason){
   // The executor's own reason for a browser case (feature-v1 runs) decides first.
   if(reason==='unavailable')return {need:'capability_missing'};
   if(reason==='needs_confirmation')return {need:'confirmation'};
+  if(['native_command_mapping_missing','native_command_unavailable','native_command_failed'].includes(reason))return {need:reason};
   if(row.hostDeclaredBlocked){
     const said=Array.isArray(row.evidence)&&typeof row.evidence[0]==='string'?clip(row.evidence[0]):'';
     return {need:'host_declared',detail:said?`执行方报告环境不可用：${said}`:'执行方报告环境不可用，没有说明原因'};

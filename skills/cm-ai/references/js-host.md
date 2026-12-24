@@ -334,6 +334,7 @@ scope、命令及恢复存档。批次宿主没有 `--original-host-context`，�
    脚本看不到、要在创建前自己核对：
    - scope 含任务要改的测试与夹具文件；新增夹具路径一起列入，事后追加要走受控 scope 修订。
    - 检查命令是 `sh x.sh` 这类包装时，脚本内部是否又跑了同一套全量测试；脚本只认得直连的 `xcodebuild`。
+   - iOS 用例可由 `xcodebuild test` 跑并留 XCResult：工作流 `qa.nativeBrowserCommands`，写法见 `docs/js-workflow-control.md`「固定 QA 执行器」。
    - 模拟器独占：显式指定 UDID，同一设备同一时刻只有一个会话在测；并行台数要限。aihot 记录：四台并行出现元素超时，日志量过大会让测试框架崩溃。
    - 开发答案 `application.note` 不超过 512 字（UTF-16 单位）且必填字段齐全；审查材料（截图等）先压缩到审查包上限内。
    - 不要手动把 `AGENTS.md` 等受保护指令放回代码根；教训走 Learning 写回，手放会让写回卡死。

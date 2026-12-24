@@ -293,6 +293,20 @@ test('F7 review R1: QA revision refuses non-QA workflow changes at reconstructio
   assert.throws(()=>previousQaMaterial(material,options.qaConfigRevision.previousWorkflow),{code:'fingerprint_mismatch'});
 }));
 
+test('a QA revision can turn nativeBrowserCommands on and off again',()=>fixture(async f=>{
+  const {execution,configure,qa}=await completed(f);
+  const off={commands:[],environment:{kind:'app',carrier:'ios-simulator',scope:'local',
+    target:'iOS 26.5 (11111111-1111-1111-1111-111111111111)'}},on={...off,nativeBrowserCommands:true};
+  let prior=qa;
+  for(const next of [on,off]){
+    configure(next);
+    const run=await openControlRun(f.definition,'resume',execution,revision(prior));
+    assert.equal((await run.host.handle(request('advance'))).code,'qa_result_blocked');run.close();prior=next;
+  }
+  const run=await openControlRun(f.definition,'resume',execution);run.close();
+  assert.equal(snapshot(f).records.filter(row=>row.payload.type==='qa-config-revised').length,2);
+}));
+
 test('F7 review R2: two revisions require strictly increasing QA rounds in both chain readers',()=>fixture(async f=>{
   const {execution,configure,qa}=await completed(f),fixed=fixedQa(qa);
   configure(fixed);

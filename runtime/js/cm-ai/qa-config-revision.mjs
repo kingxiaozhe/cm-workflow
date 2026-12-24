@@ -35,6 +35,8 @@ function withQaConfiguration(material,slice){
   const result=structuredClone(json(material)),c=result.qaExecutor.configuration;
   workflow(result).qa=slice.qa;
   Object.assign(c,{commands:slice.executor.commands,environment:slice.executor.environment,timeoutMs:slice.executor.timeoutMs});
+  // Derived from the workflow's qa, which the slice already carries.
+  delete c.nativeBrowserCommands;delete c.plan?.nativeCommandIds;
   if(result.qaExecutor.version===2){result.qaExecutor.timeoutMs=slice.timeoutMs;return result;}
   Object.assign(result.qaExecutor,{mode:slice.mode,caseCount:slice.caseCount,timeoutMs:slice.timeoutMs});
   Object.assign(c.plan,{commands:slice.executor.commandsPlan,modes:slice.executor.modes});
@@ -51,13 +53,14 @@ export function previousQaMaterial(material,previousWorkflow){
   const prior=validateHostWorkflowConfiguration(previousWorkflow),current=workflow(material);
   need(prior.qa!==null,'qa_revision_configuration_required');
   need(digest({...prior,qa:null})===digest({...current,qa:null}),'fingerprint_mismatch');
-  const result=structuredClone(json(material)),{kind,plan,capabilities,...configuration}=result.qaExecutor.configuration;
+  const result=structuredClone(json(material)),{kind,plan,capabilities,nativeBrowserCommands,...configuration}=result.qaExecutor.configuration;
   need(kind===BUILT_IN,'qa_revision_configuration_required');
   // Rebuild the old executor with the same validator. A version 2 fingerprint
   // carries no plan, so the current CM config cannot make the previous one
   // irreproducible; version 1 still rebuilds its plan from the current policy.
   // These callbacks are capability markers and are never dispatched.
   const executor=createHostQaExecutor({...configuration,commands:prior.qa.commands,environment:prior.qa.environment,
+    ...(prior.qa.nativeBrowserCommands?{nativeBrowserCommands:true}:{}),
     ...(capabilities.logic?{logic:()=>{}}:{}),...(capabilities.browser?{browser:()=>{}}:{})});
   result.qaExecutor=qaExecutorMaterial(executor,result.qaExecutor.version!==2);
   workflow(result).qa=prior.qa;
