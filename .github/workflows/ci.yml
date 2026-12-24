@@ -125,16 +125,17 @@ jobs:
   # 原生 Codex 沙箱组在 Linux 托管机器不能建立 bubblewrap 网络隔离。
   # scripts/cm-test-suite.mjs 是唯一分组清单；release-smoke 也通过它补跑原生组。
   # cm-test-suite.test.mjs 固定九项原生组，并核对普通组与原生组的无遗漏覆盖。
-  # 140 多个测试文件串行要 12～20 分钟：分成 4 份同时跑，每个文件恰好落在一份里；
-  # 下面的 js-tests 汇总这 4 份，名字和以前一样。以前按序号轮流分，最慢的几个文件挤进
-  # 同一份，那份要 7.5 分钟、其余 4.3 分钟；现在 scripts/ci-test-shards.mjs 按
+  # 360 多个测试文件分成 6 份同时跑，每个文件恰好落在一份里；下面的 js-tests 汇总这 6 份，
+  # 名字和以前一样。一份再快也快不过它最慢的那个文件：分 4 份时最慢的一份要 18 分钟，
+  # 因为单个安装测试文件就要 13 分钟，所以同时拆了那两个文件。scripts/ci-test-shards.mjs 按
   # scripts/ci-test-weights.json 里的实测秒数分（最重的先放进最轻的一份），表里没有的新文件按中位数计。
+  # 改份数要同时改 matrix.shard 和 --shards；cm-test-suite.test.mjs 核对两处一致，并拦住重过平均一份一半的文件。
   js-tests-shard:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - name: Check out repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -157,14 +158,14 @@ jobs:
         run: node scripts/cm-test-suite.mjs check
 
       - name: Run every JavaScript test except the Codex-sandbox set
-        run: node scripts/cm-test-suite.mjs run ordinary --shards 4 --index ${{ matrix.shard }}
+        run: node scripts/cm-test-suite.mjs run ordinary --shards 6 --index ${{ matrix.shard }}
 
   js-tests:
     needs: js-tests-shard
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: All four shards passed
+      - name: All six shards passed
         run: '[ "${{ needs.js-tests-shard.result }}" = success ] || { echo "js-tests-shard: ${{ needs.js-tests-shard.result }}"; exit 1; }'
 
   # 历史兼容夹具（experiments/js-orchestration）：2026-09-25 起全绿，单独一个任务盯着别再烂回去。

@@ -148,11 +148,30 @@ test('parent signals reach tests, preserve failure and remove temporary homes', 
   assert.equal(fs.existsSync(fs.readFileSync(capture, 'utf8')), false);
 });
 
+// A shard can never finish before its slowest file, so one oversized file undoes the balancing.
+// The seconds add up files that a CI runner executes about three at a time, so a shard takes
+// roughly a third of its sum: a file above half of it already keeps the shard waiting. (The
+// 793s installer file that held one shard at 18 minutes was still below a full average.)
+test('CI shard matrix matches --shards and no single test file outweighs half an average shard', () => {
+  const ci = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  const count = Number(ci.match(/run ordinary --shards (\d+) /)?.[1]);
+  const matrix = ci.match(/shard: \[([\d, ]+)\]/)?.[1].split(',').map(Number);
+  assert.deepEqual(matrix, Array.from({length: count}, (_, index) => index),
+    'ci.yml: matrix.shard must list 0..N-1 for --shards N, otherwise some tests never run');
+  const weights = readWeights();
+  const total = assignShards(inventory(root).ordinary, count, weights).reduce((sum, shard) => sum + shard.seconds, 0);
+  const average = total / count;
+  const oversized = [...weights].filter(([, seconds]) => seconds > average / 2).map(([file, seconds]) => `${file} (${seconds}s)`);
+  assert.deepEqual(oversized, [], `heavier than half an average CI shard (limit ${Math.round(average / 2)}s with ${count} shards): ${oversized.join(', ')}. `
+    + 'Split the file into several *.test.mjs files that share a *-fixture.mjs module '
+    + '(see scripts/cm-ai-batch-run-fixture.mjs), then give each part its seconds in scripts/ci-test-weights.json.');
+});
+
 test('CI and release smoke consume the same entrypoint without a second exclusion list', () => {
   const ci = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
   const release = fs.readFileSync(path.join(root, 'scripts/cm-release-smoke.sh'), 'utf8');
   assert.match(ci, /node scripts\/cm-test-suite\.mjs check/);
-  assert.match(ci, /node scripts\/cm-test-suite\.mjs run ordinary --shards 4 --index \$\{\{ matrix\.shard \}\}/);
+  assert.match(ci, /node scripts\/cm-test-suite\.mjs run ordinary --shards 6 --index \$\{\{ matrix\.shard \}\}/);
   assert.match(ci, /node scripts\/cm-test-suite\.mjs run history --concurrency 4/);
   assert.match(release, /node "\$ROOT\/scripts\/cm-test-suite\.mjs" run native/);
   for (const file of nativeTests) {
