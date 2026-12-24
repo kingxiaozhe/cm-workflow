@@ -116,6 +116,8 @@ test('an ordinary cm-fix keeps cause-package, review-prompt and diagnosis reques
     claudePrompt:'3020b2f325524429415d783a7e8f1d8b90093e5cea75fb9de63c7825287b73e8',
     diagnose:'e19d35aeaeb70c639ede21b8f28d466ac936570c7339c9b3f226753b571313c5',
   });
+  // The second-round carried-over rule (cm-ai accounting) never reaches a root-cause review.
+  for(const provider of ['codex','claude'])assert.doesNotMatch(buildCauseReviewPrompt(request(pkg,provider),provider),/carried[- ]over/i);
   for(const provider of ['codex','claude'])
     assert.equal(hash(buildReducedReviewPrompt(request(pkg,provider),provider,null,{cause:true})),
       '3458fa96e4c3faf883eedeeb421b1cc79c4d2f8b71b937b94060a6a7cc994654');

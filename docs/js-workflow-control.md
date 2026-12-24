@@ -1003,6 +1003,11 @@ beforeSha256使用expected原值（缺文件为null），blocked要求空edits�
 审查提示写明 verdict 规则：P0 为安全漏洞、数据丢失或主路径崩溃／错误结果，P1 为用户会遇到的错误行为或未满足验收标准，
 P2 为合并前必须修的边界、错误处理、契约或测试缺陷，P3 为不阻断的建议；`approved` 不得有 P0–P2，`changes_requested`
 至少一条 P0–P2；finding.path 只能是 examinedPaths 或 handoff 路径，规格／设计／任务文件不是 examinedPaths。
+cm-ai 第二轮审查另有一条规则，条件是审查记账开启、第一轮有 P0–P2、交接里带逐条答复：第一轮没报告或只报成 P3 的问题，
+只够 P2 且不是本轮答复所写改动或第一轮之后新加入审查范围的文件引入、暴露的，记为以 `Carried over:` 开头的 P3，不阻断；P0、P1 照旧阻断。
+记账关闭的运行、完成检查失败后的返工、第三次受控审查、cm-fix、cm-refactor 和手工兼容流程不适用。审查包大到要用精简提示词时，
+第二轮也按原规则判定。已知限制：返修时改了任务范围内已有的文件、却没在答复里写出来的，这处改动引入的只够 P2 的问题
+会记成 `Carried over:` 不阻断条目，收尾时列出，需要人看；P0、P1 不受影响，仍阻断。不靠答复就能识别的只有第一轮之后新加入审查范围的文件。
 违反这些规则的答复不产生回执，状态为 `pending_review/review_verdict_invalid`，`reason` 以具体代码开头
 （`contradictory_verdict`、`invalid_finding_path`、`missing_material`、`review_package_mismatch`、`invalid_finding_*`），
 答复原文留在 journal 供回放复核；与传输超时共用同一 attempt 的一次重派，超出后为 `blocked/review_verdict_invalid`。

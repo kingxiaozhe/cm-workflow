@@ -9,8 +9,8 @@ import {readReviewPackage} from './review-package.mjs';
 import {reviewPaths} from './review-runner.mjs';
 import {readFixCausePackage,causeReviewPaths} from '../cm-fix/cause-package.mjs';
 import {readCarriedReview} from './reviewed-evidence-supersession-record.mjs';
-import {reviewAccountingEnabled} from './review-accounting.mjs';
-import {REVIEW_ACCOUNTING_INSTRUCTIONS,CLOSE_DISPUTED_NOTE} from './review-accounting-schema.mjs';
+import {reviewAccountingEnabled,hasBlockingFindings} from './review-accounting.mjs';
+import {REVIEW_ACCOUNTING_INSTRUCTIONS,CLOSE_DISPUTED_NOTE,CARRIED_OVER_RULE} from './review-accounting-schema.mjs';
 
 const REQUEST_LIMIT=10*1024*1024,PROMPT_LIMIT=11*1024*1024;
 // Codex rejects native input above 1,048,576 characters. Bound UTF-8 bytes
@@ -36,7 +36,7 @@ const EXCERPT_NOTE=` Its requirementsExcerpt, when present, is the approved requ
 // blocked, so each task stopped for a person 4–7 times. The second round now
 // reports unnamed variants as a scope question instead of blocking on them.
 export const VARIANT_NOTE=` In this second round, a newly found failure is a scope question, not a defect, when all of these hold: the task classifies or parses free text or another open-ended input by heuristics; the failing input is a further variant (another wording, number form, script or punctuation) that no acceptance criterion or related testCase names; and it does not crash, lose or corrupt data, break security, or change a result that was correct before this change. Report it as P3 with a message that starts with "Scope question:" and names the variant; do not block on it. Close a prior finding once the inputs it cited and the variants the criteria name are handled; report further unnamed variants of its rule as such scope questions instead of keeping it open. For such variants this replaces any instruction to check a prior rule across its entire input class.`;
-const reducedInstructions=text=>text.replace(BOUNDARY_RULE+'\n','').replace(REUSE_RULE+'\n','').replace(EXCERPT_NOTE,'').replace(CLOSE_DISPUTED_NOTE,'').replace(VARIANT_NOTE,'');
+const reducedInstructions=text=>text.replace(BOUNDARY_RULE+'\n','').replace(REUSE_RULE+'\n','').replace(EXCERPT_NOTE,'').replace(CLOSE_DISPUTED_NOTE,'').replace(VARIANT_NOTE,'').replace('\n'+CARRIED_OVER_RULE,'');
 // Root-cause review judges a diagnosis before any code exists: the duplicated-code
 // rule has nothing to compare there, so that prompt keeps the rules without it.
 const CAUSE_VERDICT_RULES=VERDICT_RULES.replace(REUSE_RULE+'\n','');
@@ -97,8 +97,10 @@ export function buildReducedReviewPrompt(raw,provider,executionPolicy=null,{caus
   const {request,reviewPackage}=readReviewerRequest(raw,provider);
   return fittedPrompt(reviewPromptData(reviewPackage,request.payload),reviewInstructions(request.payload),executionPolicy,provider,true).prompt;
 }
+// An implemented delivery cannot reach review with a prior blocking finding left
+// unanswered (validateReviewResponses), so these two facts mean the answers exist.
 const reviewInstructions=payload=>reviewAccountingEnabled(payload)
-  ?INSTRUCTIONS+'\n'+REVIEW_ACCOUNTING_INSTRUCTIONS:INSTRUCTIONS;
+  ?INSTRUCTIONS+'\n'+REVIEW_ACCOUNTING_INSTRUCTIONS+(hasBlockingFindings(payload.priorReview)?'\n'+CARRIED_OVER_RULE:''):INSTRUCTIONS;
 function reviewPromptData(reviewPackage,payload){
   return json({reviewPackage,priorReview:payload.priorReview,
     ...(Object.hasOwn(payload,'supersededReview')?{supersededReview:payload.supersededReview}:{}),
