@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createCmAiBatch,taskCommitArgs,memberRescheduleAllowed,memberRunHistory,manualCleanupCommands} from './cm-ai-batch-run.mjs';
-import {execFileSync} from 'node:child_process';
+import {createCmAiBatch,taskCommitArgs,memberRescheduleAllowed,memberRunHistory,manualCleanupCommands,gitFailure,stageAllArgs} from './cm-ai-batch-run.mjs';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
 
 for(const mode of ['continuous','qa-resume','failed-qa','cancel','learning','policy','executor','next-feature'])
@@ -98,4 +98,30 @@ test('manual cleanup commands for a kept worktree run as printed, spaces and quo
     assert.equal(fs.existsSync(worktree),false);
     assert.equal(git('branch','--list',branch).trim(),'');
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('staging excludes only the CM files git would add, and commits neither',()=>{
+  const files=['.cm-external-models-v1.json','.cm-model-config.lock'];
+  for(const ignored of [[],[files[0]],files]){
+    const repo=fs.mkdtempSync(path.join(os.tmpdir(),'cm-batch-stage-'));
+    const run=(...args)=>{const result=spawnSync('git',['-C',repo,...args],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);return result.stdout;};
+    try{
+      run('init','-q');fs.writeFileSync(path.join(repo,'.gitignore'),ignored.map(file=>file+'\n').join(''));
+      for(const file of [...files,'work.txt'])fs.writeFileSync(path.join(repo,file),'x\n');
+      run(...stageAllArgs(repo));
+      assert.equal(run('diff','--cached','--name-only'),'.gitignore\nwork.txt\n',`ignored: ${ignored}`);
+    }finally{fs.rmSync(repo,{recursive:true,force:true});}
+  }
+});
+
+test('a git failure names its step, exit state and last output on one bounded line',()=>{
+  const failure=(args,result,code)=>{const error=gitFailure(args,{status:1,signal:null,stderr:'',stdout:'',...result},code);return [error.code,error.reason];};
+  assert.deepEqual(failure(['rev-parse','HEAD'],{status:128,stderr:'fatal: bad\r\n\u2028object\0\n'}),
+    ['batch_git_rev_parse_failed','git rev-parse HEAD 失败：退出码 128；git 输出：fatal: bad / object']);
+  assert.deepEqual(failure(['commit','-m','T-001: private text'],{status:null,error:{code:'ETIMEDOUT'}}),
+    ['batch_git_commit_failed','git commit 失败：超过 60 秒被中止；git 没有输出']);
+  assert.deepEqual(failure(['commit','-m','x'],{stdout:'nothing to commit\n'},'batch_merge_commit_failed'),
+    ['batch_merge_commit_failed','git commit 失败：退出码 1；git 输出：nothing to commit']);
+  const long=failure(['add','路'.repeat(5000)],{stderr:`${'错'.repeat(5000)}\n`.repeat(50)})[1];
+  assert(Buffer.byteLength(long)<=8192&&!/[\r\n\0]/.test(long),`${Buffer.byteLength(long)} bytes`);
 });
