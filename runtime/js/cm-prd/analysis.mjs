@@ -143,18 +143,23 @@ export function createCmPrdAnalysis({input,runtime,analyze,record,processMateria
       need(Buffer.byteLength(JSON.stringify(told))<=256*1024,'prd_context_limit');
       await record({event:'decision',phase:'product_decision',data:{operation:'revise_product_decision',decision_id:value.id,stage,self_check_round:selfCheckRound}});
       decisionRevisions.push(json({id:value.id,from:prior&&{decision:prior.decision,source:prior.source},to:value.decision.trim(),userWords:value.userWords,stage,
-        draftDigest:draft?.draftDigest??null,designDraftDigest:designDraft?.draftDigest??null,selfCheckRound,contextCheck,selfCheckHistory:[...selfCheckHistory]},4*1024*1024));
+        draftDigest:draft?.draftDigest??null,designDraftDigest:designDraft?.draftDigest??null,designRiskSelection,designPromotion,selfCheckRound,contextCheck,selfCheckHistory:[...selfCheckHistory]},4*1024*1024));
       result={...result,productDecisions};messages.splice(0,messages.length,...told);
       // Questions and answers stay; replies that were drafts go with the draft.
       planning.splice(0,planning.length,...planning.filter(item=>item.role==='user'||item.result?.status==='question'));
       draft=designDraft=contextCheck=designRiskSelection=designPromotion=promotionOriginal=null;selfCheckRound=0;selfCheckHistory.length=0;
-      // A question waiting for its answer keeps waiting.
-      if(!asking){stage='analysis_ready';designPlanning=false;}
+      // A question waiting for its answer keeps waiting. designPlanning stays as it was: a batch that
+      // had to design first still does, so the revision never skips the design review.
+      if(!asking)stage='analysis_ready';
       return this.status();
     },
     selectDesignReviews(value){
       need(stage==='design_ready'&&designRiskSelection===null,'prd_design_risk_not_ready');current();
-      designRiskSelection=inspectPrdDesignRiskSelection(admission.specs,designDraft,value);return this.status();
+      const selection=inspectPrdDesignRiskSelection(admission.specs,designDraft,value),highRisk=item=>Object.values(item.signals).some(Boolean);
+      // A feature registered as high risk before a product decision was revised still needs its design review.
+      const before=decisionRevisions.flatMap(item=>item.designRiskSelection?.risks??[]).filter(highRisk).map(item=>item.feature.replace(/^\d+\./,''));
+      need(selection.risks.every(item=>highRisk(item)||!before.includes(item.feature.replace(/^\d+\./,''))),'prd_design_risk_downgraded');
+      designRiskSelection=selection;return this.status();
     },
     prepareReview(reviewStage,feature){
       need(stage==='self_check_reported_passed'||(stage==='design_ready'&&reviewStage==='design'),'prd_review_not_ready');current();

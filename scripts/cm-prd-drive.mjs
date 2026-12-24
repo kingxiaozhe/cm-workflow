@@ -72,7 +72,7 @@ const KNOWN=new Set(['repair_review_response','start','advance','plan_design','p
 const FILES={prd_analyze:'analyze.json',prd_generate:'generate.json',prd_review:'review.json',
   prd_correct:'correct.json',prd_summary:'summary.json'};
 // Stages `change` can continue from; anything else is over or was never its own.
-const CHANGE_STAGES=new Set(['ready','awaiting_user','change_requirements','change_design','change_tasks','change_check','change_check_failed','change_confirmation']);
+const CHANGE_STAGES=new Set(['ready','change_requirements','change_design','change_tasks','change_check','change_check_failed','change_confirmation']);
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const nonempty=v=>typeof v==='string'&&v.trim().length>0;
 const fail=(label,code)=>stop(2,`${label}: ${code}`);
@@ -113,6 +113,7 @@ function prepareChange({plan,base,answersRoot,admission,config,specs,state}){
   if(input===undefined)stop(2,`change 需要 change.json，文件不存在: ${file}`);
   const stored=state?.checkpoint?.change??null,again='用 cancel 结束它，再去掉 PLAN.session 重跑 change';
   if(state&&!stored)stop(2,`这个会话还没有走完第一步；${again}`);
+  if(stored?.stage==='awaiting_user')stop(2,'会话有问题在等用户回答，change 不能代答；先用 advance 交用户的真实回答，走到 change_requirements 后可以再用 change 接着走');
   if(stored&&!CHANGE_STAGES.has(stored.stage))stop(2,`会话停在 ${stored.stage}，不能再用 change；去掉 PLAN.session 新开一次`);
   let planned;
   try{planned=planPrdChangeReplies({before:stored?.before??inspectPrdChangeSnapshot(specs),directory:admission.feature,input,config,
@@ -257,7 +258,9 @@ function load(){
       if(['ready','awaiting_user'].includes(stage))asks.push('prd_analyze');
       else if(stage==='change_check')asks.push('prd_self_check');
       else if(['change_requirements','change_design','change_tasks','change_check_failed'].includes(stage))asks.push('prd_generate');
-    }else if(operation==='plan_design'||['analysis_ready','design_ready','awaiting_planning_user','awaiting_design_user','draft_self_check_failed','self_check_failed'].includes(stage))asks.push('prd_generate');
+    }else if(operation==='advance'&&stage==='analysis_ready'&&state.checkpoint.analysis.designPlanning)
+      stop(2,'本批已进入先设计后任务的流程，设计稿要重新交：用 plan_design，不能用 advance 直接出整稿');
+    else if(operation==='plan_design'||['analysis_ready','design_ready','awaiting_planning_user','awaiting_design_user','draft_self_check_failed','self_check_failed'].includes(stage))asks.push('prd_generate');
     else if(stage==='draft_ready')asks.push('prd_self_check');
     else if(['ready','awaiting_user'].includes(stage)){if(sources?.sourceInspection?.sources.some(s=>s.format!=='text')
       ||sources?.sourceInspection?.userCases?.format!=='text'&&sources?.sourceInspection?.userCases)
@@ -480,8 +483,13 @@ async function answerFor(row,answers,paths,control){
   if(row.kind==='prd_summary')return {...v,evidenceDigest:row.payload.evidenceDigest};
   return v??null;
 }
+// The PLAN of one step: never a write permission, this command stops before confirmation.
+export function changeStepPlan({plan,project,specs,runtime,cases,session,answers,text}){
+  return {project,specs,runtime,change:plan.change,...(cases?{cases}:{}),...(session?{session}:{}),answers,
+    permissions:(plan.permissions??[]).filter(item=>item==='--execution-optimizations'),
+    contextChecks:plan.contextChecks,contextJudgements:plan.contextJudgements,...(text===undefined?{}:{request:{text}})};
+}
 // One child driver per host step: same preflight, same host, same session record as typing each step.
-// Only the reviewed plan fields go along, never a write permission: this stops before confirmation.
 async function runChange({plan,project,specs,runtime,base,answersRoot,entry,changeRun,request}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'cm-prd-change-')),planFile=path.join(dir,'plan.json'),reply=path.join(dir,PRD_CHANGE_RESULT_FILE);
   process.on('exit',()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -490,11 +498,9 @@ async function runChange({plan,project,specs,runtime,base,answersRoot,entry,chan
   let stopped=false,session=plan.session,stage=changeRun.stage;
   const put=(name,value)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(value),{mode:0o600});
   const step=async operation=>{
-    if(['ready','awaiting_user',null].includes(stage))put('analyze.json',changeRun.replies.prd_analyze);
+    if(['ready',null].includes(stage))put('analyze.json',changeRun.replies.prd_analyze);
     const generated=changeRun.replies[stage==='change_check_failed'?'change_tasks':stage];if(generated)put('generate.json',generated);
-    put('plan.json',{project,specs,runtime,change:plan.change,...(entry.cases?{cases:entry.cases}:{}),...(session?{session}:{}),answers:dir,
-      permissions:(plan.permissions??[]).filter(item=>item==='--execution-optimizations'),
-      contextChecks:plan.contextChecks,contextJudgements:plan.contextJudgements,...(operation==='status'?{}:{request:{text:request.text}})});
+    put('plan.json',changeStepPlan({plan,project,specs,runtime,cases:entry.cases,session,answers:dir,...(operation==='status'?{}:{text:request.text})}));
     fs.rmSync(reply,{force:true});stderr(`change：${stage??'新会话'} → ${operation}`);
     child=spawn(process.execPath,[...process.execArgv,fileURLToPath(import.meta.url),'--plan',planFile,operation],{stdio:['ignore','pipe','inherit']});
     let out='';child.stdout.setEncoding('utf8').on('data',chunk=>{out+=chunk;});
@@ -509,11 +515,14 @@ async function runChange({plan,project,specs,runtime,base,answersRoot,entry,chan
   if(last.row){let shown=last.row;
     try{shown=presentPrdChange(last.row,answersRoot??base);}catch{stderr('短摘要生成失败，下面是宿主的完整回包；业务结果不受影响');}
     process.stdout.write(JSON.stringify(shown,null,2)+'\n');}
-  const at=session?`PLAN.session = ${session}`:'没有拿到会话编号';
-  if(!stopped&&last.code===0&&stage==='change_confirmation'){
+  const at=session?`PLAN.session = ${session}`:'没有拿到会话编号，重跑会新开会话';
+  const stale=last.row?.result?.acceptancePreview?.status==='stale',spent=last.row?.result?.round>=2;
+  if(!stopped&&last.code===0&&stage==='change_confirmation'&&!stale){
     stderr(`change 已停在确认，规格还没有改；${at}。给用户看 changedFiles 与 proposal，得到明确答复后再发 decision、save_draft`);return;}
   process.exitCode=last.code||2;
-  stderr(stage==='change_check_failed'?`change 没过自检（见 selfCheck.failed）；${at}。只改任务或用例就改 change.json 后同一会话重跑（共两次任务稿）；要改需求或设计就 cancel 后去掉 session 重跑`
+  stderr(stale?`规格或用例文件在这份提案起草后被改过，提案已失效；${at}。先 cancel，去掉 session 重跑 change`
+    :stage==='change_check_failed'&&spent?`change 两次任务稿都没过自检（见 selfCheck.failed）；${at}。本会话不能再交，cancel 后去掉 session 重跑`
+    :stage==='change_check_failed'?`change 没过自检（见 selfCheck.failed）；${at}。只改任务或用例就改 change.json 后同一会话重跑（共两次任务稿）；要改需求或设计就 cancel 后去掉 session 重跑`
     :`change 没走到确认，规格没有改；${at}。看上面的原因，修好后填这个 session 重跑会从停下的阶段继续`);
 }
 function main(){

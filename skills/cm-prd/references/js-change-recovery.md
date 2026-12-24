@@ -17,6 +17,7 @@
 ```
 
 3. 运行 `cm-prd-drive.mjs --plan PLAN.json change`。它先在本地拼出完整规格并跑宿主同一套检查，不合格就停下写明原因，此时没有建会话。
+   接手分步会话时，若有问题在等用户回答，它会停下，不代答；先用 `advance` 交用户的回答。
    通过后按下面的 1–3 步逐步走原宿主，停在 `change_confirmation`（退出码 0）；没走到确认时退出码非 0。
 4. 把输出的 `changedFiles`、`proposal`、`selfCheck` 给用户看，附 `fullResult` 路径。确认与保存仍分两步：`runId` 填进 PLAN 的 `session`，再走下面第 4、5 步。
 

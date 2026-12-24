@@ -6,7 +6,10 @@ import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {runPrdContextChecks} from './cm-prd-drive.mjs';
+import {runPrdContextChecks,changeStepPlan} from './cm-prd-drive.mjs';
+import {planPrdChangeReplies,prdChangeSessionConflict} from '../runtime/js/cm-prd/change-edits.mjs';
+import {inspectPrdChangeSnapshot} from '../runtime/js/cm-prd/change.mjs';
+import {loadConfig} from './cm-workflow-config.mjs';
 import {summarizePrdChange} from '../runtime/js/cm-prd/change-summary.mjs';
 import {runLiveDriver} from './fixtures/live-evidence-driver.mjs';
 import {aiDraftAnalyzed,AI_DRAFT_REQUIREMENTS_NOTE,AI_DRAFT_DESIGN_BASIS} from './cm-prd-ai-draft-fixture.mjs';
@@ -545,7 +548,6 @@ function changeFixture(t){
 test('change: one command takes text edits to the confirmation stop, and only decision plus save_draft write the specs',t=>{
   const f=changeFixture(t),original=savedDocs(f);
   const temporary=()=>fs.readdirSync(os.tmpdir()).filter(name=>/^cm-prd-change-[A-Za-z0-9]{6}$/.test(name)),before=new Set(temporary());
-  // A write permission in the PLAN is not passed on: this command stops before confirmation.
   f.plan.permissions=['--allow-spec-write'];
   const run=f.drive('change');assert.equal(run.status,0,run.stderr);const result=run.json.result;
   assert.equal(result.stage,'change_confirmation');assert.equal(result.selfCheck.status,'pass');assert.equal(result.confirmation,null);
@@ -559,6 +561,10 @@ test('change: one command takes text edits to the confirmation stop, and only de
   const again=f.drive('change');assert.equal(again.status,0,again.stderr);assert.equal(again.json.result.proposal.proposalDigest,result.proposal.proposalDigest);
   f.change({edits:[...f.input.edits,{file:'1.guide/tasks.md',before:'Document removal',after:'Document clean removal'}]});
   const other=f.drive('change');assert.equal(other.status,2);assert.match(other.stderr,/提案已经生成.*不一致.*cancel/s);
+  // Specs edited by hand after drafting: the stop is not reported as ready to confirm.
+  const design=path.join(f.project,'1.guide/design.md');f.change();fs.appendFileSync(design,'\nhand edit');
+  const stale=f.drive('change');assert.equal(stale.status,2);assert.match(stale.stderr,/提案已失效/);assert.doesNotMatch(stale.stderr,/已停在确认/);
+  fs.writeFileSync(design,original['design.md']);
   f.plan.request={proposalDigest:result.proposal.proposalDigest,approved:true,allowUserCaseChanges:false};
   assert.equal(f.drive('decision').status,0);assert.deepEqual(savedDocs(f),original);
   const saved=f.drive('save_draft');assert.equal(saved.status,0,saved.stderr);
@@ -601,6 +607,19 @@ test('change: a failed self-check stops the command; the same session takes corr
   const fixed=f.drive('change');assert.equal(fixed.status,0,fixed.stderr);assert.equal(fixed.json.result.stage,'change_confirmation');
   assert.equal(fixed.json.result.round,2);assert.match(JSON.stringify(fixed.json.result.changedFiles),/Document removal steps/);
   assert.deepEqual(sessions(f),[f.plan.session]);assert.deepEqual(savedDocs(f),original);
+});
+test('change: never answers a question waiting for the user, forwards no write permission and knows its limits',t=>{
+  const f=changeFixture(t);f.write('analyze.json',{status:'question',question:'旧说明要删吗？'});
+  const asked=f.drive('start');assert.equal(asked.json.result.stage,'awaiting_user',asked.stderr);f.plan.session=asked.json.result.runId;
+  const before=fs.readFileSync(f.store(f.plan.session),'utf8'),refused=f.drive('change');
+  assert.equal(refused.status,2);assert.match(refused.stderr,/等用户回答，change 不能代答/);assert.equal(fs.readFileSync(f.store(f.plan.session),'utf8'),before);
+  assert.deepEqual(changeStepPlan({plan:{change:'1.guide',permissions:['--execution-optimizations','--allow-spec-write','--allow-review-write','--allow-disposition-write','--allow-review-abandon']}}).permissions,
+    ['--execution-optimizations']);
+  const input={before:inspectPrdChangeSnapshot(f.project),directory:'1.guide',input:f.input,config:loadConfig({projectRoot:f.project})};
+  const planned=planPrdChangeReplies(input);
+  assert.throws(()=>planPrdChangeReplies({...input,userCasesProvided:true}),/prd_user_cases_missing/);
+  assert.equal(prdChangeSessionConflict({stage:'change_check_failed',round:1},planned),null);
+  assert.match(prdChangeSessionConflict({stage:'change_check_failed',round:2},planned),/两次任务稿/);
 });
 test('revise_product_decision: a changed answer keeps the session, drops the unsaved draft and is refused once saved',t=>{
   const f=fixture(t);f.write('analyze.json',analyzed);

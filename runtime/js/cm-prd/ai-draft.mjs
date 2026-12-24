@@ -22,7 +22,7 @@ export const PRD_AI_DRAFT_REFUSALS=Object.freeze(['prd_technical_question_forbid
 const nonempty=value=>typeof value==='string'&&value.trim().length>0;
 // revise_product_decision refusals, reported by name like the ones above.
 export const PRD_DECISION_REVISION_REFUSALS=Object.freeze(['prd_decision_revision_session','prd_decision_revision_not_ready',
-  'prd_decision_revision_invalid','prd_decision_revision_saved','prd_decision_unknown','prd_decision_unchanged']);
+  'prd_decision_revision_invalid','prd_decision_revision_saved','prd_decision_unknown','prd_decision_unchanged','prd_design_risk_downgraded']);
 const decisionId=value=>typeof value==='string'&&/^[A-Za-z][A-Za-z0-9-]{0,31}$/.test(value);
 // Whole-id match: R1-Q1 is not found inside R1-Q10, PD-1 not inside PD-12.
 const mentions=(text,id)=>new RegExp(`(?<![A-Za-z0-9-])${id}(?![A-Za-z0-9-])`).test(text);

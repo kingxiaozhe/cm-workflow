@@ -547,3 +547,23 @@ test('a revised product decision restarts the two self-check rounds, keeps every
   const legacy=createCmPrdAnalysis({input:entry,runtime:'codex',record:async()=>{},analyze:async()=>({status:'analyzed',summary:'x',sourcePaths:['docs/input.md'],openQuestions:[]})});
   await legacy.advance('Analyze');await assert.rejects(change(legacy,'PD-1','x'),code(/prd_decision_revision_session/));
 });
+
+test('a revised product decision never drops the design-first path or a registered high risk',async t=>{
+  const {entry}=project(t),signals=value=>({greenfieldAdr:false,architectureOrDataFlow:false,newRuntimeDependencyOrToolchain:false,publicContractDataOrSecurity:value,fiveOrMoreFunctions:false});
+  const design=note=>({status:'design',summary:'Design',features:[{name:'guide',documents:[
+    {path:'requirements.md',content:`## 功能需求\n1. [F-001] Guide\n- [ ] [AC-001] Document setup.\n\n## 范围与覆盖核对\n\n- PD-1 ${note}（来源：R1-Q1）`},
+    {path:'design.md',content:'## 方案摘要\nGuide'+AI_DRAFT_DESIGN_BASIS}]}]});
+  const replies=[design('按需求文档范围交付'),design('只写安装')];
+  const owner=createCmPrdAnalysis({input:entry,runtime:'codex',record:async()=>{},aiDraft:()=>PRD_AI_DRAFT_POLICY,
+    analyze:async()=>aiDraftAnalyzed({status:'analyzed',summary:'x',sourcePaths:['docs/input.md'],openQuestions:[]}),generate:async()=>replies.shift()});
+  const select=high=>owner.selectDesignReviews({draftDigest:owner.status().designDraft.draftDigest,risks:[{feature:'1.guide',signals:signals(high),evidence:['Synthetic']}]});
+  await owner.advance('Analyze');assert.equal((await owner.plan('Design',{designOnly:true})).stage,'design_ready');select(true);
+  const revised=await owner.reviseProductDecision({id:'PD-1',decision:'只写安装',userWords:'只要安装'});
+  assert.equal(revised.stage,'analysis_ready');assert.equal(revised.designDraft,null);assert.equal(revised.designRiskSelection,null);
+  assert.equal(owner.checkpoint().decisionRevisions[0].designRiskSelection.risks[0].signals.publicContractDataOrSecurity,true);
+  await owner.reviseProductDecision({id:'PD-1',decision:'只写卸载',userWords:'改成卸载'});await owner.reviseProductDecision({id:'PD-1',decision:'只写安装',userWords:'还是安装'});
+  await assert.rejects(owner.plan('Whole draft'),code(/prd_design_phase_required/));
+  assert.equal((await owner.plan('Design again',{designOnly:true})).stage,'design_ready');
+  assert.throws(()=>select(false),code(/prd_design_risk_downgraded/));assert.equal(owner.status().designRiskSelection,null);
+  assert.equal(select(true).designRiskSelection.risks[0].feature,'1.guide');
+});
