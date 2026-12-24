@@ -16,6 +16,8 @@ import {captureReviewBaseline} from './review-package.mjs';
 import {writeCmAiQaStatus} from './cm-ai-run-finalizer.mjs';
 import {digest,freeze,hex,id,json,need,shape,text,validCallTimeout,validIdentity} from './effect-contract.mjs';
 import {isQaEnvironmentCarrier,QA_ENVIRONMENT_SCOPES} from './qa-environment.mjs';
+import {isNativeCaseEvidence,isNativeIosEnvironment,nativeIosFresh,nativeIosInvocation,nativeIosObservation,
+  nativeIosSpec,prepareNativeIos} from './native-ios-qa.mjs';
 import {acceptanceCoverage,qaBlockedNeeds,composeQaReport} from './qa-plan-notes.mjs';
 export const QA_DEVICE_UNVERIFIED_REASON='qa_device_unverified: 浏览器用例的宿主请求超时没有拿到应答，会话可能仍在操作设备（浏览器、模拟器或真机），'
   +'宿主无法核实设备已释放，本次 QA 停在这里，不再派发后面的浏览器用例。先确认该会话已停止、设备已空闲，'
@@ -41,7 +43,7 @@ const order={ 'cm-default':['logic','commands','browser'],
   'java-backend':['commands','logic','browser'],'web-frontend':['commands','browser','logic'] };
 
 function readPlan(configuration,selectCompleted=true,periodic=false,onCoverage=null) {
-  const {codeProject,specsDir,feature,commands}=configuration;
+  const {codeProject,specsDir,feature,commands,nativeBrowserCommands=false,environment}=configuration;
   const admission=inspectCmAiAdmission({specsDir,codeProject});
   need(['ready','complete'].includes(admission.state),admission.reason??'qa_admission_required');
   const featureRoot=path.join(specsDir,feature);
@@ -55,6 +57,18 @@ function readPlan(configuration,selectCompleted=true,periodic=false,onCoverage=n
     const contract=json(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
     need(validateTestCases(contract).length===0&&contract.feature===feature.replace(/^\d+\./,''),'test_cases_invalid');
     cases=contract.cases;
+  }
+  const caseKinds=new Map(cases.map(item=>[item.id,item.kind]));
+  const isBrowserCase=caseId=>caseKinds.get(caseId)==='browser';
+  const nativeOutputs=new Set(),nativeCommandIds=[];
+  for(const item of commands){
+    for(const caseId of item.caseIds)
+      need(caseKinds.get(caseId)==='logic'||nativeBrowserCommands&&isBrowserCase(caseId),'qa_command_mapping_invalid');
+    if(item.caseIds.some(isBrowserCase)){
+      const {base}=nativeIosSpec(item.command,item.codeProject??codeProject,environment.target);
+      need(!Object.hasOwn(item,'reuseCheck')&&!nativeOutputs.has(base),'qa_native_command_invalid');
+      nativeOutputs.add(base);nativeCommandIds.push(item.id);
+    }
   }
   const context=selectCompleted?inspectCmAiQaTaskContext({specsDir,codeProject,feature}):{completed:[],pending:0,dropped:[]};
   const completed=new Set(context.completed.filter(task=>task.feature===feature).map(task=>task.id));
@@ -77,13 +91,12 @@ function readPlan(configuration,selectCompleted=true,periodic=false,onCoverage=n
   // A command declared only for such cases is not run for them either.
   const droppedCommands=commands.filter(item=>item.caseIds.length>0&&item.caseIds.every(caseId=>droppedIds.has(caseId)))
     .map(item=>({id:item.id,caseIds:item.caseIds}));
-  const schedule=()=>{const wanted=new Set(selected.filter(item=>item.kind==='logic').map(item=>item.id));
+  const schedule=()=>{const wanted=new Set(selected.filter(item=>item.kind==='logic'||nativeBrowserCommands).map(item=>item.id));
     return commands.filter(item=>!droppedCommands.some(other=>other.id===item.id)&&((config.policies.tests.includes('commands')
-      &&(context.pending===0||item.caseIds.length===0))||item.caseIds.some(caseId=>wanted.has(caseId))));};
+      &&(context.pending===0||item.caseIds.length===0)&&!(item.caseIds.length&&item.caseIds.every(isBrowserCase)))
+      ||item.caseIds.some(caseId=>wanted.has(caseId))));};
   let scheduled=schedule();
   if(periodicDeferred.length&&selected.length===0&&scheduled.length===0){periodicDeferred.length=0;selected=ready;scheduled=schedule();}
-  for(const item of commands)for(const caseId of item.caseIds)
-    need(cases.some(candidate=>candidate.id===caseId&&candidate.kind==='logic'),'qa_command_mapping_invalid');
   const modes=order[config.project.workflow].filter(mode=>mode==='commands'
     ?scheduled.length>0||(config.policies.tests.includes('commands')&&(context.pending===0||commands.length===droppedCommands.length))
     :selected.some(item=>item.kind===mode));
@@ -94,6 +107,7 @@ function readPlan(configuration,selectCompleted=true,periodic=false,onCoverage=n
   if(onCoverage&&selectCompleted)onCoverage(acceptanceCoverage({featureRoot,cases,
     selectedIds:new Set(selected.map(item=>item.id)),applicableIds:new Set(applicable.map(item=>item.id)),droppedIds}));
   return json({config,cases:selected,...(selectCompleted?{deferred_cases:deferred}:{}),commands:scheduled,modes,
+    ...(nativeBrowserCommands?{nativeCommandIds}:{}),
     ...(noApplicableCases?{no_applicable_cases:true}:{}),...(droppedCases.length?{dropped_task_cases:droppedCases}:{}),
     ...(periodicDeferred.length?{periodic_deferred_cases:periodicDeferred}:{}),
     ...(droppedCommands.length?{dropped_task_commands:droppedCommands}:{})});
@@ -130,13 +144,19 @@ const CORRECTION_INSTRUCTION='Only the evidence list of the previous PASS answer
   +'PASS, answer FAIL or BLOCKED.';
 // Every other condition of the verdict must already hold, so the correction can
 // only ever change the evidence: same environment, cleanup as the case requires.
-function answerProblems(configuration,observed,environment,item){
+function browserEvidenceFile(configuration,file,directory){
+  const target=reportFile(configuration.specsDir,file);
+  if(directory)need(isNativeCaseEvidence(directory,target),'qa_evidence_outside_case');
+  return target;
+}
+
+function answerProblems(configuration,observed,environment,item,directory){
   if(observed.verdict!=='PASS'||observed.cleanup==='failed'||(item.cleanup.length>0&&observed.cleanup!=='completed')
     ||digest(observed.environment)!==digest(environment))return [];
   const problems=[];let files=null;
   try{files=evidence(observed.evidence);}catch{problems.push({code:'evidence_list_invalid'});}
   for(const file of files??[]){
-    try{if(fs.statSync(reportFile(configuration.specsDir,file)).size===0)problems.push({code:'evidence_empty',path:file});}
+    try{if(fs.statSync(browserEvidenceFile(configuration,file,directory)).size===0)problems.push({code:'evidence_empty',path:file});}
     catch{problems.push({code:'evidence_outside_reviews_or_missing',path:file});}
   }
   return problems;
@@ -156,6 +176,19 @@ function reusedTaskCheck(command,checks,packageDigest){
   if(check.outcome!=='passed'||check.exitCode!==0)return {unavailable:'check_not_passed'};
   const evidence=`reused task check ${check.id} of reviewed package ${packageDigest.slice(0,12)}: ${String(check.evidence??'')}`.slice(0,500);
   return {observed:{outcome:'passed',exitCode:0,evidence}};
+}
+
+function nativeCommandEvidence(plan,item,results){
+  const mappings=plan.commands.filter(command=>command.caseIds.includes(item.id));
+  if(!item.blocking&&mappings.length===0)return null;
+  const commands=mappings.map(({id,command})=>{
+    const observed=results.get(id);
+    return {id,command,outcome:observed?.outcome??'unavailable',exitCode:observed?.exitCode??null,...observed?.nativeCommand};
+  });
+  const problem=commands.length===0?'native_command_mapping_missing'
+    :commands.some(result=>result.outcome==='failed')?'native_command_failed'
+    :commands.some(result=>result.outcome!=='passed'||result.exitCode!==0)?'native_command_unavailable':null;
+  return {commands,problem};
 }
 
 function evidence(raw) {
@@ -199,9 +232,11 @@ function saveReport(configuration,binding,rows,summary,plan,notes=null) {
   return target;
 }
 
-export function createHostQaExecutor(options) {
+// The injection is available only to the trusted in-process fixture harness.
+// Workflow configuration data cannot choose the native executable or runner.
+export function createHostQaExecutor(options,{nativeInvocation=nativeIosInvocation}={}) {
   const keys=['specsDir','codeProject','feature','runtime','requirements','commands','environment','timeoutMs','logHome'];
-  shape(options,[...keys,...['logic','browser','specsRoot','codeProjects','bootstrap'].filter(key=>Object.hasOwn(options,key))]);
+  shape(options,[...keys,...['logic','browser','specsRoot','codeProjects','bootstrap','nativeBrowserCommands'].filter(key=>Object.hasOwn(options,key))]);
   const {logic=null,browser=null,...raw}=options,configuration=json(raw);
   for(const capability of [logic,browser])need(capability===null||typeof capability==='function');
   for(const name of ['specsDir','codeProject','logHome'])need(path.isAbsolute(configuration[name]),'unsupported_path');
@@ -233,6 +268,12 @@ export function createHostQaExecutor(options) {
   const environment=configuration.environment;
   need(QA_ENVIRONMENT_SCOPES.includes(environment.scope),'qa_environment_required');text(environment.target);
   need(isQaEnvironmentCarrier(environment.kind,environment.carrier),'qa_environment_required');
+  if(Object.hasOwn(configuration,'nativeBrowserCommands')){
+    need(configuration.nativeBrowserCommands===true&&isNativeIosEnvironment(environment),'qa_native_command_environment_invalid');
+    // The protected sandbox has no simulator service and cannot write the device lock: refuse
+    // before the task starts instead of blocking every case at the end.
+    need(!Object.hasOwn(configuration,'specsRoot'),'qa_native_command_protected_unsupported');
+  }
   const describe=plan=>{
     need(!plan.cases.some(item=>ids.has(item.id)),'qa_id_conflict');
     // One missing-command item keeps an empty invocation from passing as zero tests.
@@ -274,6 +315,7 @@ export function createHostQaExecutor(options) {
         ...(configuration.bootstrap?{bootstrapRequirements:configuration.bootstrap.requirements}:{}),
         ...(roots?{codeProjectPaths:codeProjectPaths(configuration.codeProject,resolveCodeProjects(configuration.codeProject,roots))}:{})});
       const before=snapshot(),rows=[],commandResults=new Map(),reasons=new Map();
+      const nativeCommands=new Set(plan.nativeCommandIds??[]);
       const route=role=>{
         notCancelled();unchanged();
         const result=resolveRole(loadConfig({projectRoot:configuration.codeProject}),role,configuration.runtime);
@@ -293,6 +335,15 @@ export function createHostQaExecutor(options) {
           else if(!plan.commands.length)rows.push({id:'commands-unavailable',kind:'commands',verdict:'BLOCKED',evidence:['No declared project test command',...dropped]});
           for(const command of plan.commands){
             notCancelled();
+            const cwd=roots?command.codeProject:configuration.codeProject;
+            const native=nativeCommands.has(command.id)
+              ?prepareNativeIos(command.command,nativeIosSpec(command.command,cwd,environment.target),binding.testRunId):null;
+            if(native&&!nativeIosFresh(native)){
+              const observed={outcome:'unavailable',exitCode:null,evidence:'host check: native_output_unavailable',nativeCommand:native};
+              commandResults.set(command.id,observed);
+              rows.push({id:command.id,kind:'commands',verdict:'BLOCKED',exitCode:null,evidence:[observed.evidence],nativeCommand:native});
+              continue;
+            }
             const reuse=reusedTaskCheck(command,completionChecks,binding.packageDigest);
             if(reuse.observed){
               commandResults.set(command.id,reuse.observed);
@@ -303,7 +354,7 @@ export function createHostQaExecutor(options) {
             // Q13: the command's process group identity, so a cleanup_failed row can
             // later be released once the host proves that group gone.
             let spawned=null;
-            const check=createHostCheck({cwd:roots?command.codeProject:configuration.codeProject,commands:[{id:command.id,command:command.command}],
+            const check=createHostCheck({cwd,commands:[{id:command.id,command:native?nativeInvocation(native):command.command}],
               timeoutMs:configuration.timeoutMs,specsRoot:configuration.specsRoot??null,onProgress:reportHostCheckProgress,
               onSpawn:({pid})=>{spawned={pid,process_start_time:readProcessStartTime(pid)};}});
             const failedCleanup=()=>({...resource,...(spawned?spawned:{})});
@@ -320,9 +371,11 @@ export function createHostQaExecutor(options) {
               logStep(configuration,binding,'resource','cleanup_failed',failedCleanup(),'QA command cleanup not confirmed');throw error;
             }
             notCancelled();
+            if(native)observed={...nativeIosObservation(native,observed),nativeCommand:native};
             commandResults.set(command.id,observed);
             rows.push({id:command.id,kind:'commands',verdict:observed.outcome==='passed'?'PASS':observed.outcome==='failed'?'FAIL':'BLOCKED',
               exitCode:observed.exitCode,evidence:[...(roots?[`cwd=${command.codeProject}`]:[]),observed.evidence],
+              ...(native?{nativeCommand:native}:{}),
               ...(reuse.unavailable?{reuseUnavailable:reuse.unavailable}:{})});
           }
         }else for(const item of plan.cases.filter(candidate=>candidate.kind===stage)){
@@ -331,8 +384,10 @@ export function createHostQaExecutor(options) {
           // files, the only place an answer's evidence is accepted from. Only a path:
           // the host creates nothing there, and reportFile still judges every file.
           const evidenceDirectory=stage==='browser'?path.join(configuration.specsDir,'.reviews','qa-evidence',binding.testRunId,item.id):null;
+          const caseEvidenceDirectory=configuration.nativeBrowserCommands?evidenceDirectory:null;
+          const native=stage==='browser'&&configuration.nativeBrowserCommands?nativeCommandEvidence(plan,item,commandResults):null;
           const request=freeze({...binding,case:item,route:routed,environment,...(roots?{codeProjects:roots}:{}),
-            ...(evidenceDirectory?{evidenceDirectory}:{})});
+            ...(evidenceDirectory?{evidenceDirectory}:{}),...(native?{nativeCommandEvidence:native.commands}:{})});
           if(stage==='logic'){
             let observed,hostRequestTimeout=false;
             try{observed=logic===null?{verdict:'INSUFFICIENT_EVIDENCE',evidence:['Logic host unavailable']}:json(await logic(request,signal));}
@@ -348,7 +403,8 @@ export function createHostQaExecutor(options) {
           }else{
             logStep(configuration,binding,'test_run','case_start',{case_id:item.id},'QA browser case started');
             let observed,hostRequestTimeout=false,answered=false;
-            if(browser===null||item.expected.some(value=>value.includes('[需确认]')))
+            const needsConfirmation=item.expected.some(value=>value.includes('[需确认]'));
+            if(browser===null||needsConfirmation||native?.problem)
               observed={verdict:'BLOCKED',evidence:[],environment,cleanup:'not_needed'};
             else try{observed=json(await browser(request,signal));answered=true;}
             catch(error){
@@ -363,7 +419,7 @@ export function createHostQaExecutor(options) {
             // One correction round inside the same case, before any verdict is
             // recorded, so a form slip does not spend a whole QA round as BLOCKED.
             let answerCorrection=null;
-            const problems=answered?answerProblems(configuration,observed,environment,item):[];
+            const problems=answered?answerProblems(configuration,observed,environment,item,caseEvidenceDirectory):[];
             if(problems.length){
               // The first answer is kept: the correction may only replace its evidence.
               answerCorrection={problems,first:{verdict:observed.verdict,environment:observed.environment,cleanup:observed.cleanup}};
@@ -383,7 +439,7 @@ export function createHostQaExecutor(options) {
             let evidenceProblem=changedAnswer?'qa_correction_changed_answer':null;
             if(observed.verdict!=='BLOCKED'&&evidenceProblem===null)try{
               for(const file of evidence(observed.evidence)){
-                const target=reportFile(configuration.specsDir,file);
+                const target=browserEvidenceFile(configuration,file,caseEvidenceDirectory);
                 need(fs.statSync(target).size>0,'qa_evidence_required');
               }
             }catch{evidenceProblem='qa_evidence_required';}
@@ -394,6 +450,7 @@ export function createHostQaExecutor(options) {
             // explicit rerun on the same code can change this outcome.
             rows.push({id:item.id,kind:'browser',origin:item.origin,blocking:item.blocking,verdict,
               evidence:observed.evidence,evidenceProblem,environment:observed.environment,cleanup:observed.cleanup,
+              ...(native?{commandEvidence:native.commands.map(command=>command.id),nativeCommandProblem:native.problem}:{}),
               ...(hostRequestTimeout?{hostRequestTimeout:true}:{}),
               ...(answerCorrection?{answerCorrection}:{}),
               ...(answered&&observed.verdict==='BLOCKED'?{hostDeclaredBlocked:true}:{})});
@@ -404,7 +461,7 @@ export function createHostQaExecutor(options) {
             // A missing capability and an unresolved [需确认] come first: neither is a
             // host fault a rerun can fix, whatever the cleanup or evidence looked like.
             const blockedReason=verdict!=='BLOCKED'||answered&&observed.verdict==='BLOCKED'||hostRequestTimeout&&!answered?null
-              :browser===null?'unavailable':item.expected.some(value=>value.includes('[需确认]'))?'needs_confirmation'
+              :browser===null?'unavailable':needsConfirmation?'needs_confirmation':native?.problem?native.problem
               :evidenceProblem!==null?'evidence':digest(observed.environment)!==digest(environment)?'environment'
               :observed.cleanup==='failed'||(item.cleanup.length>0&&observed.cleanup!=='completed')?'cleanup':'unclassified';
             logStep(configuration,binding,'test_run',verdict==='BLOCKED'?'case_blocked':'case_complete',

@@ -1141,7 +1141,8 @@ PASS 且提供 `execution.applicableAgentFiles` 时继续原上下文刷新；FA
 
 `runtime/js/cm-ai/host-qa-executor.mjs` 的 `createHostQaExecutor` 可直接装入上述位置。
 可信宿主提供 specs/code 根、feature、runtime、requirements 路径、timeoutMs、logHome，
-以及已获准的 `commands: [{id, command: [程序, ...参数], caseIds: [逻辑用例ID]}]`。
+以及已获准的 `commands: [{id, command: [程序, ...参数], caseIds: [用例ID]}]`。
+常规 `caseIds` 绑定逻辑用例，iOS 模拟器交互用例可启用下方的原生命令绑定。
 命令与覆盖关系是宿主根据项目声明提供的数据，不能从模型文本或用例steps直接生成执行。
 可选 `logic(request, signal)` 和 `browser(request, signal)` 使用当前宿主实际工具；
 适配器本身不调用模型、不启动或安装浏览器、不修代码。浏览器宿主须遵守用户选定的工具策略。
@@ -1157,6 +1158,25 @@ cleanup只能为completed/not_needed/failed。有cleanup要求却未完成、载
 environment由可信宿主预先绑定`{kind, carrier, target, scope}`，scope仅local/test；
 Web仅browser，App仅模拟器/真机，小程序仅微信开发者工具/真机，不接受Web替代形态证据。
 真实权限、目标环境、用例解释和具体证据真实性仍由宿主负责，声明路由不是授权。
+
+在 workflow 的 `qa` 中设置 `nativeBrowserCommands: true` 可为本机 iOS 模拟器同时登记命令和交互证据。
+`environment` 使用 `kind: "app"`、`carrier: "ios-simulator"`、`scope: "local"`，`target` 列出实际系统版本和模拟器 UDID。
+原生命令按 `commands[].caseIds` 绑定已批准的交互用例。直接声明 `/usr/bin/xcodebuild` 和代码根内的 `-project` 或 `-workspace`。
+`-destination` 指定单一 `platform=iOS Simulator,id=<UDID>`，UDID 必须属于 `target`，数组末尾使用 `test`。
+`-resultBundlePath` 使用唯一绝对路径，例如 `/path/to/native-results/main.xcresult`。上级目录要已存在，CM 在文件名中插入本轮 `testRunId`。
+CM 在命令运行期间独占设备锁 `~/.config/app-development/device-locks/<UDID>.lock`（`flock`），并保留真实结果包、摘要、原始命令日志和设备锁回执。
+这把锁只挡得住锁同一个文件的程序；项目自己另设的锁目录、手动操作和命令结束后的 `qa_browser` 走查都不在它的范围内，仍要自行独占设备。
+同仓保护模式（`--protected-*`）的检查在沙箱里跑，用不了模拟器：同时配置会以 `qa_native_command_protected_unsupported` 拒绝，请把 specs 与代码分根。
+这些文件都使用本轮路径，历史同名结果保持原样。原生命令要求本轮重新执行，`reuseCheck` 只用于其他命令。
+
+启用后，每条选中的阻断交互用例及每条有命令绑定的可选交互用例，都要等全部绑定命令退出 0 后才发出 `qa_browser` 请求。
+例如主机命令绑定 `TC-003` 和 `TC-005`，小屏命令绑定 `TC-005`，则 `TC-005` 需要两条命令都通过。
+缺映射、设备占用、超时或缺少对应模拟器的有效 XCResult 时，该用例记 `BLOCKED`。真实非零退出使该命令和本轮 QA 记 `FAIL`。
+有效 XCResult 要有通过的用例和零失败、零跳过。完成的环境阻断可沿用 `--rerun-blocked-qa`。缺映射需先修正 QA 配置。
+`qa_browser` 的 `nativeCommandEvidence` 与报告的命令行指向本轮实际参数、结果包、摘要、日志和锁回执。
+应答按用例核对实际 XCResult 或原生走查，返回同一环境、清理状态和 `evidenceDirectory` 内的真实证据文件。
+报告的 `commandEvidence` 记录支撑本次裁决的命令 id。
+省略 `nativeBrowserCommands` 时，已有本机交互、网页、逻辑用例及历史运行继续使用原配置和结果合同。
 
 QA 命令可另带 `reuseCheck: "<任务检查 id>"`（只限单代码根）：本任务审查包里同 id 的检查命令逐项相同、
 结果为 passed 且退出码 0，且运行器 `qaCompletionChecks` 核对代码根仍与该审查包一致时，这条 QA 命令直接取该检查结果，

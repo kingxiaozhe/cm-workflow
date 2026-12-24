@@ -113,6 +113,9 @@ jobs:
       - name: Run task handoff and review gate fixtures
         run: python3 scripts/test-task-gate.py
 
+      - name: Run native iOS QA lock and XCResult fixtures
+        run: python3 -B scripts/test-native-ios-qa.py
+
       - name: Scan Git history with Gitleaks
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:

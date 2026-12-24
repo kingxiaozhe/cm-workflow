@@ -256,7 +256,7 @@ function timedOutCases(items,code,requestTimeoutMs,attestation=null,allowHostBlo
 // (timeout, kill, spawn or output transport): an environment outcome, not the
 // product's answer. A real non-zero exit stays a product FAIL unless the
 // operator explicitly declares, and the log records, an environment failure.
-const UNAVAILABLE_COMMAND=/^host check: (?:timeout|signal_exit|spawn_failed|output_limit|output_read_failed|output_capture_failed|cleanup_failed)$/;
+const UNAVAILABLE_COMMAND=/^host check: (?:timeout|signal_exit|spawn_failed|output_limit|output_read_failed|output_capture_failed|cleanup_failed|native_(?:device_busy|executor_unavailable|command_interrupted|test_results_incomplete|receipt_invalid|output_unavailable))$/;
 const unavailableCommand=row=>row?.kind==='commands'&&row.exitCode===null
   &&Array.isArray(row.evidence)&&UNAVAILABLE_COMMAND.test(row.evidence.at(-1));
 const exitedCommand=row=>row?.kind==='commands'&&Number.isSafeInteger(row.exitCode)&&row.exitCode!==0;
@@ -399,6 +399,11 @@ function recoverableCases(items,specsDir,environment,code='qa_rerun_not_blocked_
   // gap as a failed one; only the durable case row (blocked_reason, written with
   // answered_verdict under recovery_rule 3) proves it, and the report must agree.
   const skippedCleanup=row=>verdictRule&&row.cleanup!=='completed'&&blockedRows.get(row.id)?.blocked_reason==='cleanup';
+  // No live answer was requested when a native command lacked an exit. Require
+  // the executor's durable cause and the unavailable mapped command in its report.
+  const nativeCommandProblem=(row,reason,test)=>verdictRule&&row.kind==='browser'&&resolved(row)
+    &&row.nativeCommandProblem===reason&&blockedRows.get(row.id)?.blocked_reason===reason
+    &&!Object.hasOwn(blockedRows.get(row.id),'answered_verdict')&&mapped(row,test);
   const eligible=row=>(
     row.kind==='logic'&&resolved(row)&&(row.staticVerdict==='INSUFFICIENT_EVIDENCE'
       // Blocked only by a mapped command without exit code, derived from the
@@ -407,6 +412,8 @@ function recoverableCases(items,specsDir,environment,code='qa_rerun_not_blocked_
     ||row.kind==='browser'&&resolved(row)&&sessionVerdictOk(row)&&(typeof row.evidenceProblem==='string'&&row.evidenceProblem.length>0
       ||row.cleanup==='failed'||skippedCleanup(row)||row.hostRequestTimeout===true||declaredInLog.has(row.id)&&row.hostDeclaredBlocked===true
       ||environment!=null&&row.environment!=null&&digest(row.environment)!==digest(environment))
+    ||nativeCommandProblem(row,'native_command_unavailable',unavailableCommand)
+    ||environmentFailure&&nativeCommandProblem(row,'native_command_failed',exitedCommand)
     ||unavailableCommand(row));
   // A row BLOCKED only because the source changed during execution is recovered
   // by what it was before the change: PASS, or a BLOCKED that is itself
