@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://github.com/kingxiaozhe/cm-workflow/actions/workflows/ci.yml"><img src="https://github.com/kingxiaozhe/cm-workflow/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-151515" alt="MIT License"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Shield%201.0.0-151515" alt="PolyForm Shield License 1.0.0"></a>
   <img src="https://img.shields.io/badge/Codex-native-2E6655" alt="Codex native">
   <img src="https://img.shields.io/badge/Claude%20Code-compatible-C44B32" alt="Claude Code compatible">
 </p>
@@ -625,4 +625,13 @@ python3 scripts/scan-public-safety.py
 
 ## License
 
-[MIT License](LICENSE)。Darwin Skill、neat-freak 只读核对原则与 Kenney CC0 素材的来源和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+[PolyForm Shield License 1.0.0](LICENSE)。以下是方便阅读的说明，与许可证原文不一致时以原文为准：
+
+- **可以**：个人和公司免费使用，包括用它开发不与下一条所列产品竞争的商业项目；可以修改，也可以再分发，再分发时要附上许可证（或其网址）和 `Required Notice:` 声明。
+- **不可以**：用它（含修改版）提供与 CM Workflow 竞争的产品或服务，也不可以用它提供与许可方或其关联方用 CM Workflow 提供的产品竞争的产品或服务；免费提供也算。
+- **你的产出**：我们不主张你自己写出的规格、代码和文档的版权。其中复制自 CM Workflow 的内容（如规则模板、钩子脚本）仍适用本许可证；用它开发上述竞争产品不在许可范围内。
+- **旧版本不变**：0.29.0 及更早版本，以及更换许可证之前已公开的提交，仍按 MIT 许可证使用。
+
+源码公开可读，但这不是 OSI 定义的开源许可证。名称与标识的使用规则见 [docs/trademark.md](docs/trademark.md)。
+
+Darwin Skill、neat-freak 只读核对原则与 Kenney CC0 素材的来源和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
