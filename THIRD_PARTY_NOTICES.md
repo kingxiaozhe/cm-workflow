@@ -1,7 +1,9 @@
 # Third-party notices
 
-CM Workflow is MIT licensed. The following bundled materials retain their own
-attribution and license status.
+CM Workflow is licensed under the PolyForm Shield License 1.0.0 (see `LICENSE`).
+Versions and commits published before that change remain available under the MIT
+License. The following bundled materials are not covered by the PolyForm Shield
+License; they retain their own attribution and license status.
 
 ## Neat-freak read-only closeout principles
 
@@ -22,8 +24,8 @@ attribution and license status.
 The upstream repository did not contain a standalone `LICENSE` file when this
 copy was imported. Its README explicitly declares “MIT” in the license section
 and “MIT License © 花叔 Huashu”. The local `NOTICE.md` records the imported
-files and portability changes. The repository-level MIT license supplies the
-full license text; this notice preserves the upstream attribution.
+files and portability changes, and carries the full MIT license text so that it
+travels with every copy of the Skill.
 
 ## Matt Pocock skills (optional, not bundled)
 
