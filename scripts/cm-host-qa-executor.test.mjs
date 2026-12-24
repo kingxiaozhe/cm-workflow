@@ -10,6 +10,8 @@ import {createHostToolBridge} from '../runtime/js/cm-ai/host-tool-bridge.mjs';
 import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {createHostQaDecisionProvider} from '../runtime/js/cm-ai/host-qa-policy.mjs';
 import {createHostQaExecutor} from '../runtime/js/cm-ai/host-qa-executor.mjs';
+import {createHostWorkflowCapabilities,validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
+import {nativeIosInvocation,nativeIosSpec,prepareNativeIos} from '../runtime/js/cm-ai/native-ios-qa.mjs';
 import {recordCmAiQaDecision,recordCmAiQaRun,inspectCmAiQaResult,readCmAiQaRunRound,readCmAiQaBlockedNeeds} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {qaBlockedNeeds,composeQaReport,QA_NOTES_OMITTED} from '../runtime/js/cm-ai/qa-plan-notes.mjs';
 
@@ -1609,5 +1611,256 @@ test('reuseCheck takes only an identical passed task check; otherwise the comman
   const f=fixture();
   try{
     assert.throws(()=>createHostQaExecutor({...f.configuration,commands:[{...f.configuration.commands[0],reuseCheck:'bad id'}]}));
+  }finally{f.cleanup();}
+});
+
+const mainSimulator='11111111-1111-1111-1111-111111111111',smallSimulator='22222222-2222-2222-2222-222222222222';
+
+function nativeQaFixture(f,smallOutcome='pass'){
+  const {codeProject,specsDir,feature}=f.configuration;
+  fs.writeFileSync(path.join(codeProject,'.cm-workflow.json'),JSON.stringify({version:1,
+    project:{workflow:'cm-default'},policies:{tests:['logic']}}));
+  const file=path.join(specsDir,feature,'test-cases.json'),contract=JSON.parse(fs.readFileSync(file,'utf8'));
+  const [logic,archive,search]=contract.cases;
+  contract.cases=[logic,{...logic,id:'TC-002'},{...archive,id:'TC-003'},{...logic,id:'TC-004'},
+    {...search,id:'TC-005',blocking:true}];
+  fs.writeFileSync(file,JSON.stringify(contract));
+  fs.mkdirSync(path.join(codeProject,'Fixture.xcodeproj'));
+  const runtimeFixture=path.join(f.root,'synthetic-apple-runner.mjs');
+  // The trusted in-process seam lets fixtures stop before invoking Apple tools.
+  fs.writeFileSync(runtimeFixture,`import fs from 'node:fs';
+const proof=JSON.parse(process.argv[2]),mode=process.argv[3];
+const {receipt:receiptFile,...receipt}=proof;
+Object.assign(receipt,{acquiredAt:'2026-09-08T01:00:00Z',releasedAt:'2026-09-08T01:00:01Z',
+  exitCode:0,outcome:'passed',reason:null});
+if(mode==='timeout'){setInterval(()=>{},100);}
+else if(mode==='no-receipt'){process.exitCode=0;}
+else{
+  if(mode==='fail'){Object.assign(receipt,{exitCode:65,outcome:'failed',reason:'native_xcodebuild_failed'});process.exitCode=65;}
+  else if(mode==='busy'){Object.assign(receipt,{exitCode:null,outcome:'unavailable',reason:'native_device_busy',
+    acquiredAt:null,releasedAt:null});process.exitCode=75;}
+  else if(mode==='no-results'){Object.assign(receipt,{outcome:'unavailable',reason:'native_test_results_incomplete'});process.exitCode=75;}
+  else if(mode==='other-receipt')receipt.command=[...receipt.command,'other'];
+  if(['pass','other-receipt'].includes(mode)){fs.mkdirSync(proof.xcresult);fs.writeFileSync(proof.summary,'Synthetic summary');}
+  fs.writeFileSync(receiptFile,JSON.stringify(receipt));
+}
+`);
+  const native=(id,device,caseIds)=>({id,caseIds,command:['/usr/bin/xcodebuild','-project','Fixture.xcodeproj','-scheme','Fixture',
+    '-destination',`platform=iOS Simulator,id=${device}`,'-resultBundlePath',path.join(f.root,`${id}.xcresult`),'test']});
+  const main=native('main-ios',mainSimulator,smallOutcome==='missing'?['TC-003']:['TC-003','TC-005']);
+  const small=native('small-ios',smallSimulator,['TC-005']);
+  const original=f.configuration;
+  f.configuration={...original,nativeBrowserCommands:true,environment:{kind:'app',carrier:'ios-simulator',scope:'local',
+    target:`Main iOS 26.5 (${mainSimulator}), Small iOS 17.5 (${smallSimulator})`},
+    commands:[{...original.commands[0],caseIds:['TC-001','TC-002','TC-004']},main,...(smallOutcome==='missing'?[]:[small])],timeoutMs:1800};
+  const selected=[];
+  const nativeInvocation=proof=>{
+    selected.push(proof);
+    return [process.execPath,runtimeFixture,JSON.stringify(proof),proof.device===smallSimulator?smallOutcome:'pass'];
+  };
+  return {main,small,nativeInvocation,selected};
+}
+
+function nativeObservation(request,mode){
+  const file=mode==='wrong-case'?path.resolve(request.evidenceDirectory,'..','other-case','observation.txt')
+    :path.join(request.evidenceDirectory,'observation.txt');
+  fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'Synthetic native observation');
+  const environment=mode==='wrong-environment'?{...request.environment,target:'wrong simulator'}:request.environment;
+  return {verdict:mode==='live-fail'?'FAIL':'PASS',environment,
+    evidence:[mode==='missing-evidence'?'no-evidence.txt':file],cleanup:mode==='incomplete-cleanup'?'not_needed':'completed'};
+}
+
+test('opted-in native workflow binds two xcodebuild commands and live evidence to TC-003 and TC-005',async()=>{
+  const f=fixture();
+  try{
+    const {main,small,nativeInvocation,selected}=nativeQaFixture(f),seen=[];
+    const {commands,environment}=f.configuration;
+    const configuration=validateHostWorkflowConfiguration({documentationPaths:[],applicableAgentFiles:[],
+      qa:{commands,environment,nativeBrowserCommands:true}});
+    const {qaExecutor:wired}=createHostWorkflowCapabilities({definition:f.configuration,configuration,allowQa:true,bridge:{}});
+    assert.equal(wired.configuration.nativeBrowserCommands,true);
+    const qaExecutor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>{seen.push(request);return nativeObservation(request);}}, {nativeInvocation});
+    const binding=begin(f,qaExecutor),result=await qaExecutor.run(binding,new AbortController().signal);
+    assert.deepEqual(seen.map(request=>request.case.id),['TC-003','TC-005']);
+    assert.equal(selected.length,2);
+    for(const [request,mappings] of [[seen[0],[[main,selected[0]]]],[seen[1],[[main,selected[0]],[small,selected[1]]]]]){
+      assert.deepEqual(request.environment,environment);
+      assert.deepEqual(request.nativeCommandEvidence,mappings.map(([{id},proof])=>({id,...proof,outcome:'passed',exitCode:0})));
+      for(const [{id},proof] of mappings){
+        assert.equal(proof.xcresult,path.join(f.root,`${id}.${binding.testRunId}.xcresult`));
+        const receipt=JSON.parse(fs.readFileSync(proof.receipt));
+        assert.deepEqual(receipt.command,proof.command);assert.equal(receipt.device,proof.device);
+        assert(Date.parse(receipt.releasedAt)>Date.parse(receipt.acquiredAt));
+      }
+    }
+    const rows=Object.fromEntries(reportSections(result.report));
+    assert.deepEqual(rows['TC-003'].commandEvidence,[main.id]);
+    assert.deepEqual(rows['TC-005'].commandEvidence,[main.id,small.id]);
+    assert.deepEqual(rows[small.id].nativeCommand,selected[1]);
+    assert.equal(rows['TC-005'].verdict,'PASS');assert.equal(result.passed,8);assert.equal(result.result,'PASS');
+    recordCmAiQaRun({...binding,phase:'complete',result,logHome:f.configuration.logHome});
+    const {codeProject,mode,caseCount,...query}=binding;
+    assert.equal(inspectCmAiQaResult(query).status,'passed');
+  }finally{f.cleanup();}
+});
+
+for(const [commandMode,liveMode,expected,caseId,problem] of [
+  ['fail',null,'BLOCKED','TC-005','native_command_failed'],
+  ['timeout',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['busy',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['no-receipt',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['other-receipt',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['no-results',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['stale-output',null,'BLOCKED','TC-005','native_command_unavailable'],
+  ['missing',null,'BLOCKED','TC-005','native_command_mapping_missing'],
+  ['pass','live-fail','FAIL','TC-003',null],
+  ['pass','wrong-environment','BLOCKED','TC-003',null],
+  ['pass','missing-evidence','BLOCKED','TC-003',null],
+  ['pass','wrong-case','BLOCKED','TC-003',null],
+  ['pass','incomplete-cleanup','BLOCKED','TC-003',null],
+])test(`native case cannot pass with ${liveMode??`${commandMode} command`}`,async()=>{
+  const f=fixture();
+  try{
+    const {small,nativeInvocation,selected}=nativeQaFixture(f,commandMode);
+    if(commandMode==='stale-output'){
+      const proof=prepareNativeIos(small.command,nativeIosSpec(small.command,f.configuration.codeProject,
+        f.configuration.environment.target),f.binding.testRunId);
+      fs.mkdirSync(proof.xcresult);
+    }
+    const seen=[];
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>{seen.push(request.case.id);return nativeObservation(request,request.case.id===caseId?liveMode:null);}},
+    {nativeInvocation});
+    const binding=begin(f,executor);
+    const result=await executor.run(binding,new AbortController().signal);
+    const rows=Object.fromEntries(reportSections(result.report));
+    assert.equal(rows[caseId].verdict,expected);assert.equal(result.result,commandMode==='fail'?'FAIL':expected);
+    assert.equal(rows[caseId].nativeCommandProblem,problem);
+    if(commandMode==='stale-output')assert.equal(selected.length,1);
+    if(commandMode==='busy')assert.deepEqual(rows[small.id].evidence,['host check: native_device_busy']);
+    if(problem)assert.deepEqual(seen,['TC-003'],'no interactive request without passing native commands');
+    else assert(seen.includes(caseId),'successful commands still require the live observation');
+    if(['fail','timeout','missing'].includes(commandMode)){
+      const {inspectCmAiQaRecovery}=await import('../runtime/js/cm-ai/cm-ai-qa-log.mjs');
+      recordCmAiQaRun({...binding,phase:'complete',result,logHome:f.configuration.logHome});
+      const {codeProject,testRunId,mode,caseCount,...query}=binding;
+      const inspect=()=>inspectCmAiQaRecovery(query,{blocked:true,environment:f.configuration.environment});
+      if(commandMode==='timeout')assert.deepEqual(inspect().blockedCases,['TC-005',small.id]);
+      else {
+        assert.throws(inspect,{code:'qa_rerun_not_blocked_by_evidence'});
+        if(commandMode==='fail')assert.deepEqual(inspectCmAiQaRecovery(query,{blocked:true,environment:f.configuration.environment,
+          environmentFailure:'Synthetic trusted environment failure'}).failedCases,[small.id]);
+      }
+    }
+  }finally{f.cleanup();}
+});
+
+// Reports and log rows must agree before a native BLOCKED may be rerun.
+test('native recovery needs the logged cause, no session answer and the mapped unavailable command',async()=>{
+  const f=fixture();
+  try{
+    const {main,small,nativeInvocation}=nativeQaFixture(f,'busy');
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>nativeObservation(request)},{nativeInvocation});
+    const binding=begin(f,executor),result=await executor.run(binding,new AbortController().signal);
+    recordCmAiQaRun({...binding,phase:'complete',result,logHome:f.configuration.logHome});
+    const {inspectCmAiQaRecovery}=await import('../runtime/js/cm-ai/cm-ai-qa-log.mjs');
+    const {codeProject,testRunId,mode,caseCount,...query}=binding,log=path.join(f.configuration.specsDir,'运行日志.jsonl');
+    const inspect=()=>inspectCmAiQaRecovery(query,{blocked:true,environment:f.configuration.environment}).blockedCases;
+    assert.deepEqual(inspect(),['TC-005',small.id]);
+    const rows=fs.readFileSync(log,'utf8'),report=fs.readFileSync(result.report,'utf8');
+    const edit=change=>rows.trimEnd().split('\n').map(line=>{const row=JSON.parse(line);
+      return JSON.stringify(row.phase==='case_blocked'?change(row):row);}).join('\n')+'\n';
+    for(const change of [({blocked_reason,...row})=>row,row=>({...row,answered_verdict:'PASS'})]){
+      fs.writeFileSync(log,edit(change));assert.throws(inspect,{code:'qa_rerun_not_blocked_by_evidence'});
+    }
+    fs.writeFileSync(log,rows);
+    const unmapped=report.replace(/("commandEvidence": \[\s*"main-ios"),\s*"small-ios"/,'$1');
+    assert.notEqual(unmapped,report);fs.writeFileSync(result.report,unmapped);
+    assert.throws(inspect,{code:'qa_rerun_not_blocked_by_evidence'});
+    fs.writeFileSync(result.report,report);assert.deepEqual(inspect(),['TC-005',small.id]);
+  }finally{f.cleanup();}
+});
+
+test('an optional native case with a mapped command also waits for that command',async()=>{
+  const f=fixture();
+  try{
+    const {nativeInvocation}=nativeQaFixture(f,'busy');
+    const file=path.join(f.configuration.specsDir,f.configuration.feature,'test-cases.json'),contract=JSON.parse(fs.readFileSync(file,'utf8'));
+    contract.cases.at(-1).blocking=false;fs.writeFileSync(file,JSON.stringify(contract));
+    fs.writeFileSync(path.join(f.configuration.codeProject,'.cm-workflow.json'),JSON.stringify({version:1,
+      project:{workflow:'cm-default'},policies:{tests:['logic','commands','browser']}}));
+    const seen=[],executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>{seen.push(request.case.id);return nativeObservation(request);}},{nativeInvocation});
+    const result=await executor.run(begin(f,executor),new AbortController().signal);
+    assert.deepEqual(seen,['TC-003']);
+    assert.equal(Object.fromEntries(reportSections(result.report))['TC-005'].nativeCommandProblem,'native_command_unavailable');
+  }finally{f.cleanup();}
+});
+
+for(const [outcome,reason] of [['busy','native_command_unavailable'],['missing','native_command_mapping_missing'],['fail','native_command_failed']])
+test(`a call stopped after a native ${reason} case stays recoverable`,async()=>{
+  const f=fixture();
+  try{
+    const {nativeInvocation}=nativeQaFixture(f,outcome);
+    // A later browser case ends the whole call with a hard-invalid answer.
+    const file=path.join(f.configuration.specsDir,f.configuration.feature,'test-cases.json'),contract=JSON.parse(fs.readFileSync(file,'utf8'));
+    contract.cases.push({...contract.cases.at(-1),id:'TC-006'});fs.writeFileSync(file,JSON.stringify(contract));
+    f.configuration.commands[1].caseIds=[...f.configuration.commands[1].caseIds,'TC-006'];
+    const executor=createHostQaExecutor({...f.configuration,logic:async()=>({verdict:'SUPPORTED',evidence:['Static observation']}),
+      browser:async request=>request.case.id==='TC-006'?{verdict:'MAYBE'}:nativeObservation(request)},{nativeInvocation});
+    const binding=begin(f,executor);
+    await assert.rejects(executor.run(binding,new AbortController().signal));
+    const {inspectCmAiQaRecovery}=await import('../runtime/js/cm-ai/cm-ai-qa-log.mjs');
+    const {codeProject,testRunId,mode,caseCount,...query}=binding;
+    const inspect=attestation=>inspectCmAiQaRecovery(query,{timedOut:true,requestTimeoutMs:1000,attestation});
+    if(outcome==='fail')assert.throws(()=>inspect(null),{code:'qa_environment_failure_required'});
+    const attestation=outcome==='fail'?'Synthetic simulator runtime missing':null;
+    assert.deepEqual(inspect(attestation).hostBlockedCases,['TC-005']);
+    // The recorded supersession replays to the same cases when the next round starts.
+    recordCmAiQaRun({...binding,phase:'superseded',timedOutRecovery:{requestTimeoutMs:1000,attestation},logHome:f.configuration.logHome});
+    recordCmAiQaRun({...binding,testRunId:'qa-fixture-second',previousTestRunId:binding.testRunId,qaRound:2,phase:'start',
+      logHome:f.configuration.logHome});
+    assert.equal(readCmAiQaRunRound({...query,testRunId:'qa-fixture-second'}),2);
+  }finally{f.cleanup();}
+});
+
+test('strict native command mappings reject invalid carriers and argv, and old plans keep live-only behavior',async()=>{
+  const f=fixture();
+  try{
+    const oldConfiguration=f.configuration;
+    const {main}=nativeQaFixture(f);
+    const configuration=f.configuration;
+    const direct=main.command;
+    assert.doesNotThrow(()=>createHostQaExecutor({...configuration,commands:[{...main,command:direct}]}));
+    assert.throws(()=>createHostQaExecutor({...configuration,commands:[{...main,reuseCheck:'old-check'}]}),
+      {code:'qa_native_command_invalid'});
+    assert.throws(()=>createHostQaExecutor({...configuration,environment:oldConfiguration.environment}),
+      {code:'qa_native_command_environment_invalid'});
+    assert.throws(()=>createHostQaExecutor({...configuration,specsRoot:configuration.specsDir}),
+      {code:'qa_native_command_protected_unsupported'});
+    const outside=path.join(f.root,'Outside.xcodeproj'),linked=path.join(f.root,'linked');
+    fs.mkdirSync(outside);fs.symlinkSync(configuration.logHome,linked);fs.mkdirSync(configuration.logHome,{recursive:true});
+    for(const command of [direct.map(arg=>arg==='Fixture.xcodeproj'?outside:arg),[...direct.slice(0,-1),'-xctestrun','a.xctestrun','test'],
+      direct.map(arg=>arg.endsWith('.xcresult')?path.join(linked,'a.xcresult'):arg),[...direct.slice(0,-1),'build'],[process.execPath,'-e','0'],[process.execPath,'fake-wrapper','--',...direct],
+      direct.map(arg=>arg.includes('platform=')?`platform=iOS,id=${mainSimulator}`:arg),
+      direct.map(arg=>arg.includes('platform=')?'platform=iOS Simulator,id=33333333-3333-3333-3333-333333333333':arg)]){
+      assert.throws(()=>createHostQaExecutor({...configuration,commands:[{...main,command}]}),{code:'qa_native_command_invalid'});
+    }
+    const {nativeBrowserCommands,...withoutOptIn}=configuration;
+    assert.throws(()=>createHostQaExecutor(withoutOptIn),{code:'qa_command_mapping_invalid'});
+    const browser=async request=>{
+      assert.equal(Object.hasOwn(request,'nativeCommandEvidence'),false);
+      return nativeObservation(request);
+    };
+    const old=createHostQaExecutor({...oldConfiguration,environment:configuration.environment,browser});
+    assert.equal(Object.hasOwn(old.configuration,'nativeBrowserCommands'),false);
+    const result=await old.run(begin(f,old),new AbortController().signal);
+    const rows=Object.fromEntries(reportSections(result.report));
+    assert.equal(rows['TC-003'].verdict,'PASS');
+    assert.equal(Object.hasOwn(rows['TC-003'],'commandEvidence'),false);
+    const proof=prepareNativeIos(direct,nativeIosSpec(direct,configuration.codeProject,configuration.environment.target),'qa-round');
+    assert.deepEqual(nativeIosInvocation(proof).slice(3),[mainSimulator,proof.xcresult,proof.receipt,...proof.command]);
   }finally{f.cleanup();}
 });

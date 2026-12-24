@@ -217,6 +217,10 @@ function partialPassCases(items,code){
 // too: they are listed as host_blocked_cases. An unresolved [需确认], a missing
 // capability, a FAIL, or an older row that cannot tell still refuses.
 const HOST_JUDGED_BLOCKED=['evidence','environment','cleanup'];
+// A simulator case stopped before any session request because of its xcodebuild
+// command. No result or no mapping is a host gap; a real non-zero exit counts
+// only when the operator declares an environment failure, as after a complete.
+const NATIVE_BLOCKED=['native_command_unavailable','native_command_mapping_missing','native_command_failed'];
 // context {specsDir,feature}: the approved test contract decides [需确认].
 function timedOutCases(items,code,requestTimeoutMs,attestation=null,allowHostBlocked=false,context=null){
   need(attestation===null||validEnvironmentFailureReason(attestation),code);
@@ -235,6 +239,12 @@ function timedOutCases(items,code,requestTimeoutMs,attestation=null,allowHostBlo
       need(allowHostBlocked&&context!==null&&['PASS','BLOCKED'].includes(row.answered_verdict)
         &&(row.host_declared_blocked!==true||row.answered_verdict==='BLOCKED')
         &&!['needs_confirmation','unavailable'].includes(row.blocked_reason),code);
+      hostBlocked.push(row.case_id);continue;
+    }
+    if(NATIVE_BLOCKED.includes(row.blocked_reason)){
+      need(allowHostBlocked&&context!==null&&!Object.hasOwn(row,'answered_verdict')&&row.host_request_timeout===false,code);
+      need(row.blocked_reason!=='native_command_failed'||attestation!==null,
+        code==='qa_execution_unknown'?'qa_environment_failure_required':code);
       hostBlocked.push(row.case_id);continue;
     }
     if(Object.hasOwn(row,'host_request_timeout'))need(row.host_request_timeout===true,code);
@@ -256,7 +266,7 @@ function timedOutCases(items,code,requestTimeoutMs,attestation=null,allowHostBlo
 // (timeout, kill, spawn or output transport): an environment outcome, not the
 // product's answer. A real non-zero exit stays a product FAIL unless the
 // operator explicitly declares, and the log records, an environment failure.
-const UNAVAILABLE_COMMAND=/^host check: (?:timeout|signal_exit|spawn_failed|output_limit|output_read_failed|output_capture_failed|cleanup_failed)$/;
+const UNAVAILABLE_COMMAND=/^host check: (?:timeout|signal_exit|spawn_failed|output_limit|output_read_failed|output_capture_failed|cleanup_failed|native_(?:device_busy|executor_unavailable|command_interrupted|test_results_incomplete|receipt_invalid|output_unavailable))$/;
 const unavailableCommand=row=>row?.kind==='commands'&&row.exitCode===null
   &&Array.isArray(row.evidence)&&UNAVAILABLE_COMMAND.test(row.evidence.at(-1));
 const exitedCommand=row=>row?.kind==='commands'&&Number.isSafeInteger(row.exitCode)&&row.exitCode!==0;
@@ -399,6 +409,11 @@ function recoverableCases(items,specsDir,environment,code='qa_rerun_not_blocked_
   // gap as a failed one; only the durable case row (blocked_reason, written with
   // answered_verdict under recovery_rule 3) proves it, and the report must agree.
   const skippedCleanup=row=>verdictRule&&row.cleanup!=='completed'&&blockedRows.get(row.id)?.blocked_reason==='cleanup';
+  // No live answer was requested when a native command lacked an exit. Require
+  // the executor's durable cause and the unavailable mapped command in its report.
+  const nativeCommandProblem=(row,reason,test)=>verdictRule&&row.kind==='browser'&&resolved(row)
+    &&row.nativeCommandProblem===reason&&blockedRows.get(row.id)?.blocked_reason===reason
+    &&!Object.hasOwn(blockedRows.get(row.id),'answered_verdict')&&mapped(row,test);
   const eligible=row=>(
     row.kind==='logic'&&resolved(row)&&(row.staticVerdict==='INSUFFICIENT_EVIDENCE'
       // Blocked only by a mapped command without exit code, derived from the
@@ -407,6 +422,8 @@ function recoverableCases(items,specsDir,environment,code='qa_rerun_not_blocked_
     ||row.kind==='browser'&&resolved(row)&&sessionVerdictOk(row)&&(typeof row.evidenceProblem==='string'&&row.evidenceProblem.length>0
       ||row.cleanup==='failed'||skippedCleanup(row)||row.hostRequestTimeout===true||declaredInLog.has(row.id)&&row.hostDeclaredBlocked===true
       ||environment!=null&&row.environment!=null&&digest(row.environment)!==digest(environment))
+    ||nativeCommandProblem(row,'native_command_unavailable',unavailableCommand)
+    ||environmentFailure&&nativeCommandProblem(row,'native_command_failed',exitedCommand)
     ||unavailableCommand(row));
   // A row BLOCKED only because the source changed during execution is recovered
   // by what it was before the change: PASS, or a BLOCKED that is itself
