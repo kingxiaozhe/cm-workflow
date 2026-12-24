@@ -1443,7 +1443,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     }catch(error){
       // Diagnostic only: progress() reads a fixed list of phases, so no executor replays this
       // row. A log that cannot be written must not replace the git error.
-      if(request.operation!=='status'&&gitFailures.has(error))try{record('git_failure',{from_key:liveKey,...gitFailures.get(error)});}catch{/* the reply still carries it */}
+      if(request.operation!=='status'&&gitFailureLog(error))try{record('git_failure',{diagnostic:true,from_key:liveKey,...gitFailureLog(error)});}catch{/* the reply still carries it */}
       throw error;
     }finally{active?.close();active=null;releaseLock?.();releaseLock=null;busy=false;}
   }});
@@ -1459,6 +1459,8 @@ function gitOptions(){return {encoding:'utf8',timeout:60000,maxBuffer:4*1024*102
 // A bare code hid which git step failed and why, so every retry looked the same: the
 // code names the step, the one-line reason carries the exit state and git's own last lines.
 const gitFailures=new WeakMap();
+// The project-log fields of a failed git step; null for any other error.
+export const gitFailureLog=error=>gitFailures.get(error)??null;
 export function gitFailure(args,result,code){
   const step=args.find(arg=>!arg.startsWith('-'))??'command';
   code??=`batch_git_${step.replaceAll('-','_')}_failed`;

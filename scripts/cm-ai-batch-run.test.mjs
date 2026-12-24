@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createCmAiBatch,taskCommitArgs,memberRescheduleAllowed,memberRunHistory,manualCleanupCommands,gitFailure,stageAllArgs} from './cm-ai-batch-run.mjs';
+import {createCmAiBatch,taskCommitArgs,memberRescheduleAllowed,memberRunHistory,manualCleanupCommands,gitFailure,gitFailureLog,stageAllArgs} from './cm-ai-batch-run.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
 
@@ -123,6 +123,11 @@ test('a git failure names its step, exit state and last output on one bounded li
   assert.deepEqual(failure(['commit','-m','x'],{stdout:'nothing to commit\n'},'batch_merge_commit_failed'),
     ['batch_merge_commit_failed','git commit 失败：退出码 1；git 输出：nothing to commit']);
   assert.equal(failure(['--literal-pathspecs','ls-tree','-z','HEAD'],{})[0],'batch_git_ls_tree_failed');
+  // Commit and worktree steps run project hooks: their output is returned, never logged.
+  const logged=(...args)=>gitFailureLog(gitFailure(args,{status:1,signal:null,stderr:'hook says X\n',stdout:''})).output;
+  assert.equal(logged('add','-A'),'hook says X');
+  for(const args of [['commit','-m','x'],['worktree','add','w']])assert.doesNotMatch(logged(...args),/hook says X/);
+  assert.equal(gitFailureLog(new Error('x')),null);
   const long=failure(['add','路'.repeat(5000)],{stderr:`${'错'.repeat(5000)}\n`.repeat(50)})[1];
   assert(Buffer.byteLength(long)<=8192&&!/[\r\n\0]/.test(long),`${Buffer.byteLength(long)} bytes`);
 });
