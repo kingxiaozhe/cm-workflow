@@ -142,8 +142,9 @@ for(const runtime of ['codex','claude'])test(`${runtime} real batch host freezes
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
 
-test('new parallel batch merges reviewed members without committing private bindings',async()=>{
-  const f=fixture();f.parallel=true;
+const ignoreCmFiles=f=>fs.appendFileSync(path.join(f.codeProject,'.git','info','exclude'),'.cm-external-models-v1.json\n.cm-model-config.lock\n');
+for(const ignored of [false,true])test(`new parallel batch merges reviewed members without committing private bindings${ignored?', with those files ignored':''}`,async()=>{
+  const f=fixture();f.parallel=true;if(ignored)ignoreCmFiles(f);
   try{
     f.batch.tasks=[1,2,3].map(n=>({feature:'1.work',taskId:`T-00${n}`,scope:[`task${n}.mjs`],requirements:['requirements.md']}));f.batch.parallel=[['1.work/T-001','1.work/T-002']];
     fs.writeFileSync(path.join(f.specsDir,'1.work','tasks.md'),'- [ ] T-001: first\n  - 范围: `task1.mjs`\n- [ ] T-002: second\n  - 范围: `task2.mjs`\n- [ ] T-003: final\n  - 范围: `task3.mjs`\n\n- T-003 依赖 T-001, T-002\n');
@@ -157,6 +158,27 @@ test('new parallel batch merges reviewed members without committing private bind
     const end=await execute(f);assert.equal(end.result.code,'run_done',end.stderr+JSON.stringify(end.result));
     const tracked=spawnSync('git',['-C',f.codeProject,'ls-files'],{encoding:'utf8'}).stdout;assert(!tracked.includes('.cm-external-models-v1.json'));assert(!tracked.includes('.cm-model-config.lock'));
     for(const n of [1,2])assert(!fs.existsSync(path.join(f.root,'.cm-worktrees',batchSegment(f.batch.batchId),'T-00'+n)));
+  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
+
+test('a failed task commit names the git step and its output, and the same batch resumes with CM files ignored',async()=>{
+  const f=fixture();f.args.push('--execution-optimizations');f.env.CM_WORKFLOW_HOME=path.join(f.root,'home');f.env.CM_WORKFLOW_LOG_HOME=path.join(f.root,'logs');
+  try{
+    ignoreCmFiles(f);
+    const hook=path.join(f.codeProject,'.git','hooks','pre-commit');fs.mkdirSync(path.dirname(hook),{recursive:true});
+    fs.writeFileSync(hook,'#!/bin/sh\necho "lint: task1.mjs line 1" >&2\necho "lint: 1 problem" >&2\nexit 3\n',{mode:0o700});
+    const stopped=await execute(f);
+    assert.equal(stopped.result.outcome,'blocked',stopped.stderr+JSON.stringify(stopped.result));
+    assert.equal(stopped.result.code,'batch_git_commit_failed');
+    assert.equal(stopped.result.reason,'git commit 失败：退出码 1；git 输出：lint: task1.mjs line 1 / lint: 1 problem');
+    const log=fs.readFileSync(path.join(f.specsDir,'运行日志.jsonl'),'utf8'),failures=log.trim().split('\n').map(JSON.parse).filter(row=>row.phase==='git_failure');
+    assert.deepEqual(failures.map(row=>[row.diagnostic,row.run_id,row.from_key,row.code,row.git_step,row.command,row.outcome]),
+      [[true,'batch-host-run','1.work/T-001','batch_git_commit_failed','commit','git commit','退出码 1']]);
+    assert(!log.includes('lint: task1.mjs'),'hook output stays out of the project log');
+    fs.unlinkSync(hook);
+    const end=await execute(f);assert.equal(end.result.code,'run_done',end.stderr+JSON.stringify(end.result));
+    const tracked=spawnSync('git',['-C',f.codeProject,'ls-files'],{encoding:'utf8'}).stdout;
+    assert(tracked.includes('task1.mjs')&&tracked.includes('task2.mjs')&&!tracked.includes('.cm-'));
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
 
