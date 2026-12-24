@@ -121,3 +121,13 @@ focused dogfood for behavioral evidence.
 Explain the affected workflow stage, why the change is needed, which contracts
 or wrappers changed, and the exact verification performed. Do not include
 credentials, private project names, personal paths, or generated session data.
+
+## License of contributions
+
+CM Workflow is licensed under the [PolyForm Shield License 1.0.0](LICENSE). By
+submitting a contribution you confirm that you have the right to submit it, you
+license it under the same terms, and you grant the project owner (`kingxiaozhe`)
+a perpetual, worldwide, royalty-free, irrevocable right to use, modify,
+distribute, sublicense, and relicense it under other terms, including commercial
+ones. You keep the copyright in your contribution. Third-party material must keep
+its own license and be listed in `THIRD_PARTY_NOTICES.md`.
