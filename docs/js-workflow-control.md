@@ -1174,7 +1174,7 @@ CM 在命令运行期间独占设备锁 `~/.config/app-development/device-locks/
 缺映射、设备占用、超时或缺少对应模拟器的有效 XCResult 时，该用例记 `BLOCKED`。真实非零退出使该命令和本轮 QA 记 `FAIL`。
 有效 XCResult 要有通过的用例和零失败、零跳过；带 `XCTExpectFailure` 的测试不算通过，会记 `BLOCKED`。
 完成的环境阻断可沿用 `--rerun-blocked-qa`。缺映射、或中途要打开／关闭本开关，用 QA 配置修订（`--revise-qa-config`）。
-这类阻断之后整轮又中断（没有 complete）时，用 `--rerun-unknown-qa`；其中命令真实非零退出的，须同时给 `--qa-environment-failure "原因"`，否则按产品失败拒绝。
+这类阻断之后整轮又中断（没有 complete）时，用 `--rerun-unknown-qa`；其中已记下因命令真实非零退出而阻断的用例时，须同时给 `--qa-environment-failure "原因"`，否则按产品失败拒绝。
 `qa_browser` 的 `nativeCommandEvidence` 与报告的命令行指向本轮实际参数、结果包、摘要、日志和锁回执。
 应答按用例核对实际 XCResult 或原生走查，返回同一环境、清理状态和 `evidenceDirectory` 内的真实证据文件。
 报告的 `commandEvidence` 记录支撑本次裁决的命令 id。
