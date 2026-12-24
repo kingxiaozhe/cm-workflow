@@ -19,6 +19,7 @@ export const memberRunStopped=status=>['blocked','failed','unknown'].includes(st
   ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status);
 import {autoAbandonRefusal,batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
+import {STOP_CODE,stopReason,stopRequested} from '../runtime/js/stop-flag.mjs';
 import {tagDiagnosticReason} from '../runtime/js/cm-ai/diagnostic-reason.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {checkMemberWorktree,checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
@@ -618,10 +619,12 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   async function driveMember(key,request){
     const run=await open(key);if(run.blocked)return {outcome:'blocked',code:run.blocked.reason};
     members.set(key,run);
+    const stopped=Symbol(STOP_CODE);let status;
     try{
-      let status=await run.host.handle({version:1,operation:'status',requestId:request.requestId,identity:plans.get(key).identity});
+      status=await run.host.handle({version:1,operation:'status',requestId:request.requestId,identity:plans.get(key).identity});
       const call=async(operation,extra={})=>{
         need(!cancelled,'cancelled');
+        if(stopRequested())throw stopped;
         status=await run.host.handle({version:1,operation,requestId:request.requestId,identity:status.identity,
           ...(['decision','complete','qa','context_refresh'].includes(operation)?{packageDigest:status.packageDigest}:{}),...extra});
         return status;
@@ -659,6 +662,9 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       record('batch_member_ready',{from_key:key,checkpoint:run.checkpoint(),package_digest:status.packageDigest,
         identity:status.identity,...location(key)});
       return null;
+    }catch(error){
+      if(error!==stopped)throw error;
+      return {...status,outcome:'awaiting',code:STOP_CODE,reason:stopReason()};
     }finally{members.delete(key);run.close();}
   }
   // Verify a ready member's completed, QA-deferred delivery and commit it on its
@@ -984,6 +990,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const decisions=results.map((result,index)=>{
       if(result.status==='rejected')return {kind:'rejected',reason:result.reason};
       const status=result.value;if(!status)return {kind:'none'};
+      // Stopped by the switch, whatever state it is in: never a reason to redo the member.
+      if(status.code===STOP_CODE)return {kind:'waiting',status};
       // Retryable validation, review transport and completed-task QA stay on
       // their existing recovery path; a new run must not bypass those gates.
       const terminal=memberRunStopped(status);
@@ -1013,6 +1021,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const unfinished=[...progress().merging.keys()].filter(key=>group.includes(key)&&!progress().done.has(key));
     for(const key of [...unfinished,...[...plans.keys()].filter(key=>group.includes(key)&&!unfinished.includes(key))]){
       if(progress().done.has(key))continue;
+      if(stopRequested())break; // a merge is a step of its own; the ready member keeps
       const row=progress().ready.get(key);
       if(!row){if(skipped.has(key))continue;break;}
       const result=await (mergeBeforeComplete(key)?integrateMember(row,request):mergeMember(row));if(result)return result;
@@ -1395,6 +1404,9 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         finally{previous.close();}
       }
       for(let count=0;count<plans.size+groups.length;count++){
+        // Between tasks and groups: the finished task is committed and handed over, the next is not opened.
+        if(request.operation==='advance'&&stopRequested())return {outcome:'awaiting',state:'stopped',code:STOP_CODE,
+          batchId:config.batchId,currentTask:liveKey,reason:stopReason()};
         if(membership.has(liveKey)){
           const result=await parallelGroup(membership.get(liveKey),request);
           if(result)return result;liveKey=progress().current;continue;

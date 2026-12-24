@@ -3,6 +3,7 @@
 // result and the driver's real exit code, never grants permission, and never
 // changes history. Conservative by design: anything not listed below is "需要你".
 import {autoAbandonReady} from './operator-guidance.mjs';
+import {STOP_CODE} from '../stop-flag.mjs';
 export const NEXT_STEP_PREFIX='[drive] 下一步：';
 export const NEXT_STEP_VERDICTS=Object.freeze(['继续','需要你','完成']);
 
@@ -67,6 +68,8 @@ export function cmAiSessionWork(row,options={}){
   return typeof decided==='string'?null:decided.kind;
 }
 function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null,neverRan=false}={}){
+  if((row?.error?.code??row?.result?.code)===STOP_CODE)
+    return line('需要你','急停开关开着，已停在上一步做完的地方。向用户说明并等待回答，不要自行解除；用户明确说可以继续后，按上面的说明解除并重发同一操作。');
   // An unknown state always exits 1, so this verdict comes before the exit-code stop.
   if([0,1].includes(exitCode)&&!row?.error&&autoAbandonReady(row?.result))
     return keepGoing(`宿主在 Claude 审查途中退出，这次审查没有结果；${surface==='batch'?'从原批次入口':'以 resume '}直接运行 advance，宿主核对进程表后自动作废并重派，做不到会停下写明原因`);

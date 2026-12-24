@@ -4,6 +4,7 @@ import path from 'node:path';
 import {executionDiagnostic,need} from './effect-contract.mjs';
 import {diagnosticReason} from './diagnostic-reason.mjs';
 import {withHostStageObserver} from './host-stage-observer.mjs';
+import {STOP_CODE,stopReason,stopsOperation} from '../stop-flag.mjs';
 
 const LIMIT=64*1024;
 // One wording for every host that stops on an over-limit line.
@@ -131,6 +132,9 @@ export async function serveCmAiHost({host,input,output,toolBridge=null,inputLimi
         ||!operationNames.has(request.operation))throw Error('invalid');
     }catch{nextStep();reply({requestId:null,error:{code:'invalid_request'}}).catch(error=>{failure=error;});return;}
     const requestId=request.requestId;
+    // The one entry every cm host shares: a stopped machine takes no further step here.
+    if(stopsOperation(request.operation)){
+      reply({requestId,error:{code:STOP_CODE,message:stopReason()}}).catch(error=>{failure=error;});return;}
     let row=null;
     let operationActive=false,metadata=null;
     const release=()=>{if(!operationActive)return;operationActive=false;
