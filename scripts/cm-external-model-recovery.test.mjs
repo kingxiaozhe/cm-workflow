@@ -13,6 +13,7 @@ import {writeHandoff,writeReview} from './fixtures/native-gate-fixture.mjs';
 import {acquireExternalRunGuard} from '../runtime/js/cm-ai/external-run-guard.mjs';
 import {memberSupersedeAdmitted} from './cm-ai-batch-run.mjs';
 import {CLAUDE_REVIEW_SIGNATURE,AUTO_ABANDON_REASON} from '../runtime/js/cm-ai/review-process-scan.mjs';
+import {guidanceText} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {createCmAiConversationEntry} from '../runtime/js/cm-ai/cm-ai-conversation-entry.mjs';
 async function fixture(fn,review,{strict=true,timeoutMs=2000,externalDeveloper=false,policyOnly=false,adapter='codex-review-adapter',scan,controlPolicy=null}={}){
   const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-external-recovery-'))),root=path.join(tmp,'code'),specsRoot=path.join(tmp,'specs');
@@ -489,5 +490,8 @@ test('v2 严格运行本轮 2 次用满：advance 不自动放弃，原因写明
     assert.equal((await advance(f,runner)).reviewAbandonAuto.abandoned,true);assert.equal(f.calls(),round+1);}
   runner=f.prefix('review-invocation-started',{last:true});const before=JSON.stringify(f.records()),result=await advance(f,runner);
   assert.equal(result.state,'unknown');assert.equal(result.reviewAbandonAuto.code,'review_abandon_budget_exhausted');
-  assert.match(result.reviewAbandonAuto.reason,/2 次/);assert.equal(f.calls(),3);assert.equal(JSON.stringify(f.records()),before);
+  assert.match(result.reviewAbandonAuto.reason,/2 次/);
+  // 额度用满后没有可执行的操作：status 与结果都交维护者，不指回 advance。
+  for(const value of [runner.status(),result]){assert.doesNotMatch(value.reason,/发送 advance/);assert.match(value.reason,/当前没有可执行的恢复操作.*交维护者处理/);}
+  assert.doesNotMatch(guidanceText(result),/发送 advance/);assert.equal(f.calls(),3);assert.equal(JSON.stringify(f.records()),before);
 },noClose,{adapter:'claude-review-adapter',scan:scanNone,timeoutMs:300,controlPolicy:v2Policy}));

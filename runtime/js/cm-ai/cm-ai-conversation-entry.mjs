@@ -138,6 +138,7 @@ const summary=(operation,status,outcome)=>freeze({version:1,workflow:'cm-ai',ope
   ...(status.reviewRedispatchStopRequired===true?{reviewRedispatchStopRequired:true}:{}),
   ...(reviewFailureClass(status)!==null?{reviewFailure:reviewFailureClass(status),
     ...(reviewInvocationId(status)?{reviewInvocationId:reviewInvocationId(status)}:{})}:{}),
+  ...(status.reviewAutoAbandonable===true?{reviewAutoAbandonable:true}:{}),
   ...(typeof status.reviewAbandonRefusal==='string'?{reviewAbandonRefusal:status.reviewAbandonRefusal}:{}),
   ...(reviewStderrTail(status)!==null?{reviewStderrTail:reviewStderrTail(status)}:{}),
   ...(typeof status.reason==='string'?{reason:status.reason}:{}),

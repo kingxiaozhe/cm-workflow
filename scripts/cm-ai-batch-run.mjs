@@ -17,7 +17,7 @@ import {developmentRetryable,completionRetryable,reviewRetryable} from '../runti
 export const memberRunStopped=status=>['blocked','failed','unknown'].includes(status.state)
   &&!developmentRetryable(status)&&!completionRetryable(status)
   ||status.state==='pending_review'&&status.code!==null&&!reviewRetryable(status);
-import {batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
+import {autoAbandonRefusal,batchOperatorGuidance} from '../runtime/js/cm-ai/operator-guidance.mjs';
 import {digest,json,shape,need,id,hex,validIdentity} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/cm-ai-qa-log.mjs';
 import {checkMemberWorktree,checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
@@ -375,8 +375,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
         }}}:{}),
       ...(membership.has(taskKey)?{parallelSelection:{version:1,group:membership.get(taskKey).map(key=>plans.get(key).identity.taskId)}}:{})});
     if(!run.host)return run;
-    const decorate=host=>({...host,handle:async request=>batchMemberResult(await host.handle(request),
-      {parallel:membership.has(taskKey),taskKey,protocol:controlPolicy?'v2':'legacy'})});
+    const decorate=host=>({...host,handle:async request=>{
+      const result=batchMemberResult(await host.handle(request),{parallel:membership.has(taskKey),taskKey,protocol:controlPolicy?'v2':'legacy'});
+      if(result?.reviewAbandonAuto?.abandoned===true)autoAbandonedTasks.add(taskKey);
+      return result;
+    }});
     return {...run,host:decorate(run.host),...(run.controlHost?{controlHost:decorate(run.controlHost)}:{})};
   }
   function parallelProgress(rows){
@@ -1114,7 +1117,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   const memberDiagnostics=status=>Object.freeze({
     ...(typeof status?.reviewFailure==='string'&&/^reviewer_[a-z_]{1,48}$/.test(status.reviewFailure)?{reviewFailure:status.reviewFailure}:{}),
     ...(typeof status?.developFailure==='string'&&/^developer_[a-z_]{1,48}$/.test(status.developFailure)?{developFailure:status.developFailure}:{}),
-    ...(validStderrTail(status?.reviewStderrTail)?{reviewStderrTail:status.reviewStderrTail}:{})});
+    ...(validStderrTail(status?.reviewStderrTail)?{reviewStderrTail:status.reviewStderrTail}:{}),
+    ...(status?.reviewAbandonAuto?.abandoned===false?{reviewAbandonAuto:status.reviewAbandonAuto}:{})});
   function parallelMemberUnresolved(key,status,raw,history){
     const strict=Boolean(config.externalModels||config.executionPolicy),runId=plans.get(key).identity.runId;
     const supersedable=memberSupersedeAdmitted(config.specsDir,runId,history);
@@ -1155,7 +1159,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       currentTask:key,identity:status.identity,memberState:status.state,memberCode:status.code??null,pendingAction:action,
       ...memberDiagnostics(status),
       reason:`${batchKind(Boolean(config.externalModels||config.executionPolicy))}的并行成员 ${key} 停在 ${status.state}/${status.code??status.state}，可在它自己的运行里恢复，所以不改排串行（改排会丢掉原调用回执或中断记录）。出口：${exit}；之后 advance 继续本批次。`,
-      guidance:Object.freeze({summary:'并行成员停在可在原运行内恢复的状态，批次不会自动改排。',nextStep:`${exit}；之后 advance 继续本批次。`,
+      guidance:Object.freeze({summary:'并行成员停在可在原运行内恢复的状态，批次不会自动改排。',nextStep:`${autoAbandonRefusal(status)}${exit}；之后 advance 继续本批次。`,
         recoveryOperation:action,prerequisites:Object.freeze(['先确认旧宿主与该成员的会话或子进程已停止写入','恢复只转给该成员运行，不跨成员']),authorizationGranted:false})});
   }
   // Q24: forward one recovery operation to the member the batch is stopped on.
@@ -1273,6 +1277,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       return {...result,batchId:config.batchId,taskKey};
     }finally{run.close();}
   }
+  // Tasks whose dead review this handle's advance abandoned (member field reviewAbandonAuto).
+  const autoAbandonedTasks=new Set();
   return Object.freeze({controlTarget:()=>batchControlTarget(progress().current),async handle(raw){
     const request=json(raw);shape(request,['operation','requestId',...(request.operation==='reconcile_review'?['taskKey','invocationId']:[]),
       ...(request.operation==='retry_review'?['taskKey','identity','packageDigest','expectedReviewStop','batchDigest']:[]),
@@ -1296,7 +1302,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       return {outcome:'cancelled',code:'cancel_pending',batchId:config.batchId};
     }
     if(request.operation==='status'&&busy)return {outcome:'reported',batchId:config.batchId,currentTask:liveKey,state:'running'};
-    need(!busy,'batch_busy');busy=true;
+    need(!busy,'batch_busy');busy=true;autoAbandonedTasks.clear();
     try{
       // Another driver holding batch.lock is moving the batch: a timed retry is stale.
       try{releaseLock=acquireBatchLock(config);}
@@ -1429,7 +1435,10 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       })();
       // Still under batch.lock: a rate-limited member stop names the frozen target a
       // timed retry_review must find unchanged (the batch log digest and the member).
-      return request.operation==='advance'?withReviewRetryTarget(result):result;
+      const settledResult=request.operation==='advance'?withReviewRetryTarget(result):result;
+      // One advance may abandon a dead review, finish that task and stop on a later one:
+      // the returned member result no longer says so, the batch names the tasks itself.
+      return autoAbandonedTasks.size?Object.freeze({...settledResult,reviewAbandonAutoTasks:Object.freeze([...autoAbandonedTasks])}):settledResult;
     }finally{active?.close();active=null;releaseLock?.();releaseLock=null;busy=false;}
   }});
 }

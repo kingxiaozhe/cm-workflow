@@ -127,20 +127,25 @@ export function projectOperatorGuidance(result,options={}){
 }
 const CONTINUATION_LAUNCH='只读 status，把 launchControlTarget 完整保存到文件，以原策略和配置 --mode resume 加 --expected-control FILE、--review-continuation 与单行 --review-continuation-reason 启动一次，追加授权后去掉这三项再 advance；snapshot_changed 时停止，不自动刷新。';
 const fixedTarget='先只读 status，展示并核对 controlTarget 与恢复动作，按当前对话的具体决定完整固定为 expectedControl；发送 version:2 和单行 reason；snapshot_changed 时停止，不自动刷新目标重试';
+// v2: the host died during a Claude review that a plain advance may still abandon and
+// redispatch by itself (task-runner.mjs reviewAutoAbandonable). An advance that already
+// tried and could not (reviewAbandonAuto) is a person's stop; a cancel is never pushed on.
+export const autoAbandonReady=result=>result?.workflow==='cm-ai'&&result.state==='unknown'
+  &&result.reviewAutoAbandonable===true&&result.reviewAbandonAuto===undefined
+  &&result.operation!=='cancel'&&!['rejected','denied'].includes(result.outcome);
 // v2 advance 自动作废在途 Claude 审查的结局（task-runner.mjs autoAbandonReview）。
-const autoAbandonRefusal=result=>{
+export const autoAbandonRefusal=result=>{
   const auto=result?.reviewAbandonAuto;
   if(auto?.abandoned!==false)return '';
   const why=auto.code==='review_abandon_budget_exhausted'?'本轮没有结论的重派已用满 2 次'
-    :safeLine(auto.reason)?auto.reason.slice(0,200).replace(/。$/,''):'宿主没有给出原因';
+    :safeLine(auto.reason)?auto.reason.slice(0,300).replace(/。$/,''):'宿主没有给出原因';
   return `本次 advance 没有自动作废这次审查，原因：${why}。`;
 };
-// 没试过自动处理时才指路 advance；试过没成就写原因，后面直接接人工出口。
-const autoAbandonNote=(result,{v2,batch,action})=>autoAbandonRefusal(result)||(v2&&action==='abandon_review'
-  ?`审查方是 Claude、宿主在审查途中退出的，直接${batch?'从原批次入口':''}发送 advance：宿主核对进程表，没有残留的审查进程就自动作废这次调用并重派，不用人工授权。Codex 审查，或已有结果记录的审查，不会自动处理，走人工出口：`:'');
 export function reviewAbandonAutoLine(result){
-  return result?.workflow==='cm-ai'&&result.reviewAbandonAuto?.abandoned===true
-    ?'上次审查进行到一半宿主退出了、没有结果；进程表里没有残留的审查进程，已自动作废那次调用，接着按正常流程重派本轮审查，结果以上面为准（计入每轮 2 次无结论重派，不算审查轮次）。':null;
+  // 批次在同一次 advance 里可能已推进到别的任务：按任务名单写明是谁（cm-ai-batch-run.mjs）。
+  const tasks=Array.isArray(result?.reviewAbandonAutoTasks)?result.reviewAbandonAutoTasks.filter(safeLine).join('、'):'';
+  return tasks||result?.workflow==='cm-ai'&&result.reviewAbandonAuto?.abandoned===true
+    ?(tasks?`${tasks}：`:'')+'上次审查进行到一半宿主退出了、没有结果；进程表里没有残留的审查进程，已自动作废那次调用，接着按正常流程重派本轮审查，结果以上面为准（计入每轮 2 次无结论重派，不算审查轮次）。':null;
 }
 function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',surface='single'}={}){
   const v2=protocol==='v2',batch=surface==='batch';
@@ -170,10 +175,13 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
     '核对当前规则文件、handoff 和原证据；恢复原运行后发送 bootstrap_review_recover。此路径不重新派发开发。',
     'bootstrap_review_recover',['使用原配置与 runId，以 --mode resume 启动',permission('--allow-bootstrap-review-recovery'),'由原宿主重新核对恢复条件']);
   if(state==='unknown'){
+    if(autoAbandonReady(result))return explain('宿主在 Claude 审查途中退出，这次审查没有结果。',
+      `${batch?'从原批次入口':'恢复原运行并'}发送 advance，不用问用户：宿主核对进程表、代码和规格，没有残留的审查进程且内容没变，就自动作废这次调用并重派；做不到时停住并写明原因。`,
+      'advance',['保留原配置、runId 和历史','与其他无结论重派共用每轮 2 次，不算审查轮次']);
     if(action==='abandon_effect'||action==='abandon_review'){
       const review=action==='abandon_review';
       return explain(review?'独立审查结果尚未确认。':'宿主在开发、审查或完成中途退出，这一步只登记了意图、没有结果。',
-        autoAbandonNote(result,{v2,batch,action})+(review?'先核对原操作与磁盘结果，确认旧宿主及相关子进程已退出；符合原宿主条件时，再审计放弃这次操作。放弃不代表成功。'
+        autoAbandonRefusal(result)+(review?'先核对原操作与磁盘结果，确认旧宿主及相关子进程已退出；符合原宿主条件时，再审计放弃这次操作。放弃不代表成功。'
           :result.documentationSyncPending===true
             ?'先确认旧宿主及相关子进程已退出、会话已停止修改文档（宿主按存档核对文档路径以外的文件与此刻的文档）；再发送 abandon_effect 登记中断，运行转为 documentation_sync_interrupted，之后只重发文档同步、不重新开发，计入文档同步重发的 2 次上限。盘上改动保留并经检查与独立审查；登记中断不代表成功。'
           :'先确认旧宿主及相关子进程已退出、会话已停止写入（provider 开发由宿主按存档记下的进程身份核对）；再发送 abandon_effect 登记中断，运行从这一步的可重试阻断继续：开发重发本轮、未登记的审查重新派发、未写提交意图的完成重新复查。盘上改动保留并经检查与独立审查；登记中断不代表成功。'),
@@ -186,8 +194,12 @@ function renderOperatorGuidance(result,{executionActive=false,protocol='legacy',
       return explain('独立审查没有结论，且宿主不能证明再派一次是安全的（reason 写明原因）。',
         `按 reason 手工核对旧审查进程与原审查证据；本运行不再重派审查。${supersede}`,
         null,supersedePrerequisites);
+    const refusal=autoAbandonRefusal(result);
+    if(refusal)return explain('独立审查结果尚未确认。',refusal+(result.reviewAbandonAuto.code==='review_abandon_budget_exhausted'
+      ?'当前没有可执行的恢复操作：保留原运行与存档，按结果里的 reason 交维护者处理。'
+      :'处理好这个原因后再重试 advance，宿主会重新核对；处理不了时保留原运行与存档，交维护者处理。'));
     return explain('执行结果尚未确认，不能判断这一步成功或失败。',
-      autoAbandonRefusal(result)+'只读核对原运行记录、进程及实际文件；当前没有已确认的直接重试入口，不新建运行绕过历史。');
+      '只读核对原运行记录、进程及实际文件；当前没有已确认的直接重试入口，不新建运行绕过历史。');
   }
   if(state==='blocked'&&action==='abandon_review')return explain('本轮独立审查第二次没有结论，本轮还剩 1 次无结论重派，但宿主不能证明原审查进程已停止。',
     '先确认原审查进程（含子进程）已退出；再恢复原运行并发送 abandon_review 登记确认，之后 advance 重派。不算审查轮次。',
@@ -373,7 +385,7 @@ function renderBatchOperatorGuidance(result,{taskKey=null,protocol='legacy'}={})
     const confirm=g.recoveryOperation==='develop_redo'&&Object.hasOwn(documentationMessages,result.code)
       ?'先确认会话已停止修改文档':defaultConfirm;
     if(protocol==='v2')return explain(g.summary,
-      `${autoAbandonNote(result,{v2:true,batch:true,action:g.recoveryOperation})}${confirm}；用原策略与配置从批次入口只读 status，展示并核对完整批次 controlTarget（batchId、taskKey、member、batchDigest），按当前对话的具体决定固定为 expectedControl；发送 version:2 的批次操作 ${g.recoveryOperation}（taskKey ${target}、单行 reason），之后 advance 继续本批次。`,
+      `${autoAbandonRefusal(result)}${confirm}；用原策略与配置从批次入口只读 status，展示并核对完整批次 controlTarget（batchId、taskKey、member、batchDigest），按当前对话的具体决定固定为 expectedControl；发送 version:2 的批次操作 ${g.recoveryOperation}（taskKey ${target}、单行 reason），之后 advance 继续本批次。`,
       g.recoveryOperation,['保留原批次、成员身份与历史；不跨成员','snapshot_changed 时停止，不自动刷新目标重试；批次 cancel 后不能再恢复']);
     return explain(g.summary,`${confirm}；关闭批次宿主，带 ${flag} ${target} 用同一批次配置重新启动，发送批次操作 ${g.recoveryOperation}（taskKey ${target}、单行 reason），之后 advance 继续本批次。`,
       g.recoveryOperation,['保持原批次配置；批次只用这一项权限打开该成员运行，不跨成员','授权用一次即失效；批次 cancel 后不能再恢复']);

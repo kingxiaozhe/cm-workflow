@@ -2,6 +2,7 @@
 // whether it may end its turn. Presentation only: it reads the host's native
 // result and the driver's real exit code, never grants permission, and never
 // changes history. Conservative by design: anything not listed below is "需要你".
+import {autoAbandonReady} from './operator-guidance.mjs';
 export const NEXT_STEP_PREFIX='[drive] 下一步：';
 export const NEXT_STEP_VERDICTS=Object.freeze(['继续','需要你','完成']);
 
@@ -61,6 +62,9 @@ export function cmAiSessionWork(row,options={}){
   return typeof decided==='string'?null:decided.kind;
 }
 function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conversation=false,bootstrap=false,mode=null,neverRan=false}={}){
+  // An unknown state always exits 1, so this verdict comes before the exit-code stop.
+  if([0,1].includes(exitCode)&&!row?.error&&autoAbandonReady(row?.result))
+    return keepGoing(`宿主在 Claude 审查途中退出，这次审查没有结果；${surface==='batch'?'从原批次入口':'以 resume '}直接运行 advance，宿主核对进程表后自动作废并重派，做不到会停下写明原因`);
   if(exitCode!==0)return askUser(`驾驶员以退出码 ${Number.isInteger(exitCode)?exitCode:'unknown'} 结束，按上面的输出核对`);
   if(!row)return askUser('驾驶员没有拿到宿主的最终结果');
   if(row.error)return askUser(`宿主拒绝了本次请求（${token(row.error.code)}）`);
