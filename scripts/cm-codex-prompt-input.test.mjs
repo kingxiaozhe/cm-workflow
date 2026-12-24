@@ -24,7 +24,8 @@ const INPUT_LIMIT=1048576,marker='\n<cm-review-data-json>\n';
 // and pointed the reviewer at the approved requirements text (requirementsExcerpt).
 // Re-pinned when the second review round was told to report unnamed input variants as P3 scope questions (VARIANT_NOTE).
 // Re-pinned when a copy of code the package itself shows became a P2 finding (REUSE_RULE).
-const LEGACY_PREFIX_SHA='700b74eadd24c81246f9b8494548d872eb1a98307160f72a61dcdae042288753';
+// Re-pinned when new edge cases outside the revision stopped blocking a later round (CARRIED_OVER_RULE).
+const LEGACY_PREFIX_SHA='81c6df87d1feda57d31ccea9183b3fd6e93511951ad14941a200e92339c9eb06';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const checks=[{id:'unit',command:['node','synthetic-unit.mjs'],outcome:'passed',exitCode:0,evidence:'Synthetic unit evidence, not a command execution'},
   {id:'boundary',command:['node','synthetic-boundary.mjs'],outcome:'passed',exitCode:0,evidence:'Synthetic boundary evidence, not a provider call'}];

@@ -1002,7 +1002,8 @@ beforeSha256使用expected原值（缺文件为null），blocked要求空edits�
 
 审查提示写明 verdict 规则：P0 为安全漏洞、数据丢失或主路径崩溃／错误结果，P1 为用户会遇到的错误行为或未满足验收标准，
 P2 为合并前必须修的边界、错误处理、契约或测试缺陷，P3 为不阻断的建议；`approved` 不得有 P0–P2，`changes_requested`
-至少一条 P0–P2；finding.path 只能是 examinedPaths 或 handoff 路径，规格／设计／任务文件不是 examinedPaths。
+至少一条 P0–P2；有上一轮审查时，新发现的 P2 只有是本轮修复引入或暴露的才阻断，其余记为以 `Carried over:` 开头的 P3，
+新发现的 P0、P1 照旧阻断；finding.path 只能是 examinedPaths 或 handoff 路径，规格／设计／任务文件不是 examinedPaths。
 违反这些规则的答复不产生回执，状态为 `pending_review/review_verdict_invalid`，`reason` 以具体代码开头
 （`contradictory_verdict`、`invalid_finding_path`、`missing_material`、`review_package_mismatch`、`invalid_finding_*`），
 答复原文留在 journal 供回放复核；与传输超时共用同一 attempt 的一次重派，超出后为 `blocked/review_verdict_invalid`。

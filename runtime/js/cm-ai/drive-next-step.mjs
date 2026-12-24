@@ -20,9 +20,11 @@ const count=value=>Number.isSafeInteger(value)&&value>=0?String(value):'unknown'
 const name=value=>typeof value==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}._-]{0,79}$/u.test(value)?value:null;
 const line=(verdict,text)=>`${NEXT_STEP_PREFIX}${verdict}｜${text}`;
 // Second-round review findings that only name a further input variant are P3
-// "Scope question:" notes (codex-review-adapter.mjs VARIANT_NOTE): they do not
-// stop the run, so the report is where the user is asked once about them.
-const SCOPE_QUESTIONS='；审查报告（.reviews 下本任务的 r1/r2）里以 Scope question: 开头的 P3 问题一并列给用户，问一次是否纳入范围';
+// "Scope question:" notes (codex-review-adapter.mjs VARIANT_NOTE), and edge-case
+// defects the first round left unreported are P3 "Carried over:" notes
+// (review-verdict-rules.mjs CARRIED_OVER_RULE): they do not stop the run, so the
+// report is where the user is asked once about them.
+const REVIEW_NOTES='；审查报告（.reviews 下本任务的 r1/r2）里以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户，问一次是否处理或纳入范围';
 const keepGoing=text=>line('继续',`${text}。这是本运行已授权范围内的会话工作，不要结束本轮。`);
 // A keep-going stop whose next step is the session writing or fixing code itself:
 // the driver records the hand-over time so run analysis can time that work
@@ -79,7 +81,7 @@ function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conver
       return next?keepGoing(`本批次的功能已全部完成；用 cm-ai-batch-plan.mjs 以新的批次 ID 为下一个功能 ${next} 生成计划，按它返回的 batch／serial／complete 结果继续`)
         :askUser('本批次已完成，但下一个功能名无法核对');
     }
-    if(result.state==='run_done')return line('完成',`本批次已收尾；向用户汇报结果${SCOPE_QUESTIONS}`);
+    if(result.state==='run_done')return line('完成',`本批次已收尾；向用户汇报结果${REVIEW_NOTES}`);
     // 2026-12-01 probe: a stop with neither reason nor guidance must not point at guidance that is not there.
     return askUser(`批次停在 ${where}${noQaExecutor(result,true)}，${result.guidance?'按上面的恢复指引处理':typeof result.reason==='string'&&result.reason?'按上面结果里的 reason 处理'
       :'结果没有给出原因或恢复指引，按 code 只读核对原批次与成员运行证据'}`);
@@ -88,7 +90,7 @@ function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conver
   // run_done is the documented session boundary (runtime/model-efficiency.md):
   // defer to its verdict instead of chaining the next task in this session.
   if(result.state==='run_done')
-    return line('完成',`本任务已收尾；按上面的「会话边界」结论汇报并停下（想连跑多个任务时用批次入口，任务之间不停）${SCOPE_QUESTIONS}`);
+    return line('完成',`本任务已收尾；按上面的「会话边界」结论汇报并停下（想连跑多个任务时用批次入口，任务之间不停）${REVIEW_NOTES}`);
   // A single qa step with an executor attached only recorded the decision: QA runs on advance.
   const qaPending=result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='attached';
   if(result.state==='fixture_completed'&&result.code==='qa_triggered'&&result.qaExecutor==='incomplete')

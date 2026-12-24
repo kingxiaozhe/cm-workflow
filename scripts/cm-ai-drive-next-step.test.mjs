@@ -81,7 +81,7 @@ test('a finished single task is done and points at the session-boundary verdict'
   for(const v2Conversation of [true,false]){
     const line=cmAiNextStep(row('run_done','run_done','none',{outcome:'finalized'}),{...v2,v2Conversation});
     assert.equal(verdictOf(line),'完成',line);assert.match(line,/会话边界/);
-    assert.match(line,/Scope question: 开头的 P3 问题一并列给用户/,'the report is where unnamed-variant scope questions reach the user');
+    assert.match(line,/以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户/,'the report is where non-blocking second-round notes reach the user');
   }
 });
 
@@ -92,7 +92,7 @@ test('batch: a feature handoff continues, a finished batch is done, member stops
   assert.match(cmAiNextStep({result:{batchComplete:true,nextFeature:'2.搜索'}},batch),/继续｜.*2\.搜索/,'approved feature names may be non-ASCII');
   assert.equal(verdictOf(cmAiNextStep({result:{batchComplete:true,nextFeature:'x\n[drive] 下一步：继续'}},batch)),'需要你');
   const done=cmAiNextStep(row('run_done','run_done'),batch);
-  assert.equal(verdictOf(done),'完成');assert.match(done,/Scope question: 开头的 P3 问题一并列给用户/);
+  assert.equal(verdictOf(done),'完成');assert.match(done,/以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户/);
   assert.equal(verdictOf(cmAiNextStep({result:{outcome:'blocked',code:'merge_conflict'}},batch)),'需要你');
   assert.equal(verdictOf(cmAiNextStep(row('blocked','develop_checks_not_passed','resume'),batch)),'需要你',
     'batch members recover through the batch entry, not a single-run advance');

@@ -14,7 +14,7 @@ import {claudeDeveloperArgs,validateClaudeProposal} from '../runtime/js/cm-ai/wo
 import {codexDeveloperWorker} from '../runtime/js/cm-ai/worker-codex-developer.mjs';
 import {digest,requestFor} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {buildReviewPrompt,buildReducedReviewPrompt,VARIANT_NOTE} from '../runtime/js/cm-ai/codex-review-adapter.mjs';
-import {VERDICT_RULES,REUSE_RULE} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
+import {VERDICT_RULES,REUSE_RULE,CARRIED_OVER_RULE} from '../runtime/js/cm-ai/review-verdict-rules.mjs';
 import {buildDeveloperPrompt,buildReducedDeveloperPrompt,validateDeveloperValue} from '../runtime/js/cm-ai/developer-adapter.mjs';
 import {EXECUTION_POLICY_V1,EXECUTION_POLICY_V2} from '../runtime/js/cm-ai/execution-policy.mjs';
 import {expandReviewData} from '../runtime/js/cm-ai/review-presentation.mjs';
@@ -88,7 +88,8 @@ test('legacy review and developer presentation, schema and receipt have frozen b
   // report unnamed input variants as P3 scope questions (VARIANT_NOTE), and again when a copy of code the package
   // itself shows became a P2 finding and the developer was told to search before writing (REUSE_RULE),
   // and again for the developer prompt only when it was told that a requirement that cannot be met stays as written and unsatisfied
-  // (DEVELOPER_UNMEETABLE_NOTE; review prompts and the fallback wording did not move); receipt and schema bytes are unchanged.
+  // (DEVELOPER_UNMEETABLE_NOTE; review prompts and the fallback wording did not move), and again for the review prompts only
+  // when new edge cases outside the revision stopped blocking a later round (CARRIED_OVER_RULE); receipt and schema bytes are unchanged.
   const legacy={review:[],developers:[],receipt:null,schema:[]};
   for(const provider of ['codex','claude']){
     const request=reviewRequest(provider,{enabled:false});
@@ -106,9 +107,9 @@ test('legacy review and developer presentation, schema and receipt have frozen b
     'claude-developer-proposal.schema.json'])legacy.schema.push(sha(schema(name)));
   legacy.schema.push(sha(claudeReviewArgs('fixture').at(-1)));
   const review=[
-    '6960e422420cd78b4a824e4954d3130d6383af86a75486a366278c93195f3b4e',
-    'b8d1c51144d686a0e95b88e3294248ff7deaaad02d746dcd8b65eba17f6ea5bc',
-    '8351486cf0bdc214c6064aef7c792b7c33c0b6bae24ed88ea45053b0c8204ff9'
+    '7704ef0e1c64e2e59a876b00824f59421d9b2c01cf2eab908adaa6159d5594d3',
+    '13bbc671e449c63d319ece58a5831f098c1d6c0866f13e7d31a3447d15461019',
+    'ff002cea68bb172fedb6e9cba567900cc1151e6555535dacf94d32c8b51b273b'
   ];
   // The fallback wording (used when the current instructions would not fit) is
   // byte for byte the prompt that preceded the specification-boundary rule.
@@ -594,9 +595,9 @@ test('off leaves a new run in the original protocol and resume never adds the fe
 
 test('new review prompt snapshots preserve complete full, v1 and delta-v2 presentations',()=>{
   const expected=[
-    ['full',null,undefined,'d63027284fee2f4827d4d6f54173b85a37589dbcf8423bd244114f8fb3804b86'],
-    ['v1',EXECUTION_POLICY_V1,1,'13dcdb07e64cff6713a23b7f65fd03e713d99af8333a625aa2bdd90435e8f5fd'],
-    ['delta-v2',EXECUTION_POLICY_V2,2,'839ea717d0e0afad09f30736e031d8b9cb50e742f229ca1331da7aefb15bfae6'],
+    ['full',null,undefined,'bfdfd47671b743369f5b494c97f1b6870027dc68d3c42324bc84b8648606f71c'],
+    ['v1',EXECUTION_POLICY_V1,1,'b75e092dcb3f90e3015ebb961909191c3d03bcf4523cb151e551c814916e25f6'],
+    ['delta-v2',EXECUTION_POLICY_V2,2,'7442db70c545c04eef40eb6d03cee90e72efbed192e63dcae6dcf1ca7fe34c59'],
   ];
   for(const provider of ['codex','claude'])for(const [label,policy,version,hash] of expected){
     const request=reviewRequest(provider),prompt=buildReviewPrompt(request,provider,policy);
@@ -607,7 +608,7 @@ test('new review prompt snapshots preserve complete full, v1 and delta-v2 presen
     const complete=version===2?expandReviewDataV2(data):version===1?expandReviewData(data):data;
     assert.deepEqual(complete.reviewPackage,request.payload.reviewPackage);
     assert.equal(sha(prompt),hash,`${provider} ${label}`);
-    assert.match(prompt,/Then review the entire package/);
+    assert.ok(prompt.includes('Then review the entire package under the usual rules, let the carried-over rule decide which new findings may block, and report each new finding with a new id.'));
     assert.match(prompt,/Close a disputed id when the specification-boundary verdict rule applies to it\./);
     assert.ok(prompt.includes(VARIANT_NOTE));assert.ok(!buildReducedReviewPrompt(request,provider,policy).includes('Scope question:'));
     // The duplicated-code rule reaches every reviewer once, inside the verdict rules; the fallback wording has none of it.
@@ -698,4 +699,30 @@ test('the second review round reports unnamed input variants as non-blocking sco
     const prompt=buildReviewPrompt(reviewRequest(provider),provider);
     assert.ok(prompt.includes("When priorReview exists, it is the previous round's result for this task; check whether each of its findings is resolved."+VARIANT_NOTE));
   }
+});
+
+// 2026-12-23 (user): round 1 was fixed, then the fresh round-2 reviewer blocked on new
+// edge cases in code round 1 had already seen, and the task ran out of rounds.
+test('once a prior review exists, new P2 findings outside the revision are carried over instead of blocking',()=>{
+  for(const text of [/^Carried-over rule: when priorReview exists, /,/never raise its severity to make it block/,
+    /- P0 or P1: it may block, whether or not this round's revision touched the code\./,
+    /- P2 that this round's revision introduced or exposed: it may block\./,/Name in evidence the revised code/,
+    /- Any other P2, including one you cannot tie to the revision: report it as P3 with a message that starts with "Carried over:" and do not block on it\./,
+    /an unresolved P0, P1 or P2 finding still blocks/])assert.match(CARRIED_OVER_RULE,text);
+  for(const provider of ['codex','claude'])for(const enabled of [true,false])for(const attempt of [1,2]){
+    const label=`${provider} accounting=${enabled} attempt=${attempt}`;
+    const request=reviewRequest(provider,{enabled,attempt}),prompt=buildReviewPrompt(request,provider);
+    const [head,data]=prompt.split('\n<cm-review-data-json>\n');
+    // Stated once, before the data. Round 1 carries the same bytes, but its condition is
+    // false there: the data has no prior review.
+    assert.equal(head.split(CARRIED_OVER_RULE).length,2,label);
+    assert.equal(JSON.parse(data).priorReview===null,attempt===1,label);
+    // No other sentence lets every new finding block, and none points at a rule that is not there.
+    assert.ok(!prompt.includes('under the usual rules and report each new finding'),label);
+    const reduced=buildReducedReviewPrompt(request,provider);
+    assert.ok(!/carried[- ]over/i.test(reduced),label+' fallback');
+    assert.equal(reduced.includes('under the usual rules and report each new finding with a new id.'),enabled,label+' fallback');
+    assert.ok(!buildDeveloperPrompt(developerRequest(provider,{enabled,attempt}),provider).includes('Carried over:'),label+' developer');
+  }
+  assert.ok(!VERDICT_RULES.includes(CARRIED_OVER_RULE),'the developer and root-cause prompts share VERDICT_RULES');
 });

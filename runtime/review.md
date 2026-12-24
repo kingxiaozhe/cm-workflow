@@ -106,6 +106,8 @@ When the approved specification explicitly excludes a condition (a non-goal, an 
 
 In the second round of a task that classifies or parses free text or another open-ended input by heuristics, a newly found input variant (another wording, number form, script or punctuation) that no acceptance criterion or related testCase names is a P3 note starting with `Scope question:`, not a blocking finding, unless it crashes, loses or corrupts data, breaks security, or changes a result that was correct before the change. A prior finding closes once the inputs it cited and the variants the criteria name are handled. The run continues; its completion report lists these notes and asks the user once whether to bring them into scope.
 
+Once a prior review exists, a failure it did not report blocks only when it is P0 or P1, or when it is a P2 that the revision made after that review introduced or exposed; the finding names the revised code. Any other newly found P2, including one that cannot be tied to the revision, is a P3 note starting with `Carried over:`. Severity is graded first and never raised to make a finding block. An unresolved prior P0–P2 finding still blocks, and a failure another rule makes a P3 note stays P3 with that rule's prefix. The run continues; the cm-ai completion report lists these notes and asks the user once whether to handle them. The wording sent to reviewers is `CARRIED_OVER_RULE` in `runtime/js/cm-ai/review-verdict-rules.mjs`; the developer's self-review and pre-implementation root-cause review do not carry it.
+
 A change that re-implements logic the review package itself shows already exists in the after-change files (the same job with the same behaviour, for about 10 lines or more or one whole function or component of about 5 lines or more) is a P2 finding, the one exception to the failing-input requirement above: the finding cites both places by path and name and names the call or extraction that replaces the copy. A finding that cannot name both places is a P3 note. Code that looks alike but must behave differently, test data and generated files are not duplicates. A duplication that only a file outside the supplied scope can remove is a P3 note starting with `Scope question:`; in the second round only a duplication the first round reported and that is still present blocks, and one first found there is a P3 note; other structure opinions (a better abstraction, a different layering) stay P3. The reviewer sees only the package and never claims that something exists elsewhere in the repository: searching the workspace for code to reuse is the developer's step before writing (N3). The wording sent to reviewers and developers is `REUSE_RULE` in `runtime/js/cm-ai/review-verdict-rules.mjs`; pre-implementation root-cause review does not carry it.
 
 ## Rounds and disposition
@@ -162,7 +164,8 @@ Claude reviewers on marked runs require the v2 schema diagnostic from the review
   all prior items closed and zero current P0–P2 findings. With no prior blocking
   findings use null or an empty array.
 - The reviewer then reviews the full package and reports newly discovered
-  problems under new IDs. The host checks coverage and consistency. The
+  problems under new IDs; the `Carried over:` rule in "Review scope" decides which
+  of them may block. The host checks coverage and consistency. The
   independent reviewer judges whether the implementation satisfies each rule.
 
 A concrete local correction after the user confirms its scope may use the
