@@ -153,6 +153,20 @@ test('a package whose deduplicated contents exceed one MiB is stored compressed 
   assert.deepEqual(f.readonly().records.at(-1).payload,reviewPackage);
 });
 
+// A frozen baseline is the other record whose file contents go through the contents table: a large
+// repair freezes it before the package exists, so it needs the same room.
+test('a frozen baseline whose contents exceed one MiB is stored compressed up to the journal record limit',t=>{
+  const f=fixture(t),names=['a.mjs','b.mjs'];
+  names.forEach(name=>fs.writeFileSync(path.join(f.cwd,name),'//'+name+'x'.repeat(700*1024)+'\n'));
+  const baseline=captureReviewBaseline({root:f.cwd,identity:f.identity,scope:names,requirements:['a.mjs']});
+  const encoded=codec().pack(baseline,{workflow});
+  assert(bytes(encoded)>MiB&&bytes(encoded)<=JOURNAL_PAYLOAD_LIMIT);
+  const input=entry(f,'baseline-over-one-mib',baseline);
+  assert.equal(appendFits(f.store().snapshot(),input),true);
+  f.store().append(input);assert.deepEqual(f.reopen().snapshot().records.at(-1).payload,baseline);
+  assert.deepEqual(f.readonly().records.at(-1).payload,baseline);
+});
+
 // The compressed record is still bounded by the journal record limit. A real package
 // cannot reach four MiB (contents total two MiB), so lower the limit to one MiB in a
 // child process, where the codec reads it at import.

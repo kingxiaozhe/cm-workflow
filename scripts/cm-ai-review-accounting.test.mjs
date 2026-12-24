@@ -752,7 +752,11 @@ test('round one examined paths include unchanged in-scope files, so only added f
 test('only an accounting round after blocking findings carries the rule; every other prompt keeps the usual rules',()=>{
   const onlyP3=[{...finding,severity:'P3'}];
   for(const provider of ['codex','claude']){
-    const head=request=>buildReviewPrompt(request,provider).split('\n<cm-review-data-json>\n')[0];
+    // Claude's text presentation appends how to read its contents table; the rules end right before that note.
+    const head=request=>{
+      const [rules,...note]=buildReviewPrompt(request,provider).split('\n<cm-review-data-json>\n')[0].split('\nPresentation version 1: ');
+      assert.equal(note.length,provider==='claude'?1:0,provider+' presentation note');return rules;
+    };
     const answered=head(reviewRequest(provider));
     // Last in the instructions, right after the accounting text whose new findings it governs.
     assert.ok(answered.endsWith(REVIEW_ACCOUNTING_INSTRUCTIONS+'\n'+CARRIED_OVER_RULE),provider);
@@ -762,7 +766,7 @@ test('only an accounting round after blocking findings carries the rule; every o
     assert.equal(head(reviewRequest(provider,{attempt:1})),usual,provider+' round one');
     assert.equal(head(reviewRequest(provider,{findings:onlyP3})),usual,provider+' no prior blocking finding');
     for(const attempt of [1,2])
-      assert.ok(!/carried[- ]over/i.test(head(reviewRequest(provider,{enabled:false,attempt}))),provider+' accounting off');
+      assert.ok(!/carried[- ]over/i.test(buildReviewPrompt(reviewRequest(provider,{enabled:false,attempt}),provider)),provider+' accounting off');
     assert.ok(!/carried[- ]over/i.test(buildReducedReviewPrompt(reviewRequest(provider),provider)),provider+' fallback');
     for(const enabled of [true,false])
       assert.ok(!/carried[- ]over/i.test(buildDeveloperPrompt(developerRequest(provider,{enabled}),provider)),provider+' developer');

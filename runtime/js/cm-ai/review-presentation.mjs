@@ -127,7 +127,8 @@ export function packFixJournalPayload(raw,{workflow}={}){
   const {paths,anchorDigest,preferSmallerEncoding}=storageMaterial(value);
   const data=compactInlineContent({payload:value},anchorDigest,paths.map(p=>['payload',...p]),preferSmallerEncoding);
   // 压缩后可存到记录上限：审查包正文允许合计 2 MiB，只按 1 MiB 存会让合规的大审查包在收尾时存不下
-  // （Wue fix-notify-complete-bg3：17 个文件改前改后约 1.1 MB）。去掉正文表后的部分仍按 1 MiB，审查包以外的大数据照旧拒绝
+  // （Wue fix-notify-complete-bg3：17 个文件改前改后约 1.1 MB）。冻结基线同样走正文表。
+  // 去掉正文表后的部分仍按 1 MiB，文件正文以外的大数据照旧拒绝
   const {contents,...skeleton}=data;need(sizeOf(skeleton)<=PAYLOAD_LIMIT,'limit_exceeded');
   const packed={version:1,kind:PAYLOAD_KIND,logicalBytes,logicalDigest:digest(value),data};
   return json(packed,JOURNAL_PAYLOAD_LIMIT);

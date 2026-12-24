@@ -128,6 +128,20 @@ test('small policy-null Codex prompts keep the exact legacy form; Claude gets th
   assert.deepEqual(expandOrSame(parse(binaryClaude).data),expected(binary));
 });
 
+// Control characters are valid UTF-8 but take six bytes each once JSON-escaped, so here the text form is over the
+// prompt limit while base64 is not. Such a package was reviewable before the text form became the default.
+test('Claude falls back to the full form when only the full form fits the prompt limit',t=>{
+  const f=fixture(t),names=['a.txt','b.txt'],put=text=>names.forEach(name=>fs.writeFileSync(path.join(f.root,name),text+name));
+  const identity={repositoryId:'synthetic',runId:'text-fallback',taskId:'T-001',attempt:1};
+  put('\x01'.repeat(990*1024));
+  const baseline=captureReviewBaseline({root:f.root,identity,scope:names,requirements:['a.txt']});put('small ');
+  const pkg=createReviewPackage({root:f.root,baseline,checks});
+  for(const policy of [null,EXECUTION_POLICY_V1]){
+    const {data}=parse(buildReviewPrompt(request(pkg,'claude'),'claude',policy));
+    assert.equal(data.presentation,undefined);assert.deepEqual(data.reviewPackage,pkg);
+  }
+});
+
 test('the existing explicit policy still chooses full or compact by size for Codex, and Claude gets the text form',t=>{
   const f=fixture(t);
   for(const size of [128,360*1024]){
