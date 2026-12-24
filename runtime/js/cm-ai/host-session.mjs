@@ -142,7 +142,7 @@ export async function serveCmAiHost({host,input,output,toolBridge=null,inputLimi
     const invoke=async()=>{
       try{const result=await withHostStageObserver(stage=>{
           if(operationActive){metadata.nativeStage=stage;if(!POLLS.has(request.operation))progressAt=Date.now();}
-        },()=>host.handle(request));row={result};release();await reply({requestId,result});}
+        },()=>host.handle(request),{peerGone:()=>ended});row={result};release();await reply({requestId,result});}
       catch(error){
         reportRequestFailure(errorOutput,request.operation,error);
         row={error:{code:'host_request_failed'}};release();

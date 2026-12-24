@@ -1706,7 +1706,7 @@ cm-ai 批次直接派发当前任务的 fresh 审查；review.json 绑定模型�
    registered 或 started、没有结果时，直接 `advance`，不需要旗标、reason 或 `expectedControl`。宿主读进程表，一个带 CM 审查参数的
    Claude 进程都没有，再用重派前同样的核对确认规格和送审内容没变，才写入与人工放弃相同的 `review-invocation-abandoned` 记录（`reason` 以 `auto:` 开头），并在同一次 `advance` 里
    重派本轮审查。只有宿主被杀时审查进程会再活一会儿：`advance` 发现它还在，就每 3 秒重做一遍整套核对，最多等 5 分钟，等它退出后照上面处理；
-   取消或本轮重派已用满时不等。进程表分不出是哪个会话的审查，电脑上别的审查也会让它等。它占用同一份每轮 2 次无结论重派，不算审查轮次。结果带只读字段
+   取消、驾驶员断开或本轮重派已用满时不等。进程表分不出是哪个会话的审查，电脑上别的审查也会让它等。它占用同一份每轮 2 次无结论重派，不算审查轮次。结果带只读字段
    `reviewAbandonAuto`：`{abandoned:true}`，或 `{abandoned:false, code, reason}`（`review_process_alive` 等满 5 分钟进程还在、
    `review_process_unverified` 读不了进程表或平台不支持、`package_mismatch` 代码或送审材料在中断后变了、`spec_drift` 规格变了、`review_abandon_budget_exhausted` 2 次用满），后者存档不变、不占额度，结果写明原因和人工出口。还可能自动作废时，`status` 带
    `reviewAutoAbandonable:true`，驾驶员的「下一步」是继续（直接 `advance`，不问用户）；`advance` 试过没成才转为问用户。

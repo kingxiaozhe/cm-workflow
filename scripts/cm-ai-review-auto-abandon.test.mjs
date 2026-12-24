@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {PassThrough} from 'node:stream';
+import {serveCmAiHost} from '../runtime/js/cm-ai/host-session.mjs';
 import {openControlRun} from './cm-ai-run.mjs';
 import {createCmAiBatch,batchTaskRunId,batchMemberResult} from './cm-ai-batch-run.mjs';
 import {gapFixture,gapExecution,definition,identity,records} from './cm-ai-answer-gap-fixture.mjs';
@@ -133,6 +135,17 @@ test(`${name}：advance 不作废、不改存档，结果和提示写明原因�
 const waiting=(t,limitMs)=>{Object.assign(REVIEW_EXIT_WAIT,{limitMs,pollMs:20});t.after(()=>Object.assign(REVIEW_EXIT_WAIT,{...realWait,limitMs:0}));};
 const heard=async run=>{const write=process.stderr.write,lines=[];process.stderr.write=(text,...rest)=>{lines.push(String(text));return write.call(process.stderr,text,...rest);};
   try{return {value:await run(),text:lines.join('')};}finally{process.stderr.write=write;}};
+const polled=async(ps,count)=>{for(let n=0;n<2000&&ps.calls()<count;n++)await new Promise(resolve=>setTimeout(resolve,5));assert(ps.calls()>=count,'没有等到轮询');};
+test('等待期间驾驶员断开：立刻停止等待，旧审查退出后也不作废、不派新审查',{skip},async t=>{
+  const {f,ps}=await killed(t);ps.present();waiting(t,60000);
+  const before=records(f),reviews=f.calls.review,run=await openControlRun(definition(f),'resume',execution(f)),input=new PassThrough(),output=new PassThrough();output.resume();
+  try{
+    const served=serveCmAiHost({host:run.controlHost,input,output,errorOutput:new PassThrough().resume(),heartbeat:false});
+    input.write(JSON.stringify({version:2,requestId:'gone-1',operation:'advance',identity:identity(1)})+'\n');
+    await polled(ps,2);input.end();await new Promise(resolve=>setTimeout(resolve,10));ps.none();await served;
+  }finally{run.close();}
+  assert.equal(f.calls.review,reviews);assert.equal(abandonedRows(f).length,0);assert.deepEqual(records(f),before);
+});
 test('旧审查进程还活着：advance 自己等它退出，再作废并重派，不用人重试',{skip},async t=>{
   assert.deepEqual(realWait,{limitMs:300000,pollMs:3000});
   const {f,ps}=await killed(t);ps.present();waiting(t,60000);
@@ -154,7 +167,7 @@ test('等待期间取消或代码变了：都不作废、不派新审查',{skip}
     const before=records(f),reviews=f.calls.review,run=await openControlRun(definition(f),'resume',execution(f));
     try{
       const send=operation=>run.controlHost.handle({version:2,requestId:`wait-${++serial}`,operation,identity:identity(1)});
-      const pending=send('advance');while(ps.calls()<2)await new Promise(resolve=>setTimeout(resolve,5));
+      const pending=send('advance');await polled(ps,2);
       if(change==='cancel')await send('cancel');
       else{fs.writeFileSync(path.join(f.codeProject,'a.mjs'),'edited while waiting\n');}
       ps.none();const result=await pending;
