@@ -4,7 +4,7 @@ import {signalOwnedGroup} from './process-group-exit.mjs';
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {claudeBaseArgs,claudeEnvironment} from './worker-claude.mjs';
-import {reportClaudeDevIntentNotice,reportClaudeRateLimitNotice} from './claude-review-stream.mjs';
+import {CLAUDE_TURN_NOTICES,reportClaudeDevIntentNotice,reportClaudeRateLimitNotice} from './claude-review-stream.mjs';
 import {validateProtectedEdit} from './symlink-material.mjs';
 import {need,text,validCallTimeout,json,shape} from './effect-contract.mjs';
 import {claudeDeveloperSchemaPath} from './review-accounting-schema.mjs';
@@ -108,7 +108,7 @@ function createClaudeDeveloperStream(onNotice,onUsageTerminal,proposalOptions){
         reportClaudeRateLimitNotice(event.rate_limit_info,onNotice);return;
       }
       if(event.type==='system'){
-        if(STARTUP_NOTICES.has(event.subtype)){
+        if(STARTUP_NOTICES.has(event.subtype)||CLAUDE_TURN_NOTICES.includes(event.subtype)){
           need(noticeCount<32,'unexpected_event');noticeCount++;
           startupNotice(event.subtype,onNotice);return;
         }

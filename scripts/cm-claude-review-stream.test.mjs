@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createClaudeReviewStream} from '../runtime/js/cm-ai/claude-review-stream.mjs';
+import {CLAUDE_TURN_NOTICES,createClaudeReviewStream} from '../runtime/js/cm-ai/claude-review-stream.mjs';
 
 const transcript = () => [
   {type:'system', subtype:'init', session_id:'fresh-review'},
@@ -297,11 +297,12 @@ test('dogfood retry, thinking, StructuredOutput and rate limit sequence succeeds
 });
 test('hook and commands notifications emit only allowlisted summaries at every nonterminal stage',()=>{
   const [init,text,result]=transcript();
-  const subtypes=['hook_started','hook_response','commands_changed'];
+  const subtypes=['hook_started','informational','hook_response','commands_changed','post_turn_summary'];
   const notices=subtypes.map(subtype=>systemNotice(subtype,{hook_name:'SessionStart:fixture',
+    content:'private note',level:'notice',status_category:'completed',status_detail:'private recap',needs_action:'private action',
     output:'private output',stdout:'private stdout',stderr:'private stderr',commands:['private command'],
     error:'private error',unknown:{verdict:'approved'}}));
-  const actual=observe([init,notices[0],text,assistant([tool('output')]),notices[1],toolResult('output'),notices[2],result]);
+  const actual=observe([init,notices[0],notices[1],text,assistant([tool('output')]),notices[2],toolResult('output'),notices[3],notices[4],result]);
   const baseline=observe(transcript());
   assert.deepEqual(actual.result,baseline.result);assert.deepEqual(actual.events,baseline.events);
   assert.deepEqual(actual.notices,subtypes.map(subtype=>({kind:'claude_system_notice',subtype,hook_name:'SessionStart:fixture'})));
@@ -315,7 +316,7 @@ test('hook and commands notifications emit only allowlisted summaries at every n
 });
 test('all system notices retain initialization, session, stage and terminal boundaries',()=>{
   const [init,text,result]=transcript();
-  for(const subtype of ['api_retry','hook_started','hook_response','commands_changed']){
+  for(const subtype of CLAUDE_TURN_NOTICES){
     const notice=systemNotice(subtype);
     // Managed SessionStart hooks report before init (2026-12 user report); other notices still need init first.
     if(['hook_started','hook_response'].includes(subtype))assert.deepEqual(decode([notice,init,text,result]),decode([init,text,result]));
