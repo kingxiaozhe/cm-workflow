@@ -19,8 +19,8 @@
 
 **0.30.0**
 
-- **许可证从 MIT 换成 PolyForm Shield 1.0.0**：个人和公司照旧免费使用、修改；不能拿它提供与 CM Workflow 竞争的产品或服务，免费提供也算。0.29.0 及更早版本仍按 MIT。以 [LICENSE](LICENSE) 原文为准，说明见 [License](#license)。
-- **新增急停开关**：运行 `node ~/.claude/scripts/cm-stop.mjs on`（或新建 `~/.cm-workflow/STOP.flag`），本机所有 cm 流程做完手头这一步就停；`off --response "<你的原话>"` 或删掉文件后，重发同一操作接着做。正在跑的一步不会被打断；`cm-refactor` 和 `cm-test` 的一次 `start` 会连续做完，要马上停用 `cancel`。
+- **许可证从 MIT 换成 PolyForm Shield 1.0.0**：个人和公司照旧免费使用、修改；不能拿它提供与 CM Workflow 竞争、或与许可方及其关联方用它提供的产品竞争的产品或服务，免费提供也算。0.29.0 及更早版本仍按 MIT。以 [LICENSE](LICENSE) 原文为准，说明见 [License](#license)。
+- **新增急停开关**：运行 `node ~/.claude/scripts/cm-stop.mjs on`（Codex 端换成 `<workflow-root>/scripts/cm-stop.mjs`；两端都可以直接新建 `~/.cm-workflow/STOP.flag`），本机所有由 cm 脚本驱动的流程做完手头这一步就停；`off --response "<你的原话>"` 或删掉文件后，重发同一操作接着做。正在跑的一步不会被打断；`cm-refactor` 和 `cm-test` 的一次 `start` 会连续做完，要马上停用 `cancel`（取消后不能恢复）。
 - **Claude 审查一律读文件原文**：以前审查包里的文件内容是编码过的，曾被 Claude 自己的安全防护连续拒答，审查拿不到结论。
 - **修 bug 流程里，改动大的审查包收尾时不再存不下**：单个审查包压缩后最多可存 4 MiB；整份运行存档 16 MiB 的上限不变。
 - 其余改动见 [CHANGELOG](CHANGELOG.md)。
