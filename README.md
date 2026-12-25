@@ -17,6 +17,14 @@
 
 ## 最近更新
 
+**0.30.0**
+
+- **许可证从 MIT 换成 PolyForm Shield 1.0.0**：个人和公司照旧免费使用、修改；不能拿它提供与 CM Workflow 竞争的产品或服务，免费提供也算。0.29.0 及更早版本仍按 MIT。以 [LICENSE](LICENSE) 原文为准，说明见 [License](#license)。
+- **新增急停开关**：运行 `node ~/.claude/scripts/cm-stop.mjs on`（或新建 `~/.cm-workflow/STOP.flag`），本机所有 cm 流程做完手头这一步就停；`off --response "<你的原话>"` 或删掉文件后，重发同一操作接着做。正在跑的一步不会被打断；`cm-refactor` 和 `cm-test` 的一次 `start` 会连续做完，要马上停用 `cancel`。
+- **Claude 审查一律读文件原文**：以前审查包里的文件内容是编码过的，曾被 Claude 自己的安全防护连续拒答，审查拿不到结论。
+- **修 bug 流程里，改动大的审查包收尾时不再存不下**：单个审查包压缩后最多可存 4 MiB；整份运行存档 16 MiB 的上限不变。
+- 其余改动见 [CHANGELOG](CHANGELOG.md)。
+
 **0.29.0**
 
 - **改已有规格可以一条命令走到确认**：`cm-prd-drive.mjs` 新增 `change`，只写要改的那几段，确认和保存照旧要你点头；每一步只返回短摘要，不再打印整份规格。新增或删除功能、一次改多个功能仍走分步流程。
@@ -384,7 +392,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.29.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.30.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
