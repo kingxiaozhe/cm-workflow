@@ -9,13 +9,15 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
-import {buildDeliveryManifest,foldReviewedFiles,appliedDeliveries} from '../runtime/js/cm-ai/delivery-manifest.mjs';
+import {buildDeliveryManifest,foldReviewedFiles,appliedDeliveries,deliveryGaps} from '../runtime/js/cm-ai/delivery-manifest.mjs';
 import {batchTaskRunId} from './cm-ai-batch-run.mjs';
 import {openControlRun} from './cm-ai-run.mjs';
 import {batchSegment} from '../runtime/js/cm-ai/batch-location.mjs';
 import {parkTask} from '../runtime/js/autonomy.mjs';
 import os from 'node:os';
 
+// Parked-task records are read from the CM home: never the developer's own when this file is run directly.
+process.env.CM_WORKFLOW_HOME??=fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-test-home-'));
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const scenario=(mode,exercise,options={})=>batchFixture(mode,{...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},exercise}});
 async function finish(open){
@@ -63,6 +65,21 @@ test('only a delivery made in this code root and not replaced by a rerun describ
     .map(item=>item.runId),['a']);
 });
 
+test('every kind of thing that could not be read is a named gap; nothing unreadable leaves the list empty',()=>{
+  const pkg=(handoff,qa)=>({handoff,qa:{decision:qa,run:null}});
+  const clean={log:'ok',runCount:2,deliveries:[{packages:[pkg({state:'ok'},'skipped'),pkg(null,null)]}],otherRuns:[{state:'blocked'}],unordered:[],
+    features:[{feature:'1.work',open:[]}],parked:{tasks:[],unreadable:0}};
+  assert.deepEqual(deliveryGaps(clean),[]);
+  const cases={run_log_unreadable:{log:'unreadable'},run_log_missing:{log:'missing'},runs_unreadable:{otherRuns:[{state:'unreadable'}]},
+    packages_unordered:{unordered:[{runId:'r',packageDigest:'d'}]},handoff_unreadable:{deliveries:[{packages:[pkg({state:'unreadable'},'skipped')]}]},
+    qa_unreadable:{deliveries:[{packages:[pkg({state:'ok'},'unreadable')]}]},features_unreadable:{features:[{feature:'1.work',error:'tasks_unreadable'}]},
+    parked_unreadable:{parked:{tasks:[],unreadable:1}}};
+  for(const [code,change] of Object.entries(cases))assert.deepEqual(deliveryGaps({...clean,...change}),[code],code);
+  // No run store and no log is simply a project nothing ran in; a changed or missing handoff is a fact of its package, not an unread one.
+  assert.deepEqual(deliveryGaps({...clean,log:'missing',runCount:0}),[]);
+  assert.deepEqual(deliveryGaps({...clean,deliveries:[{packages:[pkg({state:'changed'},'skipped'),pkg({state:'missing'},'triggered')]}]}),[]);
+});
+
 test('a finished serial batch: every delivered file is listed with the reviewed content, and nothing is written',()=>
   scenario('serial',async({specsDir,codeProject,feature,open,root})=>{
     await finish(open);
@@ -97,11 +114,30 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     const log=path.join(specsDir,'运行日志.jsonl'),logged=fs.readFileSync(log);
     fs.appendFileSync(log,'{"not json\n');
     const unreadable=buildDeliveryManifest({specsDir,codeProject});
-    assert.equal(unreadable.log,'unreadable');assert.deepEqual(unreadable.gaps,['run_log_unreadable']);
+    assert.equal(unreadable.log,'unreadable');assert.deepEqual(unreadable.gaps,['run_log_unreadable','qa_unreadable']);
     assert.deepEqual(unreadable.deliveries.map(delivery=>delivery.packages[0].qa.decision),['unreadable','unreadable']);
     const shown=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
     assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/清单不完整，不能当作全貌：运行日志读不了/);assert.match(shown.stdout,/QA 记录读不了：1\.work\/T-001/);
+    // The same with the log gone: with run stores present, "no log" is not "nothing happened".
+    fs.rmSync(log);
+    const missing=buildDeliveryManifest({specsDir,codeProject});
+    assert.equal(missing.log,'missing');assert.deepEqual(missing.gaps,['run_log_missing']);
+    assert.deepEqual(missing.deliveries.map(delivery=>delivery.packages[0].qa),[{decision:null,run:null},{decision:null,run:null}]);
     fs.writeFileSync(log,logged);
+    // A handoff that cannot be read is a gap; one that changed or is missing is reported on its package.
+    const sealed=path.join(specsDir,'.reviews','work-T-002-a1-handoff.json');
+    if(process.platform!=='win32'&&process.getuid?.()!==0){
+      fs.chmodSync(sealed,0o000);
+      const locked=buildDeliveryManifest({specsDir,codeProject});
+      assert.deepEqual(task(locked,'T-002').packages[0].handoff,{state:'unreadable'});assert.deepEqual(locked.gaps,['handoff_unreadable']);
+      fs.chmodSync(sealed,0o600);
+    }
+    // A task list that cannot be read is a gap too.
+    const tasksFile=path.join(specsDir,feature,'tasks.md'),tasks=fs.readFileSync(tasksFile);
+    fs.rmSync(tasksFile);
+    const listless=buildDeliveryManifest({specsDir,codeProject});
+    assert.deepEqual(listless.features,[{feature,tasksPath:`${feature}/tasks.md`,error:'tasks_unreadable'}]);assert.deepEqual(listless.gaps,['features_unreadable']);
+    fs.writeFileSync(tasksFile,tasks);
     // A handoff edited after its review no longer backs the package.
     const handoff=path.join(specsDir,'.reviews','work-T-001-a1-handoff.json');
     fs.writeFileSync(handoff,fs.readFileSync(handoff,'utf8').replace('ready_for_review','blocked'));
@@ -162,6 +198,10 @@ test('an unfinished member is listed as an open run and its file is not reviewed
     const home={...process.env,CM_WORKFLOW_HOME:fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-home-'))};
     parkTask({project:codeProject,specsDir,task:`${feature}/T-003`,reason:'等用户确认文案'},{env:home});
     assert.deepEqual(buildDeliveryManifest({specsDir,codeProject,repositoryId:'batch-fixture',env:home}).parked,{tasks:[`${feature}/T-003`],unreadable:0});
+    // A parked record that cannot be read is counted and named, never taken for "nothing parked".
+    fs.writeFileSync(path.join(home.CM_WORKFLOW_HOME,'autonomy-parked',`${'0'.repeat(32)}.json`),'{"broken"');
+    const parked=buildDeliveryManifest({specsDir,codeProject,repositoryId:'batch-fixture',env:home});
+    assert.equal(parked.parked.unreadable,1);assert.ok(parked.gaps.includes('parked_unreadable'));
     // A journal that cannot be read is reported, never skipped silently.
     const broken=path.join(specsDir,'.reviews','.execution','broken-run');fs.mkdirSync(broken);
     fs.writeFileSync(path.join(broken,'state.json'),'{"version":2,"identity":{"repositoryId":"batch-fixture","runId":"broken-run"},"records":');
@@ -193,7 +233,9 @@ test('a specs root whose only run stores are unreadable reports them; a store di
     const manifest=buildDeliveryManifest({specsDir,codeProject});
     assert.equal(manifest.repositoryId,null);
     assert.deepEqual(manifest.otherRuns.map(run=>[run.runId,run.kind,run.state,run.where]),[['run-a','unreadable','unreadable','unknown'],['run-b','unreadable','unreadable','unknown']]);
-    assert.deepEqual(manifest.gaps,['runs_unreadable']);assert.equal(manifest.log,'missing');
+    assert.deepEqual(manifest.gaps,['run_log_missing','runs_unreadable']);assert.equal(manifest.log,'missing');
+    const shown=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
+    assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/仓库编号：（读不出来）/);assert.match(shown.stdout,/有运行存档却没有运行日志/);
     fs.chmodSync(execution,0o000);
     assert.throws(()=>buildDeliveryManifest({specsDir,codeProject}),{code:'delivery_store_unreadable'});
     assert.throws(()=>buildDeliveryManifest({specsDir,codeProject,repositoryId:'any'}),{code:'delivery_store_unreadable'});

@@ -5,10 +5,13 @@
 // rules. Evidence is the same replay the runner trusts (reviewed-deliveries.mjs):
 // a run counts only once its own journal replays to a committed completion.
 // Whatever could not be read is never dropped: it is listed where it belongs and
-// named in `gaps`. With any gap the manifest is incomplete (a path in `files` may show
-// an earlier review than the latest work on it), and a reader that needs the whole
-// picture has to stop. `features` covers only features that have a run here; it is
-// not the completion of the whole specs root.
+// named in `gaps` (deliveryGaps below). With any gap the manifest is incomplete (a path
+// in `files` may show an earlier review than the latest work on it), and a reader that
+// needs the whole picture has to stop. `features` covers only features that have a run
+// here; it is not the completion of the whole specs root.
+// What it cannot see: a run directory without a state.json is not a run (other tools
+// keep their own directories beside the stores), and a log someone emptied or rewrote
+// reads as a log in which nothing happened.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -48,6 +51,18 @@ export function foldReviewedFiles(packages){
 // not replaced by a rerun. One reviewed in another directory never counts here, even
 // when its work was merged in: the merge is not what the review examined.
 export const appliedDeliveries=deliveries=>deliveries.filter(delivery=>delivery.via==='direct'&&!delivery.superseded);
+
+// Everything that keeps a manifest from being the whole picture, by name. QA results, a
+// fix run's closeout and the batch's merges are read from the run log, so with run
+// stores present a missing log hides as much as an unreadable one.
+export function deliveryGaps({log,runCount,deliveries,otherRuns,unordered,features,parked}){
+  const packages=deliveries.flatMap(delivery=>delivery.packages);
+  return [log==='unreadable'&&'run_log_unreadable',log==='missing'&&runCount>0&&'run_log_missing',
+    otherRuns.some(run=>run.state==='unreadable')&&'runs_unreadable',unordered.length>0&&'packages_unordered',
+    packages.some(pkg=>pkg.handoff?.state==='unreadable')&&'handoff_unreadable',
+    packages.some(pkg=>pkg.qa.decision==='unreadable')&&'qa_unreadable',
+    features.some(feature=>feature.error)&&'features_unreadable',parked.unreadable>0&&'parked_unreadable'].filter(Boolean);
+}
 
 // A change as the review saw it, digests only: the content itself never travels.
 const record=file=>file?{type:file.type,mode:file.mode??null,sha256:file.sha256??null,...(file.type==='symlink'?{target:file.target??null}:{})}:null;
@@ -199,12 +214,10 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
     ({...run,where:runRoot===null?'unknown':runRoot===root?'here':'elsewhere',superseded:superseded.has(run.runId),
       mergedByBatch:merges.get(run.runId)??null}));
   const features=taskFiles.map(file=>featureState(specsRoot,file));
-  // Everything that keeps this from being the whole picture, by name.
-  const gaps=[log==='unreadable'&&'run_log_unreadable',otherRuns.some(run=>run.state==='unreadable')&&'runs_unreadable',
-    unordered.length>0&&'packages_unordered',features.some(feature=>feature.error)&&'features_unreadable',
-    parked.unreadable>0&&'parked_unreadable'].filter(Boolean);
+  const listed=deliveries.map(({order,sources,...delivery})=>delivery);
+  const gaps=deliveryGaps({log,runCount:runs.length,deliveries:listed,otherRuns,unordered,features,parked});
   return Object.freeze({version:1,specsDir:specsRoot,codeProject:root,repositoryId:selected,
-    deliveries:deliveries.map(({order,sources,...delivery})=>delivery),files,unordered,
+    deliveries:listed,files,unordered,
     // Runs that are not a completed delivery: still open, stopped, replaced, or unreadable.
     otherRuns,features,parked,log,gaps});
 }

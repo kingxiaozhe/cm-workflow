@@ -9,7 +9,7 @@ const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--
   规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。`;
 
 function lines(manifest){
-  const out=[`交付清单（只读）：${manifest.codeProject}`,`仓库编号：${manifest.repositoryId??'（没有运行记录）'}`,
+  const out=[`交付清单（只读）：${manifest.codeProject}`,`仓库编号：${manifest.repositoryId??(manifest.otherRuns.length?'（读不出来）':'（没有运行记录）')}`,
     `已审交付 ${manifest.deliveries.length} 个，审过的文件 ${manifest.files.length} 个`];
   const via={direct:'在本目录完成',elsewhere:'在别的目录完成，未计入文件清单'};
   for(const delivery of manifest.deliveries)
@@ -31,7 +31,9 @@ function lines(manifest){
     if(pkg.qa.decision==='unreadable')out.push(`QA 记录读不了：${name}`);
     else if(pkg.qa.decision==='triggered'&&pkg.qa.run!=='passed')out.push(`QA 已触发但结果不是通过：${name}（${pkg.qa.run??'没有结果'}）`);
   }
-  const gaps={run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',runs_unreadable:'有运行的存档读不了',
+  const gaps={run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',
+    run_log_missing:'有运行存档却没有运行日志（QA 结果、修复运行的收尾、批次合并记录都来自它）',runs_unreadable:'有运行的存档读不了',
+    handoff_unreadable:'有交接文件读不了',qa_unreadable:'有 QA 记录读不了',
     packages_unordered:'有审查包没有审查时间',features_unreadable:'有功能的任务清单读不了',parked_unreadable:'有搁置记录读不了'};
   if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>gaps[code]).join('；')}`);
   return out;

@@ -135,7 +135,7 @@ test('a completed, independently reviewed cm-fix run is a later reviewed deliver
   const damaged=buildDeliveryManifest({specsDir,codeProject});
   assert.deepEqual(damaged.deliveries.map(item=>item.runId),[identity.runId]);
   assert.deepEqual(damaged.otherRuns.map(run=>[run.runId,run.kind,run.state]),[['story-fix','fix','fix_not_delivered']]);
-  assert.equal(damaged.files[0].runId,identity.runId);assert.deepEqual(damaged.gaps,['run_log_unreadable']);
+  assert.equal(damaged.files[0].runId,identity.runId);assert.deepEqual(damaged.gaps,['run_log_unreadable','qa_unreadable']);
   fs.writeFileSync(log,logged);
   const accepted=await status();
   assert.equal(accepted.state,'fixture_completed');assert.equal(accepted.code,null,JSON.stringify(accepted));
