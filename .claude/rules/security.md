@@ -4,8 +4,10 @@ description: 本仓库的安全红线——写用户机器、第三方许可、p
 
 # 安全规范
 
-本仓库没有常驻服务、不收集遥测，也不保存用户凭证。可选
-OpenAI-compatible 适配器只在用户明确启用时从本地环境变量读取 API Key。Codex 安装和可选 Claude
+本仓库没有常驻服务、不收集遥测，默认不保存用户凭证。可选
+OpenAI-compatible 适配器只在用户明确启用时从本地环境变量读取 API Key。可选 CM Pro 登录
+（默认关闭）把云端令牌存进权限 600 的 `~/.cm-workflow/pro-auth.json`；登录后只发送
+按规则脱敏的教训和审查元数据，不主动发源码与路径，且先写 `network-audit.log`。Codex 安装和可选 Claude
 自动更新会访问本地插件命令或 Git 远端。主要风险是：**安装覆盖范围**、**第三方
 许可**、**prompt 授权边界**和**公开仓库敏感信息**。
 

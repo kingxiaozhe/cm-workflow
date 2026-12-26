@@ -111,7 +111,7 @@ export const DRIVE_LIVENESS_DEFAULTS=Object.freeze({startupMs:180000,operationMs
 // rate limited is redispatched by re-running this same driver command after a
 // wait, without printing the interim result or notifying; the re-run's result is
 // the one printed. Only the runner's automatic pending_review state qualifies.
-export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,taskTimes=null,rateLimitRetry=false,nextStep=null,onStepTiming=null,present=null}){
+export function driveHost({host,args,cwd,operation,request={},answers,paths,answerFor,beforeRequest=null,liveness={},sessionBoundary=null,taskTimes=null,rateLimitRetry=false,nextStep=null,onStepTiming=null,present=null,afterResult=null}){
   const budget={...DRIVE_LIVENESS_DEFAULTS,...liveness};
   for(const value of Object.values(budget))if(!Number.isSafeInteger(value)||value<1)throw Error('driver_liveness_invalid');
   const ownGroup=process.platform!=='win32';
@@ -197,6 +197,8 @@ export function driveHost({host,args,cwd,operation,request={},answers,paths,answ
       for(const line of completionLines(row.result?.completion))stderr(line);}
     catch{stderr('完成摘要显示失败；业务结果不受影响');}
     if(typeof taskTimes==='function')try{for(const line of taskTimes(row.result))stderr(line);}catch{}
+    // Optional asynchronous note (cm-ai driver: CM Pro guidance). It holds the exit only for its own short deadline.
+    if(typeof afterResult==='function')Promise.resolve().then(()=>afterResult(row)).catch(()=>{});
     if(row.result?.stage)stderr(`stage = ${row.result.stage}`);
     if(row.error?.code===STOP_CODE)stderr(stopReason());
     else if(row.error)stderr(`宿主拒绝：${row.error.code}（真实原因和位置在上面 [host] 那行 diagnostic 里）`);

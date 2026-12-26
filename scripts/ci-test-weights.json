@@ -311,6 +311,7 @@
   "cm-prd-tree-digest.test.mjs": 0.1,
   "cm-pretool-guard.test.mjs": 6.1,
   "cm-qa-environment.test.mjs": 0.1,
+  "cm-pro.test.mjs": 30,
   "cm-refactor-answer-gaps.test.mjs": 43,
   "cm-refactor-drive.test.mjs": 40,
   "cm-refactor-gaps.test.mjs": 170,

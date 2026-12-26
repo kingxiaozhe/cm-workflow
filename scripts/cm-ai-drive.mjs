@@ -70,6 +70,7 @@ import {runPlanChecks} from '../runtime/js/cm-ai/drive-checks.mjs';
 import {rateLimitRetryEligible} from '../runtime/js/cm-ai/drive-rate-limit.mjs';
 import {cmAiSessionBoundary,cmAiTaskTimeLines} from '../runtime/js/session-boundary.mjs';
 import {printHandoff} from '../runtime/js/session-handoff.mjs';
+import {queryProLessons} from '../runtime/js/pro-client.mjs';
 import {attemptAnswerName,inspectDriverBootstrap,readBootstrapRulesAnswers,createBootstrapRulesResponder} from '../runtime/js/cm-ai/drive-bootstrap.mjs';
 import {driverLiveEvidence,qaAnswerWindowShortfall} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {readControlPolicyFile,isControlRecovery as controlRecoveryRequest} from '../runtime/js/cm-ai/control-policy.mjs';
@@ -1104,6 +1105,17 @@ export function buildCmAiDriveHostArgs(plan,permissions,config,controlConfig=nul
     ...(plan.originalHostContext?['--original-host-context',plan.originalHostContext]:[]),
     '--runtime',plan.runtime??'codex',...permissions.filter(flag=>flag!=='--allow-development')];
 }
+// CM Pro only (null without a login). Earlier lessons are hints for whoever writes develop.json, not requirements.
+export async function printProLessons(codeProject,options){
+  const found=await queryProLessons({codeProject},options);
+  for(const item of found?.lessons??[])process.stderr.write(`[pro-lessons] 你以前踩过的坑（仅供参考，不是需求）：${item.trigger} → ${item.action}\n`);
+}
+export async function printProGuidance(row,codeProject,options){
+  const errorCode=row.error?.code??(['blocked','unknown'].includes(row.result?.state)?row.result.code:null);
+  if(!errorCode)return;
+  const cure=(await queryProLessons({codeProject,errorCode},options))?.liveCure;
+  if(cure)process.stderr.write(`[pro-guidance] ${cure}\n`);
+}
 async function main(){
   loaded=load();
   const {plan,operation,definition,permissions,config,answer}=loaded;
@@ -1126,12 +1138,14 @@ async function main(){
   // dogfood 2026-11-30（问题 11）：create 下的 status 也会建出运行记录并冻结配置指纹，之后直接改 workflow 配置会报 fingerprint_mismatch。
   if(plan.mode==='create'&&operation==='status'&&!fs.existsSync(path.join(definition.specsDir,'.reviews','.execution',definition.identity.runId,'state.json')))
     stderr('[drive] 注意：宿主接受本次 create 启动后，status 也会建出本运行记录并冻结当前配置；之后直接改配置再启动会报 fingerprint_mismatch。只有已启用 QA 的单任务运行可按 js-host-qa-recovery.md「QA 配置修订」改 QA 配置；单任务完成后若原运行没开 QA，可按同文件「补挂 QA」在原 run 补开一次（v2 以 qa:"disabled" 创建的只把策略 qa 改为 run；legacy 原无 workflow 或 qa:null 的加 --allow-qa）；其余改动要以新 runId 重建。');
+  if(plan.mode==='create')await printProLessons(definition.codeProject);
   if(plan.mode==='create')printHandoff(definition.specsDir);
   driveHost({host:HOST,args:[...buildCmAiDriveHostArgs(plan,permissions,config,loaded.control?.file),...(loaded.holdRevision?['--hold-revision']:[])],cwd:definition.codeProject,operation,request,
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
     taskTimes:result=>cmAiTaskTimeLines(result,{specsDir:definition.specsDir,identity:definition.identity}),
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
+    afterResult:row=>printProGuidance(row,definition.codeProject),
     nextStep:(row,{operation:sent,exitCode})=>{
       const options={surface:'single',exitCode,operation:sent,...cmAiDriveNextStepFacts(loaded,plan,permissions)};
       // Unreadable history keeps the plain "ask the user" line.
