@@ -27,6 +27,7 @@ import {checkMemberWorktree,checkParallelWrite,checkSoloWrite} from './cm-task-g
 import {loadConfig,validateFrozenWorktreeSetup} from './cm-workflow-config.mjs';
 import {parseFeatureTaskText} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
 import {specificationDriftCause} from '../runtime/js/cm-ai/specification-material.mjs';
+import {taskHandoffReviewed} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {approvedTaskGrammar,TASK_GRAMMAR} from '../runtime/js/spec-task-line.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {inspectRunClosure as inspectClosure} from './cm-log-event.mjs';
@@ -1012,6 +1013,12 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       if(IN_RUN_ACTIONS.has(status.pendingAction))return {kind:'recoverable',key,status};
       const history=memberRunHistory(config.specsDir,plans.get(key).identity.runId);
       if(!memberRescheduleAllowed(status,history))return {kind:'unresolved',key,status,history};
+      // A second generation is a new run of the task, and a new run is refused
+      // (handoff_exists) while a review has consumed the task's handoff: superseding
+      // reviewed evidence is a person's decision. Rescheduling such a member used to
+      // leave a batch whose every advance and status threw. It stays in its run.
+      if(taskHandoffReviewed(path.join(config.specsDir,'.reviews'),plans.get(key).feature,plans.get(key).identity.taskId))
+        return {kind:'unresolved',key,status,history,reviewed:true};
       return {kind:'reschedule',key,status};
     });
     const skipped=new Set([...progress().blocked.keys(),...decisions.filter(item=>item.kind==='reschedule').map(item=>item.key)]);
@@ -1033,8 +1040,8 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       if(decision.kind==='rejected'){rejected??=decision.reason;continue;}
       if(decision.kind==='waiting'){waiting??=decision.status;continue;}
       if(decision.kind==='recoverable'){recoverable??={key:decision.key,status:decision.status};continue;}
-      if(decision.kind==='unresolved'){const {key,status,history}=decision;
-        unresolved??={key,status,history,raw:history?.state?`${history.state.state}/${history.state.code??history.state.state}`:'unreadable'};continue;}
+      if(decision.kind==='unresolved'){const {key,status,history,reviewed=false}=decision;
+        unresolved??={key,status,history,reviewed,raw:history?.state?`${history.state.state}/${history.state.code??history.state.state}`:'unreadable'};continue;}
       if(decision.kind!=='reschedule')continue;
       const {key,status}=decision;
       rescheduled.push(key);
@@ -1054,7 +1061,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       return soloQaFailedStop(row);
     }
     if(recoverable)return parallelRecoveryRequired(recoverable.key,recoverable.status);
-    if(unresolved)return parallelMemberUnresolved(unresolved.key,unresolved.status,unresolved.raw,unresolved.history);
+    if(unresolved)return parallelMemberUnresolved(unresolved.key,unresolved.status,unresolved.raw,unresolved.history,unresolved.reviewed);
     // The second generation is a new run: stop here so the next advance (and its
     // driver) prepares that run's answers before anything is dispatched to it.
     if(rescheduled.length)return parallelMemberRescheduled(rescheduled);
@@ -1147,7 +1154,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     ...(typeof status?.developFailure==='string'&&/^developer_[a-z_]{1,48}$/.test(status.developFailure)?{developFailure:status.developFailure}:{}),
     ...(validStderrTail(status?.reviewStderrTail)?{reviewStderrTail:status.reviewStderrTail}:{}),
     ...(status?.reviewAbandonAuto?.abandoned===false?{reviewAbandonAuto:status.reviewAbandonAuto}:{})});
-  function parallelMemberUnresolved(key,status,raw,history){
+  function parallelMemberUnresolved(key,status,raw,history,reviewed=false){
     const strict=Boolean(config.externalModels||config.executionPolicy),runId=plans.get(key).identity.runId;
     const supersedable=memberSupersedeAdmitted(config.specsDir,runId,history);
     const original=status.reviewReconciliation?`（原调用 invocationId ${status.reviewReconciliation.invocationId}${status.reviewReconciliation.providerThreadId?`、providerThreadId ${status.reviewReconciliation.providerThreadId}`:''}）`:'';
@@ -1179,8 +1186,11 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       currentTask:key,identity:status.identity,memberState:status.state,memberCode:status.code??null,pendingAction:status.pendingAction??null,
       ...memberDiagnostics(status),
       rawState:raw,
-      reason:`${batchKind(strict)}的并行成员 ${key} 停在 ${status.state}/${status.code??status.state}（原始存档状态 ${raw}），结果尚未确认、写入方未证明已停或审查尚未终结，不改排串行（改排会换 runId、从 attempt 1 重派，绕过原调用对账与写入方停止证明）。出口：${exit}。`,
-      guidance:stopGuidance('并行成员结果未确认，批次不会自动改排或重派。',`${exit}。`,
+      reason:`${batchKind(strict)}的并行成员 ${key} 停在 ${status.state}/${status.code??status.state}（原始存档状态 ${raw}），`
+        +(reviewed?'它的交接已被审查用掉，不改排串行（第二代是新运行，重做要先作废已审证据，这一步由人决定，批次不自动做）'
+          :'结果尚未确认、写入方未证明已停或审查尚未终结，不改排串行（改排会换 runId、从 attempt 1 重派，绕过原调用对账与写入方停止证明）')
+        +`。出口：${exit}。`,
+      guidance:stopGuidance(reviewed?'并行成员的交接已被审查用掉，批次不会自动改排或重派。':'并行成员结果未确认，批次不会自动改排或重派。',`${exit}。`,
         ['不新建第二代运行，不删除该成员 worktree','先确认旧宿主与该成员的会话或子进程已停止写入'])});
   }
   function parallelMemberRescheduled(keys){
