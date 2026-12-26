@@ -33,6 +33,11 @@ boundaries are:
   globs, unresolved symlinks, archives, encoded archives, archive-derived bulk
   context, credentials, and customer data, and keep external responses advisory
   until locally verified.
+- the optional CM Pro account is off until the user logs in; its token stays in
+  `~/.cm-workflow/pro-auth.json` (`0600`), every request is written to
+  `~/.cm-workflow/network-audit.log` before it is sent, source text and file
+  paths are never sent, lessons are masked first, and cloud text can only be
+  added to the local review rules, never replace them;
 - cross-project logs are local-only metadata mirrors under
   `~/.cm-workflow/logs/` (or `CM_WORKFLOW_LOG_HOME`), never telemetry or a
   replacement for the specs-local log; prompts, model responses, source

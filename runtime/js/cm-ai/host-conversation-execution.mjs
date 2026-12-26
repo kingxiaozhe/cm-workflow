@@ -21,6 +21,7 @@ import {createClaudeReviewRun} from './claude-review-adapter.mjs';
 import {claudeWorker,claudePreflightMatches} from './worker-claude.mjs';
 import {claudeProbeDiagnosis} from './claude-probe-diagnosis.mjs';
 import {codexWorker,preflightMatches} from './worker-codex.mjs';
+import {withProReviewPrompt} from '../pro-client.mjs';
 import {createHostWorkflowCapabilities,createImplicitQaDecision} from './host-workflow-capabilities.mjs';
 import {resolveHostRole} from './host-role-routing.mjs';
 import {checklistGaps} from './checklist-coverage.mjs';
@@ -418,8 +419,9 @@ export function createConversationExecution(definition,hostContextId,bridge,revi
             control.onEvent(event);
             if(event.event==='thread.started')observation.reviewStarted();
           }};
-          const result=await (reviewerRuntime==='codex'?createCodexReviewRun(codexWorker(selectedOptions),executionPolicy)(request,observedControl)
-            :createClaudeReviewRun(claudeWorker(selectedOptions),executionPolicy)(request,observedControl));
+          // Without a CM Pro login this returns the worker itself (pro-client.mjs).
+          const worker=withProReviewPrompt((reviewerRuntime==='codex'?codexWorker:claudeWorker)(selectedOptions),{reviewerRuntime,request,definition});
+          const result=await (reviewerRuntime==='codex'?createCodexReviewRun:createClaudeReviewRun)(worker,executionPolicy)(request,observedControl);
           usageLog?.complete(observedUsage??{usage_state:'unavailable'},result.status==='succeeded'?'success':result.status==='cancelled'?'cancelled':'error');
           return result;
         },reviewerRuntime);
