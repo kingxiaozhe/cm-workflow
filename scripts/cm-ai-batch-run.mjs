@@ -26,6 +26,7 @@ import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from '../runtime/js/cm-ai/c
 import {checkMemberWorktree,checkParallelWrite,checkSoloWrite} from './cm-task-gate.mjs';
 import {loadConfig,validateFrozenWorktreeSetup} from './cm-workflow-config.mjs';
 import {parseFeatureTaskText} from '../runtime/js/cm-ai/cm-ai-admission.mjs';
+import {specificationDriftCause} from '../runtime/js/cm-ai/specification-material.mjs';
 import {approvedTaskGrammar,TASK_GRAMMAR} from '../runtime/js/spec-task-line.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {inspectRunClosure as inspectClosure} from './cm-log-event.mjs';
@@ -66,11 +67,13 @@ export const batchTaskRunId=(batchId,taskKey)=>`task-${digest({batchId,task:task
 // - a parallel group's status carries no member reason, so the text never sends
 //   the reader to status for it.
 const SPEC_REVERT='还原这些规格改动并重新批准后继续本批次';
-const REDO_REST='完成后提交代码，剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续';
+const REST_AS_NEW_BATCH='剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续';
+const REDO_REST=`完成后提交代码，${REST_AS_NEW_BATCH}`;
+const V2_SUPERSEDE_ROUTE='按 docs/cm-control-policy-v2.md「卡死任务重开：v2 create supersede」用单任务宿主 cm-ai-host.mjs 以原策略';
+const V2_SUPERSEDE_FLAGS='（--supersede-reviewed-evidence --supersede-reason 原因 --supersede-target FILE，FILE 保存该成员旧运行 cm-ai-run.mjs inspect-history 返回的 supersedeTarget）';
 const MEMBER_REDO={
   legacy:`取消本批次，还原该任务已改动的代码后，用单任务宿主 cm-ai-host.mjs 以 --supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务；${REDO_REST}`,
-  v2:'取消本批次，还原该任务已改动的代码后，按 docs/cm-control-policy-v2.md「卡死任务重开：v2 create supersede」用单任务宿主 cm-ai-host.mjs 以原策略新建运行重做该任务'
-    +`（--supersede-reviewed-evidence --supersede-reason 原因 --supersede-target FILE，FILE 保存该成员旧运行 cm-ai-run.mjs inspect-history 返回的 supersedeTarget）；${REDO_REST}`};
+  v2:`取消本批次，还原该任务已改动的代码后，${V2_SUPERSEDE_ROUTE}新建运行重做该任务${V2_SUPERSEDE_FLAGS}；${REDO_REST}`};
 const PARALLEL_STOPPED='尚未进入合并的并行成员，下一次 advance 由批次按原始存档改排为串行第二代重做，或停下并在批次结果里给出出口；已进入合并的成员不会改排';
 function memberSpecDriftReason(result,{parallel,protocol}){
   const {kind,cause}=result.specificationDrift,redo=MEMBER_REDO[protocol==='v2'?'v2':'legacy'];
@@ -618,7 +621,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     // Keep the branch: its WIP is evidence, not approved code to merge.
   }
   async function driveMember(key,request){
-    const run=await open(key);if(run.blocked)return {outcome:'blocked',code:run.blocked.reason};
+    const run=await open(key);if(run.blocked)return memberNotCreated(key,run.blocked);
     members.set(key,run);
     const stopped=Symbol(STOP_CODE);let status;
     try{
@@ -1082,6 +1085,22 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
   }
   const stopGuidance=(summary,nextStep,prerequisites)=>Object.freeze({summary,nextStep,recoveryOperation:null,
     prerequisites:Object.freeze(prerequisites),authorizationGranted:false});
+  // A member run the batch is about to create (a first member, the next serial one, a
+  // rescheduled second generation) is refused by the specs admission check, the same
+  // one a single-task create takes: no run store, nothing dispatched. This used to be
+  // a bare code. Unlike a member that exists, nothing is bound yet: the check is read
+  // again on every advance and the member is then created from the specs approved at
+  // that time. Both exits are walked in cm-ai-batch-spec-drift.test.mjs. Only a create
+  // returns blocked (cm-ai-run.mjs), so the opens of an existing member keep their code.
+  function memberNotCreated(key,admission){
+    const drift=admission.reason==='spec_drift';
+    const summary=`批次要为 ${key} 新建成员运行，但${drift?specificationDriftCause({approved:false})
+      :`cm-ai 准入检查未通过（${admission.state}/${admission.reason}），与单任务入口新建运行时的检查相同`}；运行未创建，未开发。`;
+    const nextStep=drift?'把规格还原成批准时的内容，或按 cm-spec-amend.mjs inspect 的分级完成补正或重新批准；之后从批次入口 advance，批次按届时已批准的规格新建该成员运行。'
+      :'先让这项准入检查通过，再从批次入口 advance。';
+    return Object.freeze({outcome:'blocked',code:admission.reason,batchId:config.batchId,currentTask:key,
+      reason:`${summary}出口：${nextStep}`,guidance:stopGuidance(summary,nextStep,['批次不绕过准入检查，也不为未通过的规格新建运行'])});
+  }
   // Review 2026-10-27 round 1 (P3): a batch that ends on a detached main checkout leaves its
   // merges only on that commit (member branches are deleted). The finished result names the
   // commit and how to keep it; the batch never creates or switches a branch itself.
@@ -1136,10 +1155,16 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
       :history.pending?`原运行仍有在途 ${history.pending.kind} effect`
       :!['blocked','cancelled','unknown','fixture_completed'].includes(history.state.state)?`supersede 不接受原始状态 ${raw}`
       :`外部运行守卫会拒绝在这个代码根上新建运行（原严格运行仍为 ${raw} 或有未对账的调用），原调用对账也不可用`;
-    const exit=`只读核对 ${key} 原运行的记录、进程与 worktree（${location(key).worktree}）；`
-      +(controlPolicy?'v2 不支持作废旧证据后新建运行；保留原批次、运行与 worktree，核对原调用与 reason 后交由维护者处理，不改走旧入口'
-        :supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，用单任务宿主 cm-ai-host.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务`
-        :`批次与单任务宿主目前都没有能处理它的操作：${why}${original}。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理`);
+    // The redo is walked end to end for an ordinary and a v2 batch
+    // (cm-ai-batch-run-member-stops.test.mjs); the new run must take the member's own
+    // worktree as its code root (the old run is bound to it), so the text also says how
+    // the redone work reaches the main checkout.
+    const {worktree,branch}=location(key);
+    const redo=controlPolicy?`${V2_SUPERSEDE_ROUTE}、以该 worktree 为代码根新建运行重做该任务${V2_SUPERSEDE_FLAGS}`
+      :'用单任务宿主 cm-ai-host.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务';
+    const exit=`只读核对 ${key} 原运行的记录、进程与 worktree（${worktree}）；`
+      +(supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，${redo}；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；${REST_AS_NEW_BATCH}`
+        :`批次与单任务宿主目前都没有能处理它的操作：${why}${original}。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${controlPolicy?'，不改走旧入口':''}`);
     return Object.freeze({outcome:'blocked',state:'blocked',code:'batch_parallel_member_unresolved',batchId:config.batchId,
       currentTask:key,identity:status.identity,memberState:status.state,memberCode:status.code??null,pendingAction:status.pendingAction??null,
       ...memberDiagnostics(status),
@@ -1411,7 +1436,7 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
           if(result)return result;liveKey=progress().current;continue;
         }
         active=await open(liveKey);
-        if(active.blocked)return {outcome:'blocked',code:active.blocked.reason,batchId:config.batchId};
+        if(active.blocked)return memberNotCreated(liveKey,active.blocked);
         // batch.lock serializes selection across processes; child locks remain run-local.
         need(progress().current===liveKey&&!progress().stopped,'batch_history_changed');
         if(progress().rows.length===0&&request.operation!=='status')record('batch_start',batchStart());

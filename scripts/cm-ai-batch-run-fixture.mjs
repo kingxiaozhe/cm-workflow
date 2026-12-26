@@ -12,7 +12,7 @@ import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {createParallelMemberQaDecisionProvider} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import path from 'node:path';
-import {createCmAiBatch} from './cm-ai-batch-run.mjs';
+import {createCmAiBatch,batchTaskRunId} from './cm-ai-batch-run.mjs';
 import {createdByRecord} from '../runtime/js/executor-version.mjs';
 import {openControlRun} from './cm-ai-run.mjs';
 import {createCodexDeveloperRun} from '../runtime/js/cm-ai/codex-developer-adapter.mjs';
@@ -188,7 +188,8 @@ export async function batchFixture(mode,options={}){
           if(mode==='learning'&&request.identity.taskId==='T-001')
             assert(request.payload.reviewPackage.changes.some(change=>change.path==='AGENTS.md'));
           // The reviewer started, then its process vanished without any terminal event: unknown.
-          if(mode==='parallel-unknown'&&request.identity.taskId==='T-002'){
+          // Lost only in the batch's own member run: a redo outside the batch (another runId) is reviewed.
+          if(mode==='parallel-unknown'&&request.identity.taskId==='T-002'&&request.identity.runId===batchTaskRunId(config.batchId,`${feature}/T-002`)){
             onEvent({event:'thread.started',provider_thread:'review-lost'});throw Error('Synthetic lost reviewer');}
           if(mode.endsWith('review-provider-retry')&&(options.rateLimitedTasks??['T-001']).includes(request.identity.taskId)
             &&(rateLimitedSeen[request.identity.taskId]??0)<(options.reviewFailures??1)){
@@ -245,7 +246,7 @@ export async function batchFixture(mode,options={}){
     const checkCommands=options.mergeChecks==='count'?[tracedCheck]:options.mergeChecks?[{id:'fixture-post-merge',command:[process.execPath,'-e',
       options.mergeChecks==='fail-second'?"process.exit(require('node:fs').existsSync('file1.js') ? 9 : 0)":"process.exit(0)"]}]:null;
     const open=(extra={})=>createCmAiBatch({configuration:config,executionFor,logHome,checkCommands,...extra});
-    if(options.setupFixture)return await options.setupFixture.exercise({root,specsDir,codeProject,feature,config,calls,open,git});
+    if(options.setupFixture)return await options.setupFixture.exercise({root,specsDir,codeProject,feature,config,calls,open,git,executionFor});
     if(['parallel-conflict','parallel-old-merge'].includes(mode)){
       const createdBy=createdByRecord();
       const start=spawnSync('python3',[new URL('./cm-log-event.py',import.meta.url).pathname,'--workflow','cm-ai',
