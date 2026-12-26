@@ -97,3 +97,59 @@ test('parallel member halted by a spec change during its completion, after its m
       assert.equal(rows(specsDir).some(row=>row.phase==='batch_member_blocked'),false);
     }});
 });
+
+// A member run the batch is about to create (a first member, the next serial one, a
+// rescheduled second generation) is refused by the specs admission check before any
+// run store exists. That stop used to be a bare code. It now says the run was not
+// created and names the exit; both walked here: once the specs pass the check, the
+// next advance creates the member from the then-approved specs.
+const executions=specsDir=>{const dir=path.join(specsDir,'.reviews','.execution');return fs.existsSync(dir)?fs.readdirSync(dir):[];};
+const notCreated=(result,code,key,pattern)=>{
+  assert.deepEqual([result.outcome,result.code,result.currentTask],['blocked',code,key],JSON.stringify(result));
+  assert.match(result.reason,pattern);assert.match(result.reason,/运行未创建，未开发/);assert.doesNotMatch(result.reason,SINGLE_TASK_ONLY);
+  assert.equal(result.guidance.authorizationGranted,false);assert.equal(result.guidance.recoveryOperation,null);
+  assert.ok(result.reason.endsWith(result.guidance.nextStep),'the reason carries the same exit as the guidance');
+};
+const UNAPPROVED_EXIT=/规格当前未处于已批准且与批准清单一致的状态.*出口：把规格还原成批准时的内容，或按 cm-spec-amend\.mjs inspect 的分级完成补正或重新批准；之后从批次入口 advance，批次按届时已批准的规格新建该成员运行。$/;
+for(const exit of ['revert','reapprove'])
+  test(`parallel member rescheduled while its spec is unapproved: the second generation is not created, the stop says so, and ${exit} lets the batch finish`,()=>
+    scenario('parallel-develop-check-retry',{exercise:async ({specsDir,feature,open})=>{
+      const design=path.join(specsDir,feature,'design.md'),approved=fs.readFileSync(design,'utf8'),key=`${feature}/T-002`;
+      const advance=requestId=>open().handle({operation:'advance',requestId});
+      assert.equal((await advance('first')).code,'develop_checks_not_passed');
+      fs.writeFileSync(design,'# Fixture\nchanged, not approved\n');
+      assert.equal((await advance('reschedule')).code,'batch_member_rescheduled');
+      const before=executions(specsDir);
+      for(const requestId of ['stop-1','stop-2'])notCreated(await advance(requestId),'spec_drift',key,UNAPPROVED_EXIT);
+      assert.deepEqual(executions(specsDir),before,'no second-generation run store while the specs are refused');
+      if(exit==='revert')fs.writeFileSync(design,approved);else reapprove(specsDir);
+      let result;
+      for(let count=0;count<4&&result?.state!=='run_done';count++)result=await advance(`finish-${count}`);
+      assert.equal(result.state,'run_done',JSON.stringify(result));
+      assert.doesNotMatch(fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8'),/- \[ \]/);
+    }}));
+
+test('the control document states the not-created stop and its exit',()=>{
+  const document=fs.readFileSync(new URL('../docs/js-workflow-control.md',import.meta.url),'utf8');
+  for(const sentence of ['规格没通过准入检查，批次不创建运行，返回准入代号（如 `spec_drift`、`spec_approval_required`），`reason` 写明运行未创建和出口',
+    '让规格通过准入（还原，或完成补正、重新批准）后再 `advance`，批次按届时已批准的规格新建该成员运行'])assert.ok(document.includes(sentence),sentence);
+});
+
+// 'serial' is no fixture mode of its own: any name that is not a parallel one runs
+// T-001 then T-002 in the main checkout.
+for(const mode of ['serial','parallel'])for(const refusal of ['spec_drift','spec_approval_required'])
+  test(`${mode} batch whose first member cannot be created (${refusal}): the stop says so and names the exit; the batch finishes once the specs pass`,()=>
+    scenario(mode,{exercise:async ({specsDir,feature,open})=>{
+      const design=path.join(specsDir,feature,'design.md'),status=path.join(specsDir,'.cm-specs-status');
+      const approved={design:fs.readFileSync(design,'utf8'),status:fs.readFileSync(status,'utf8')};
+      const advance=requestId=>open().handle({operation:'advance',requestId});
+      if(refusal==='spec_drift')fs.writeFileSync(design,'# Fixture\nchanged, not approved\n');
+      else fs.writeFileSync(status,JSON.stringify({...JSON.parse(approved.status),status:'awaiting_review'}));
+      for(const requestId of ['stop-1','stop-2'])notCreated(await advance(requestId),refusal,`${feature}/T-001`,refusal==='spec_drift'?UNAPPROVED_EXIT
+        :/cm-ai 准入检查未通过（awaiting_spec_approval\/spec_approval_required），与单任务入口新建运行时的检查相同；运行未创建，未开发。出口：先让这项准入检查通过，再从批次入口 advance。$/);
+      assert.deepEqual(executions(specsDir),[]);
+      fs.writeFileSync(design,approved.design);fs.writeFileSync(status,approved.status);
+      let result;
+      for(let count=0;count<4&&result?.state!=='run_done';count++)result=await advance(`finish-${count}`);
+      assert.equal(result.state,'run_done',JSON.stringify(result));
+    }}));
