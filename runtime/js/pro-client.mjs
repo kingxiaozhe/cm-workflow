@@ -39,7 +39,7 @@ export function readEndpoint(raw){
 }
 
 function validAuth(value){
-  if(value?.version!==1||!TOKEN.test(value.token)||!/^[A-Za-z0-9-]{1,64}$/.test(value.githubLogin)
+  if(value?.version!==1||!TOKEN.test(value.token)||typeof value.githubLogin!=='string'||!/^[A-Za-z0-9-]{1,64}$/.test(value.githubLogin)
     ||!Number.isSafeInteger(value.githubId)||!/^[a-f0-9]{64}$/.test(value.deviceHash)
     ||typeof value.memorySync!=='boolean')throw failure('auth_invalid');
   return {...value,endpoint:readEndpoint(value.endpoint)};
@@ -171,8 +171,10 @@ export async function queryProLessons({codeProject,errorCode=null,limit=5},optio
 
 // Paths and private endpoints become placeholders first, so a lesson is dropped only for
 // what still looks like a credential afterwards; key-shaped values are checked on the raw text.
-// Afterwards no slash or backslash is left at all: 读/写 is masked too, which is the cheaper mistake.
+// Afterwards no slash or backslash is left at all: 读/写 is masked too, which is the cheaper mistake,
+// and a lesson that keeps fewer than three letters outside the placeholders says nothing: not sent.
 const STOP='\\s"\'`<>|，。；：、（）()【】「」';
+const WEB_URL=new RegExp(`\\bhttps?://[^${STOP}]+`,'giu');
 const REWRITES=[
   [new RegExp(`\\b[a-z][a-z0-9+.-]*://[^${STOP}]+`,'giu'),'<endpoint>'],
   [new RegExp(`[^${STOP}]*[\\\\/][^${STOP}]*`,'gu'),'<path>'],
@@ -182,17 +184,22 @@ const REWRITES=[
 ];
 // An absolute path that may go on after a space (C:\Program Files\x) cannot be masked reliably:
 // drop the lesson when its first part has no file extension or the next word holds a slash too.
-const ABSOLUTE=new RegExp(`(?:^|[${STOP}]|[^\\x00-\\x7f])((?:[A-Za-z]:|~)?[\\\\/][^${STOP}]*)[ \\t]+([^${STOP}]*)`,'gu');
-const spacedPath=text=>[...text.matchAll(ABSOLUTE)].some(([,first,next])=>!/\.[A-Za-z]\w{0,9}$/.test(first)||/[\\/]/.test(next));
-const TOKEN_VALUE=/\btoken\s*[:=]\s*\S/i;
+// It starts at any slash not glued to a letter or digit (cwd=/x, 目录:/x), at a drive, ~, .., $VAR
+// or %VAR%; glued to Chinese text (改/Users/x) it needs a second slash, so 前端/后端 is no path start.
+const ABSOLUTE=new RegExp(`((?:(?<![A-Za-z0-9_])(?:[A-Za-z]:|~\\w*|\\.{1,2}|\\$\\{?\\w+\\}?|%\\w+%)[\\\\/]|(?<![\\p{L}\\p{N}_])[\\\\/]`
+  +`|(?<=[^\\x00-\\x7f])[\\\\/](?=[^${STOP}]*[\\\\/]))[^${STOP}]*)[ \\t]+([^${STOP}]*)`,'gu');
+// app/(shop)/x or Acme(Bank)/x: the bracket would split the path and leave its inner name behind.
+const BRACKETED=/[\\/][(（【「]|[)）】」][\\/]/;
+const spacedPath=text=>[...text.replace(WEB_URL,'<endpoint>').matchAll(ABSOLUTE)].some(([,first,next])=>!/\.[A-Za-z]\w{0,9}$/.test(first)||/[\\/]/.test(next));
+const TOKEN_VALUE=/token\s*[:=：]\s*\S/i;
 export function sanitizeLessonForSync(candidate,{memorySync=true}={}){
   if(memorySync===false||candidate?.classification!=='structured')return null;
   const lesson={};
   for(const key of ['trigger','action']){
     const raw=candidate[key];
-    if(typeof raw!=='string'||raw.includes('```')||SECRET_VALUE.test(raw)||TOKEN_VALUE.test(raw)||spacedPath(raw))return null;
+    if(typeof raw!=='string'||raw.length>2000||raw.includes('```')||SECRET_VALUE.test(raw)||TOKEN_VALUE.test(raw)||BRACKETED.test(raw)||spacedPath(raw))return null;
     const text=REWRITES.reduce((value,[pattern,mark])=>value.replace(pattern,mark),raw).trim();
-    if(text.length<4||text.length>300||/[\r\n]/.test(text)||SECRET_KEY.test(text)||SECRET_VALUE.test(text))return null;
+    if((text.replace(/<(?:path|endpoint)>/g,'').match(/[\p{L}\p{N}]/gu)??[]).length<3||text.length<4||text.length>300||/[\r\n]/.test(text)||SECRET_KEY.test(text)||SECRET_VALUE.test(text))return null;
     lesson[key]=text;
   }
   return lesson;

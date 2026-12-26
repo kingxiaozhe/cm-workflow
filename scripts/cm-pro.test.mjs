@@ -79,8 +79,16 @@ test('credentials are dropped; paths and private endpoints are replaced',()=>{
   assert.equal(clean('改 acme-bank/payments 后连 api.acme-bank.com 失败'),'改 <path> 后连 <endpoint> 失败');
   assert.equal(clean('路径（/数据/某客户/a.ts）不对'),'路径（<path>）不对');
   for(const spaced of ['看 ~\\work\\acme 目录','打开 C:\\Program Files\\AcmeBank\\core 失败','路径 /数据/某客户 不对',
-    '改 /Users/example/My Projects/AcmeBank Core/a.ts 后','改/Users/example/My Projects 后','打开 \\\\server\\My Share\\a.cs'])assert.equal(clean(spaced),null,spaced);
-  assert.equal(clean('token: 9f8a7b6c 写进了配置'),null);
+    '改 /Users/example/My Projects/AcmeBank Core/a.ts 后','改/Users/example/My Projects 后','打开 \\\\server\\My Share\\a.cs',
+    'cwd=/Users/example/My AcmeBank Projects 下失败','目录:/Users/example/Acme Bank 找不到','见 file:///Users/example/Acme Bank 目录','见 ../Acme Bank 目录',
+    '看 $HOME/Acme Bank 目录','看 %USERPROFILE%\\Acme Bank 目录','打开C:\\Acme Bank 失败','改 app/(acme)/page.tsx 后报错','改 /Users/example/Acme(Bank)/a.ts 后'])assert.equal(clean(spaced),null,spaced);
+  // Chinese words joined by a slash are masked, not mistaken for a path that goes on after a space.
+  assert.equal(clean('读/写 操作要加锁'),'<path> 操作要加锁');
+  assert.equal(clean('前端/后端 接口不一致时先对字段'),'<path> 接口不一致时先对字段');
+  assert.equal(clean('连 https://git.example.com/a 超时后重试'),'连 <endpoint> 超时后重试');
+  for(const empty of ['修改数据库读/写逻辑时要加事务','改了 src/pay.ts的返回结构要补测试'])assert.equal(clean(empty),null,empty);
+  for(const secret of ['token: 9f8a7b6c 写进了配置','token：9f8a7b6c 写进了配置','refresh_token=9f8a7b6c 过期'])assert.equal(clean(secret),null,secret);
+  assert.equal(clean('/'.repeat(2001)),null);
   assert.equal(clean('abc'),null);assert.equal(clean('长'.repeat(301)),null);assert.equal(clean('看 ```js```'),null);
   assert.equal(pro.sanitizeLessonForSync({...lesson('改了接口'),classification:'memory_only'}),null);
   assert.equal(pro.sanitizeLessonForSync(lesson('改了接口'),{memorySync:false}),null);
