@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import {isEntry} from '../runtime/js/is-entry.mjs';
-import {auditPath,postPro,proAuthPath,readEndpoint,readProAuth,writeProAuth} from '../runtime/js/pro-client.mjs';
+import {auditPath,line,postPro,proAuthPath,readEndpoint,readProAuth,writeProAuth} from '../runtime/js/pro-client.mjs';
 
 const usage=`usage: cm-pro.mjs login [--endpoint URL] [--no-memory-sync]
        cm-pro.mjs status | whoami | logout
@@ -40,10 +40,10 @@ async function login(args,{env,out,sleep}){
     await sleep(interval*1000);
     const value=await post('/v1/auth/device/poll',{deviceCode:start.deviceCode,deviceHash:device,deviceLabel:`${process.platform}-${process.arch}`});
     if(value.status==='pending'){interval=Math.max(interval,Number(value.intervalSeconds)||0);continue;}
-    if(value.status!=='authorized'){out(value.message??`登录没有完成：${value.status}`);return 1;}
+    if(value.status!=='authorized'){out(line(value.message)||`登录没有完成：${line(value.status)}`);return 1;}
     writeProAuth({version:1,endpoint,token:value.token,githubLogin:value.githubLogin,githubId:value.githubId,
       deviceHash:device,memorySync,savedAt:new Date().toISOString()},env);
-    out(`已登录：${value.githubLogin}`);
+    out(`已登录：${line(value.githubLogin)}`);
     out(memorySync?'经验同步已开启：只上传去掉密钥、路径和内网地址后的教训文字，不传源码。关闭：cm-workflow pro config memory-sync off'
       :'经验同步已关闭。');
     out(`每次联网的内容都记在 ${auditPath(env)}`);

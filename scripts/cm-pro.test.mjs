@@ -4,6 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
+import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -72,6 +75,12 @@ test('credentials are dropped; paths and private endpoints are replaced',()=>{
   assert.equal(clean('改了 src/客户/pay.ts 和 src/api/pay.ts'),'改了 <path> 和 <path>');
   assert.equal(clean('连 10.0.0.8:5432 超时'),'连 <endpoint> 超时');
   assert.equal(clean('连 db.corp.internal 或 https://git.example.com/a 超时'),'连 <endpoint> 或 <endpoint> 超时');
+  assert.equal(clean('改 src\\clients\\acme-bank\\pay.ts 后报错'),'改 <path> 后报错');
+  assert.equal(clean('改 acme-bank/payments 后连 api.acme-bank.com 失败'),'改 <path> 后连 <endpoint> 失败');
+  assert.equal(clean('路径（/数据/某客户/a.ts）不对'),'路径（<path>）不对');
+  for(const spaced of ['看 ~\\work\\acme 目录','打开 C:\\Program Files\\AcmeBank\\core 失败','路径 /数据/某客户 不对',
+    '改 /Users/example/My Projects/AcmeBank Core/a.ts 后','改/Users/example/My Projects 后','打开 \\\\server\\My Share\\a.cs'])assert.equal(clean(spaced),null,spaced);
+  assert.equal(clean('token: 9f8a7b6c 写进了配置'),null);
   assert.equal(clean('abc'),null);assert.equal(clean('长'.repeat(301)),null);assert.equal(clean('看 ```js```'),null);
   assert.equal(pro.sanitizeLessonForSync({...lesson('改了接口'),classification:'memory_only'}),null);
   assert.equal(pro.sanitizeLessonForSync(lesson('改了接口'),{memorySync:false}),null);
@@ -173,6 +182,25 @@ test('HTTPS_PROXY is used as a CONNECT tunnel and its refusal degrades quietly',
   env.HTTPS_PROXY=await listen(t,proxy);login(env,'https://pro-api.example.com');
   assert.equal(await pro.queryProLessons({codeProject:'/'},{env}),null);
   assert.deepEqual(targets,['pro-api.example.com:443']);assert.match(audit(env),/proxy_refused/);
+});
+
+test('through a working proxy the request uses the tunnel and the process exits at once',async t=>{
+  const env=home(t),dir=path.dirname(env.CM_WORKFLOW_HOME),key=path.join(dir,'key.pem'),cert=path.join(dir,'cert.pem');
+  const made=spawnSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','2','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost','-keyout',key,'-out',cert],{encoding:'utf8'});
+  if(made.error?.code==='ENOENT'){t.skip('openssl unavailable');return;}
+  assert.equal(made.status,0,made.stderr);
+  const upstream=new Set(),clients=[];
+  const server=https.createServer({key:fs.readFileSync(key),cert:fs.readFileSync(cert)},(request,response)=>{
+    clients.push(request.socket.remotePort);request.resume();response.end('{"lessons":[],"liveCure":"经隧道"}');});
+  const port=new URL(await listen(t,server)).port,proxy=http.createServer();
+  proxy.on('connect',(request,socket)=>{const out=net.connect(port,'127.0.0.1',()=>{upstream.add(out.localPort);
+    socket.write('HTTP/1.1 200 OK\r\n\r\n');out.pipe(socket).pipe(out);});out.on('error',()=>{});socket.on('error',()=>{});t.after(()=>{out.destroy();socket.destroy();});});
+  login(env,`https://localhost:${port}`);
+  const code=`import {queryProLessons} from ${JSON.stringify(new URL('../runtime/js/pro-client.mjs',import.meta.url).href)};console.log((await queryProLessons({codeProject:'/'}))?.liveCure);`;
+  const child=spawn(process.execPath,['--input-type=module','-e',code],{env:{...process.env,...env,HTTPS_PROXY:await listen(t,proxy),NO_PROXY:'',no_proxy:'',NODE_EXTRA_CA_CERTS:cert}});
+  const timer=setTimeout(()=>child.kill('SIGKILL'),15000);let out='';child.stdout.on('data',part=>{out+=part;});
+  const [status]=await once(child,'close');clearTimeout(timer);
+  assert.equal(status,0);assert.equal(out,'经隧道\n');assert.equal(clients.length,1);assert(upstream.has(clients[0]),'request bypassed the proxy');
 });
 
 test('login walks the device flow, stores the login and masks the device code',async t=>{

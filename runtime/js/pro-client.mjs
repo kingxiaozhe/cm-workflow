@@ -39,7 +39,7 @@ export function readEndpoint(raw){
 }
 
 function validAuth(value){
-  if(value?.version!==1||!TOKEN.test(value.token)||typeof value.githubLogin!=='string'
+  if(value?.version!==1||!TOKEN.test(value.token)||!/^[A-Za-z0-9-]{1,64}$/.test(value.githubLogin)
     ||!Number.isSafeInteger(value.githubId)||!/^[a-f0-9]{64}$/.test(value.deviceHash)
     ||typeof value.memorySync!=='boolean')throw failure('auth_invalid');
   return {...value,endpoint:readEndpoint(value.endpoint)};
@@ -102,8 +102,9 @@ function tunnel(url,proxy,signal){
 async function exchange(url,body,headers,env,signal){
   const proxy=proxyFor(url,env),socket=proxy?await tunnel(url,proxy,signal):null;
   return new Promise((resolve,reject)=>{
-    const request=(url.protocol==='https:'?https:http).request(url,{method:'POST',headers,signal,agent:false,
-      ...(socket?{createConnection:()=>socket}:{})},response=>{
+    const request=(url.protocol==='https:'?https:http).request(url,{method:'POST',headers:{...headers,connection:'close'},signal,
+      // createConnection is ignored next to agent:false; the request would then bypass the proxy.
+      ...(socket?{createConnection:()=>socket}:{agent:false})},response=>{
       const chunks=[];let size=0;
       response.on('data',chunk=>{size+=chunk.length;if(size>RESPONSE_LIMIT)request.destroy(failure('response_too_large'));else chunks.push(chunk);});
       response.once('error',reject);
@@ -156,7 +157,7 @@ export function projectWorkflow(codeProject){
 }
 
 // One printable line: cloud text is shown to a person or an agent, never executed.
-const line=(value,limit=600)=>typeof value==='string'
+export const line=(value,limit=600)=>typeof value==='string'
   ?value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu,' ').trim().slice(0,limit):'';
 export async function queryProLessons({codeProject,errorCode=null,limit=5},options={}){
   const env=options.env??process.env;if(!proEnabled(env))return null;
@@ -170,25 +171,26 @@ export async function queryProLessons({codeProject,errorCode=null,limit=5},optio
 
 // Paths and private endpoints become placeholders first, so a lesson is dropped only for
 // what still looks like a credential afterwards; key-shaped values are checked on the raw text.
+// Afterwards no slash or backslash is left at all: 读/写 is masked too, which is the cheaper mistake.
 const STOP='\\s"\'`<>|，。；：、（）()【】「」';
 const REWRITES=[
   [new RegExp(`\\b[a-z][a-z0-9+.-]*://[^${STOP}]+`,'giu'),'<endpoint>'],
-  [new RegExp(`(?:\\b[A-Za-z]:[\\\\/]|\\\\\\\\)[^${STOP}]+`,'gu'),'<path>'],
-  [new RegExp(`(?:~|/(?:Users|home|root|private|var|tmp|opt|etc|Volumes))/[^${STOP}]+`,'gu'),'<path>'],
-  [new RegExp(`(?<![\\w<.])/[\\w.@~-]+(?:/[^${STOP}/]+)+`,'gu'),'<path>'],
-  // Relative paths too. Directory names may be Chinese, so this prefers over-masking prose such as 增/删/改.
-  [new RegExp(`(?:[^${STOP}/]+/){2,}[^${STOP}/]*`,'gu'),'<path>'],
-  [new RegExp(`[^${STOP}/]+/[^${STOP}/]+\\.[A-Za-z]\\w{0,9}\\b`,'gu'),'<path>'],
+  [new RegExp(`[^${STOP}]*[\\\\/][^${STOP}]*`,'gu'),'<path>'],
   [/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/gu,'<endpoint>'],
-  [/\b(?:[A-Za-z0-9-]+\.)*[A-Za-z0-9-]+\.(?:internal|local|corp|lan|intranet)\b(?::\d+)?/giu,'<endpoint>'],
+  [/\b(?:[A-Za-z0-9-]+\.)+(?:internal|local|corp|lan|intranet|com|net|org|io|cn|dev|app|ai|co|cloud|xyz)\b(?::\d+)?/giu,'<endpoint>'],
   [/\b(?:localhost|(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}):\d{2,5}\b/giu,'<endpoint>'],
 ];
+// An absolute path that may go on after a space (C:\Program Files\x) cannot be masked reliably:
+// drop the lesson when its first part has no file extension or the next word holds a slash too.
+const ABSOLUTE=new RegExp(`(?:^|[${STOP}]|[^\\x00-\\x7f])((?:[A-Za-z]:|~)?[\\\\/][^${STOP}]*)[ \\t]+([^${STOP}]*)`,'gu');
+const spacedPath=text=>[...text.matchAll(ABSOLUTE)].some(([,first,next])=>!/\.[A-Za-z]\w{0,9}$/.test(first)||/[\\/]/.test(next));
+const TOKEN_VALUE=/\btoken\s*[:=]\s*\S/i;
 export function sanitizeLessonForSync(candidate,{memorySync=true}={}){
   if(memorySync===false||candidate?.classification!=='structured')return null;
   const lesson={};
   for(const key of ['trigger','action']){
     const raw=candidate[key];
-    if(typeof raw!=='string'||raw.includes('```')||SECRET_VALUE.test(raw))return null;
+    if(typeof raw!=='string'||raw.includes('```')||SECRET_VALUE.test(raw)||TOKEN_VALUE.test(raw)||spacedPath(raw))return null;
     const text=REWRITES.reduce((value,[pattern,mark])=>value.replace(pattern,mark),raw).trim();
     if(text.length<4||text.length>300||/[\r\n]/.test(text)||SECRET_KEY.test(text)||SECRET_VALUE.test(text))return null;
     lesson[key]=text;
