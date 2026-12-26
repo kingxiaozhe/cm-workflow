@@ -1,7 +1,8 @@
 // Optional CM Pro cloud client. Without a login (or CM_PRO_LOCAL_MODULE) every entry
 // point returns null at once and nothing touches the network; any failure or a 3 s
 // timeout also returns null, so the local open-source behaviour always remains.
-// Never sent: source text, file paths, project names. Each request is first written in
+// Never sent on purpose: source text, file paths, project names; free lesson text is masked by
+// rules, which cannot recognise every name (see sanitizeLessonForSync). Each request is first written in
 // plain text to <CM_WORKFLOW_HOME>/network-audit.log; if that fails, nothing is sent.
 import {createHash,randomUUID} from 'node:crypto';
 import fs from 'node:fs';
@@ -191,6 +192,9 @@ const ABSOLUTE=new RegExp(`((?:(?<![A-Za-z0-9_])(?:[A-Za-z]:|~\\w*|\\.{1,2}|\\$\
 // app/(shop)/x or Acme(Bank)/x: the bracket would split the path and leave its inner name behind.
 const BRACKETED=/[\\/][(（【「]|[)）】」][\\/]/;
 const spacedPath=text=>[...text.replace(WEB_URL,'<endpoint>').matchAll(ABSOLUTE)].some(([,first,next])=>!/\.[A-Za-z]\w{0,9}$/.test(first)||/[\\/]/.test(next));
+// Backstop for every spaced or quoted name the rule above misses (Acme's Bank, AcmeBank Core/src):
+// Latin text next to a placeholder, with only ASCII in between, may be the rest of that name.
+const LEFTOVER=/<(?:path|endpoint)>[\t\x20-\x7e]*[A-Za-z0-9]|[A-Za-z0-9][\t\x20-\x7e]*<path>/;
 const TOKEN_VALUE=/token\s*[:=：]\s*\S/i;
 export function sanitizeLessonForSync(candidate,{memorySync=true}={}){
   if(memorySync===false||candidate?.classification!=='structured')return null;
@@ -199,7 +203,7 @@ export function sanitizeLessonForSync(candidate,{memorySync=true}={}){
     const raw=candidate[key];
     if(typeof raw!=='string'||raw.length>2000||raw.includes('```')||SECRET_VALUE.test(raw)||TOKEN_VALUE.test(raw)||BRACKETED.test(raw)||spacedPath(raw))return null;
     const text=REWRITES.reduce((value,[pattern,mark])=>value.replace(pattern,mark),raw).trim();
-    if((text.replace(/<(?:path|endpoint)>/g,'').match(/[\p{L}\p{N}]/gu)??[]).length<3||text.length<4||text.length>300||/[\r\n]/.test(text)||SECRET_KEY.test(text)||SECRET_VALUE.test(text))return null;
+    if(LEFTOVER.test(text)||(text.replace(/<(?:path|endpoint)>/g,'').match(/[\p{L}\p{N}]/gu)??[]).length<3||text.length<4||text.length>300||/[\r\n]/.test(text)||SECRET_KEY.test(text)||SECRET_VALUE.test(text))return null;
     lesson[key]=text;
   }
   return lesson;

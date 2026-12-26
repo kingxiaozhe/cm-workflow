@@ -44,7 +44,7 @@ async function login(args,{env,out,sleep}){
     writeProAuth({version:1,endpoint,token:value.token,githubLogin:value.githubLogin,githubId:value.githubId,
       deviceHash:device,memorySync,savedAt:new Date().toISOString()},env);
     out(`已登录：${line(value.githubLogin)}`);
-    out(memorySync?'经验同步已开启：只上传去掉密钥、路径和内网地址后的教训文字，不传源码。关闭：cm-workflow pro config memory-sync off'
+    out(memorySync?'经验同步已开启：上传的是按规则遮住密钥、路径和内网地址后的教训文字，不传源码；少数写法可能遮不全。关闭：cm-workflow pro config memory-sync off'
       :'经验同步已关闭。');
     out(`每次联网的内容都记在 ${auditPath(env)}`);
     return 0;
