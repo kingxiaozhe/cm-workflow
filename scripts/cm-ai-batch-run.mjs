@@ -1158,27 +1158,21 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     // The redo is walked end to end for an ordinary and a v2 batch
     // (cm-ai-batch-run-member-stops.test.mjs); the new run must take the member's own
     // worktree as its code root (the old run is bound to it), so the text also says how
-    // the redone work reaches the main checkout. Two kinds of unmerged group member
-    // withhold it (review 2026-12-26, each walked in the same test):
-    // - a reviewed member AFTER this task waits for its merge behind it (merges go in
-    //   task order): it cannot enter the new batch (handoff_exists) and the cancelled
-    //   batch no longer merges it;
-    // - any member BEFORE this task that is not in the main checkout yet, reviewed or
-    //   not: the next advance moves it on (a merge, a retry that merges, or its serial
-    //   second generation after a blocked end) and this stop then names the redo; one
-    //   that stays is the maintainer's.
-    // A later member that was never reviewed (blocked and rescheduled, say) is simply
-    // part of the new batch, so the exit stays.
-    const {worktree,branch}=location(key),state=progress(),order=[...plans.keys()],at=order.indexOf(key);
+    // the redone work reaches the main checkout. It is offered under the one condition
+    // it was walked in: every other member of the group is already in the main checkout.
+    // Four review rounds (2026-12-26) each found another state of an unmerged member in
+    // which a finer rule was wrong (reviewed and waiting behind this task, reviewed once
+    // and then blocked, only retrying, rescheduled...), and a wrong exit here costs an
+    // irreversible batch cancel. So with any unmerged member the text predicts nothing:
+    // it asks for one more advance, after which the members that can move are in the
+    // main checkout and this stop names the redo.
+    const {worktree,branch}=location(key),state=progress();
     const unmerged=membership.get(key).filter(peer=>peer!==key&&!state.done.has(peer));
-    const reviewed=unmerged.filter(peer=>state.ready.has(peer)&&order.indexOf(peer)>at);
-    const earlier=unmerged.filter(peer=>order.indexOf(peer)<at);
     const keep=`保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${controlPolicy?'，不改走旧入口':''}`;
     const redo=controlPolicy?`${V2_SUPERSEDE_ROUTE}、以该 worktree 为代码根新建运行重做该任务${V2_SUPERSEDE_FLAGS}`
       :'用单任务宿主 cm-ai-host.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务';
     const exit=`只读核对 ${key} 原运行的记录、进程与 worktree（${worktree}）；`
-      +(supersedable&&reviewed.length?`同组成员 ${reviewed.join('、')} 已通过审查、尚未合并进主目录：取消批次、在批次外重做本任务之后，剩余任务另开的新批次会以 handoff_exists 拒绝它，所以这里不给批次外重做的出口。${keep}`
-        :supersedable&&earlier.length?`排在本任务前面的同组成员 ${earlier.join('、')} 还没进入主目录，现在不给批次外重做的出口：先从批次入口再 advance 一次，它进入主目录后（合并，或改排后重做完成），本提示会给出重做步骤；再次返回本提示且它没有进展时，${keep}`
+      +(supersedable&&unmerged.length?`同组成员 ${unmerged.join('、')} 还没进入主目录。批次外重做的步骤只在同组其他成员都已进入主目录时实走过，现在不给：先从批次入口再 advance 一次，它们都进入主目录后本提示会给出重做步骤；advance 返回别的结果或报错时以那次结果为准；再次返回本提示且它们没有进展时，${keep}`
         :supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，${redo}；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；${REST_AS_NEW_BATCH}`
         :`批次与单任务宿主目前都没有能处理它的操作：${why}${original}。${keep}`);
     return Object.freeze({outcome:'blocked',state:'blocked',code:'batch_parallel_member_unresolved',batchId:config.batchId,

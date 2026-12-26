@@ -33,34 +33,34 @@ test('the recovery reference states the walked redo of an unresolved parallel me
   const document=fs.readFileSync(new URL('../skills/cm-ai/references/js-host-recovery.md',import.meta.url),'utf8');
   for(const sentence of ['v2 批次在同样条件下也走得通，改按 `docs/cm-control-policy-v2.md`「卡死任务重开：v2 create supersede」带 `--supersede-target`',
     '两种批次的 `reason` 都写明重做完成后在该 worktree 提交代码、回主目录合并成员分支、删除工作树与分支，剩余任务用新的批次 ID 重新生成批次',
-    '同组有两种成员会让 `reason` 不给这条出口：排在本任务后面、已通过审查但尚未合并的成员（合并按任务顺序，它被本任务挡住），新批次会以 `handoff_exists` 拒绝它，`reason` 说明原因并交维护者；排在本任务前面、还没进入主目录的成员（不论是否已审），`reason` 要求先再 `advance`，它进入主目录后才给出重做步骤，没有进展时交维护者；排在后面、没审过的成员（如已改排的）不影响这条出口，它随剩余任务进新批次'])assert.ok(document.includes(sentence),sentence);
+    '这条出口只在同组其他成员都已进入主目录时给出（只在这个前提下实走过）；同组还有成员没进入主目录时，`reason` 列出它们并要求先再 `advance`：它们都进入主目录后才给出重做步骤，`advance` 返回别的结果或报错时以那次结果为准，再次返回同一提示且没有进展时交维护者'])assert.ok(document.includes(sentence),sentence);
 });
-// Review 2026-12-26 (two rounds): whether the redo reaches a new batch depends on the
-// other members of the group, so each case is walked on a real batch:
-// - merged: every other member is merged; the stop names the redo and it finishes;
+// Review 2026-12-26 (four rounds): the redo is offered under the one condition it is
+// walked in, every other member of the group already in the main checkout. With any
+// unmerged member the stop predicts nothing and asks for one more advance:
+// - merged: the stop names the redo and it finishes;
 // - reviewed: merges go in task order, so when the FIRST member is the unknown one its
-//   reviewed peer still waits for its merge. The redo itself works, but the new batch
-//   refuses that peer (handoff_exists): the stop withholds the exit and says why;
-// - laterBlocked: a later peer that ended blocked was never reviewed; it is simply part
-//   of the new batch, so the exit stays;
-// - earlierWaiting: an earlier peer that is only retrying merges on the next advance,
-//   and only then does the stop name the redo;
-// - earlierBlocked: an earlier peer that ended blocked is redone by the next advance as
-//   its serial second generation; the stop names the redo after that as well;
-// - threeEarlier (review round 3): in a group of three, a reviewed member BEFORE the
-//   unknown one only waits for the retrying first member; both merge on the next
-//   advance, so it is "advance first" too, never the handoff_exists dead end.
+//   reviewed peer waits for its merge and never gets it; the stop repeats. Walked
+//   anyway, the redo dead-ends: the new batch refuses that peer (handoff_exists);
+// - laterBlocked: a later peer that ended blocked; the stop repeats as well. (The redo
+//   would work for one never reviewed, but one reviewed once and then blocked looks
+//   the same here and dead-ends, review round 4: no finer rule is attempted.)
+// - earlierWaiting, earlierBlocked, threeEarlier: members before the unknown one (a
+//   retrying one, one redone as its serial second generation, a reviewed one waiting
+//   behind a retrying one in a group of three) reach the main checkout on the next
+//   advance, and only then does the stop name the redo.
 const UNKNOWN_CASES={
   merged:{unknownTask:'T-002',v2:[false,true],rest:['T-003']},
-  reviewed:{unknownTask:'T-001',v2:[false,true],rest:['T-002','T-003'],withheld:'reviewed'},
-  laterBlocked:{unknownTask:'T-001',v2:[false],rest:['T-002','T-003'],options:{blockedPeer:'T-002'}},
-  earlierWaiting:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{rateLimitPeer:true},withheld:'earlier',resolves:true},
-  earlierBlocked:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{blockedPeer:'T-001'},withheld:'earlier',resolves:true},
-  threeEarlier:{unknownTask:'T-003',v2:[false],rest:['T-004'],options:{rateLimitPeer:true},withheld:'earlier',resolves:true,three:true}};
-for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,resolves=false,three=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
+  reviewed:{unknownTask:'T-001',v2:[false,true],rest:['T-002','T-003'],withheld:true,deadEnd:true},
+  laterBlocked:{unknownTask:'T-001',v2:[false],options:{blockedPeer:'T-002'},withheld:true},
+  earlierWaiting:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{rateLimitPeer:true},withheld:true,resolves:true},
+  earlierBlocked:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{blockedPeer:'T-001'},withheld:true,resolves:true},
+  threeEarlier:{unknownTask:'T-003',v2:[false],rest:['T-004'],options:{rateLimitPeer:true},withheld:true,resolves:true,three:true}};
+for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,resolves=false,deadEnd=false,three=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
   test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} left unknown, other member ${name}: `
-    +(withheld==='reviewed'?'the stop withholds the redo; walked, the new batch refuses the reviewed peer'
-      :`${resolves?'the redo is named once the peer has finished':'the stop names the redo outside the batch'}, and that redo finishes the task and the rest`),()=>
+    +(deadEnd?'the stop withholds the redo on every advance; walked anyway, the new batch refuses the reviewed peer'
+      :withheld&&!resolves?'the stop withholds the redo on every advance'
+      :`${resolves?'the redo is named once the others are in the main checkout':'the stop names the redo outside the batch'}, and that redo finishes the task and the rest`),()=>
     batchFixture('parallel-unknown',{unknownTask,...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},
       exercise:async({root,specsDir,codeProject,feature,config,open,git,executionFor})=>{
         if(v2)config.controlPolicy=V2_POLICY;
@@ -88,20 +88,19 @@ for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,re
           branch=git(worktree,['branch','--show-current']);
           for(const text of [stopped.reason,stopped.guidance.nextStep]){
             assert.doesNotMatch(text,/v2 不支持|--allow-/);
-            if(expected===null){
+            if(!expected){
               assert.match(text,/确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，/);assert.match(text,redo);
               assert.ok(text.includes(`；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续。`),text);
               assert.doesNotMatch(text,/交给维护者/);
               continue;
             }
-            assert.ok(text.includes(expected==='reviewed'
-              ?`同组成员 ${peer} 已通过审查、尚未合并进主目录：取消批次、在批次外重做本任务之后，剩余任务另开的新批次会以 handoff_exists 拒绝它，所以这里不给批次外重做的出口。${keep}`
-              :`排在本任务前面的同组成员 ${peer} 还没进入主目录，现在不给批次外重做的出口：先从批次入口再 advance 一次，它进入主目录后（合并，或改排后重做完成），本提示会给出重做步骤；再次返回本提示且它没有进展时，${keep}`),text);
+            assert.ok(text.includes(`同组成员 ${peer} 还没进入主目录。批次外重做的步骤只在同组其他成员都已进入主目录时实走过，现在不给：先从批次入口再 advance 一次，它们都进入主目录后本提示会给出重做步骤；advance 返回别的结果或报错时以那次结果为准；再次返回本提示且它们没有进展时，${keep}`),text);
             assert.doesNotMatch(text,/--supersede-reviewed-evidence|取消本批次/);
           }
         };
-        await stop('stop-1',withheld);await stop('stop-2',resolves?null:withheld);
-        // The same walk for the reviewed peer: it shows what the withheld exit runs into.
+        await stop('stop-1',withheld);await stop('stop-2',withheld&&!resolves);
+        if(withheld&&!resolves&&!deadEnd)return;
+        // The same walk for the dead end: it shows what the withheld exit runs into there.
         assert.equal((await send('cancel','cancel')).code,'cancelled');
         git(worktree,['checkout','--','.']);git(worktree,['clean','-fdq']);
         const definition=runId=>({specsDir,codeProject:worktree,feature,scope:[file],requirements:['requirements.md'],
@@ -124,7 +123,7 @@ for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,re
         const unchecked=config.tasks.filter(task=>new RegExp(`- \\[ \\] ${task.taskId}`).test(fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8')));
         assert.deepEqual(unchecked.map(task=>task.taskId),remaining);
         const rest=()=>open({configuration:{...serial,batchId:'batch-fixture-rest',tasks:unchecked}});
-        if(withheld==='reviewed'){
+        if(deadEnd){
           await assert.rejects(send('advance','rest',rest),{code:'handoff_exists'});
           return;
         }
