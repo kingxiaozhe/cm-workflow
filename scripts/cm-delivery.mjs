@@ -23,6 +23,17 @@ function lines(manifest){
       :`功能 ${feature.feature}：完成 ${feature.done}/${feature.total}${feature.open.length?`，未完成 ${feature.open.join('、')}`:''}`);
   if(manifest.parked.tasks.length||manifest.parked.unreadable)
     out.push(`被搁置等人回答的任务 ${manifest.parked.tasks.length} 个${manifest.parked.unreadable?`，另有 ${manifest.parked.unreadable} 条搁置记录读不了`:''}`);
+  for(const delivery of manifest.deliveries)for(const pkg of delivery.packages){
+    const name=`${delivery.feature??'修复运行'}/${delivery.taskId}`;
+    if(pkg.handoff&&pkg.handoff.state!=='ok')out.push(`交接文件与审查时不一致：${name}（${pkg.handoff.state}）`);
+    else if(pkg.handoff&&(pkg.handoff.failedVerification||pkg.handoff.blockers||pkg.handoff.scopeDeviation))
+      out.push(`交接文件里有未通过的验证、阻断或越界说明：${name}`);
+    if(pkg.qa.decision==='unreadable')out.push(`QA 记录读不了：${name}`);
+    else if(pkg.qa.decision==='triggered'&&pkg.qa.run!=='passed')out.push(`QA 已触发但结果不是通过：${name}（${pkg.qa.run??'没有结果'}）`);
+  }
+  const gaps={run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',runs_unreadable:'有运行的存档读不了',
+    packages_unordered:'有审查包没有审查时间',features_unreadable:'有功能的任务清单读不了',parked_unreadable:'有搁置记录读不了'};
+  if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>gaps[code]).join('；')}`);
   return out;
 }
 

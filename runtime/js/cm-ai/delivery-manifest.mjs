@@ -4,6 +4,11 @@
 // (a person, or an extension holding the person's standing grant) applies its own
 // rules. Evidence is the same replay the runner trusts (reviewed-deliveries.mjs):
 // a run counts only once its own journal replays to a committed completion.
+// Whatever could not be read is never dropped: it is listed where it belongs and
+// named in `gaps`. With any gap the manifest is incomplete (a path in `files` may show
+// an earlier review than the latest work on it), and a reader that needs the whole
+// picture has to stop. `features` covers only features that have a run here; it is
+// not the completion of the whole specs root.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -39,6 +44,11 @@ export function foldReviewedFiles(packages){
     unordered:packages.filter(item=>!Number.isSafeInteger(item.reviewedAt)).map(({runId,packageDigest})=>({runId,packageDigest}))};
 }
 
+// Which deliveries describe this checkout's files: delivered in this code root and
+// not replaced by a rerun. One reviewed in another directory never counts here, even
+// when its work was merged in: the merge is not what the review examined.
+export const appliedDeliveries=deliveries=>deliveries.filter(delivery=>delivery.via==='direct'&&!delivery.superseded);
+
 // A change as the review saw it, digests only: the content itself never travels.
 const record=file=>file?{type:file.type,mode:file.mode??null,sha256:file.sha256??null,...(file.type==='symlink'?{target:file.target??null}:{})}:null;
 
@@ -73,9 +83,14 @@ function qaState(specsDir,feature,pkg){
 
 // Every run directory of the repository: its task, where it ran and where it stands.
 function readRuns(specsRoot,repositoryId){
-  const execution=path.join(specsRoot,'.reviews','.execution'),runs=[],superseded=new Set();
+  const execution=path.join(specsRoot,'.reviews','.execution'),runs=[],superseded=new Set(),unidentified=[];
   let entries;
-  try{entries=fs.readdirSync(execution,{withFileTypes:true});}catch{return {runs,superseded,repositories:[]};}
+  // Only "there is no store" is an empty answer; a store that cannot be listed is an error.
+  try{entries=fs.readdirSync(execution,{withFileTypes:true});}
+  catch(error){
+    if(error.code==='ENOENT')return {runs,superseded,repositories:[],unidentified};
+    fail('delivery_store_unreadable',`运行存档目录读不了（${error.code??'unknown'}）：${execution}`);
+  }
   const repositories=new Set();
   for(const entry of entries.sort((left,right)=>ascending(left.name,right.name))){
     if(!entry.isDirectory()||!RUN_ID.test(entry.name))continue;
@@ -83,16 +98,22 @@ function readRuns(specsRoot,repositoryId){
     let owner;
     try{owner=JSON.parse(fs.readFileSync(file,'utf8'))?.identity?.repositoryId;}
     catch(error){if(error.code==='ENOENT')continue;owner=undefined;}
+    const unreadable={runId:entry.name,kind:'unreadable',taskId:null,feature:null,tasksPath:null,root:null,state:'unreadable',code:null,pending:false};
     if(typeof owner==='string')repositories.add(owner);
     // A store that cannot even name its repository may still be this one's:
-    // report it rather than skip it.
-    if(repositoryId===null||(owner!==undefined&&owner!==repositoryId))continue;
-    const unreadable={runId:entry.name,kind:'unreadable',taskId:null,feature:null,tasksPath:null,root:null,state:'unreadable',code:null,pending:false};
+    // it is reported whichever repository is read, never skipped.
+    else unidentified.push(unreadable);
+    if(repositoryId===null||typeof owner!=='string'||owner!==repositoryId)continue;
     let task=null;
     try{
       const snapshot=readExecutionSnapshot({specsRoot,identity:{repositoryId,runId:entry.name}}),init=snapshot.records[0]?.payload;
       if(init?.workflow==='cm-fix-stages-v1'){
-        runs.push({...unreadable,kind:'fix',state:'fix_run',root:real(init.configuration?.reproduction?.cwd??'')});continue;
+        // A fix run that is no delivery of its own: a QA-fix child is delivered through
+        // its parent run's acceptance and an archive lives outside any delivery; any
+        // other one here has not replayed to its completed closeout.
+        const configuration=init.configuration??{};
+        runs.push({...unreadable,kind:'fix',root:real(configuration.reproduction?.cwd??''),
+          state:Object.hasOwn(configuration,'qaSource')?'qa_fix_child':configuration.archiveMode!==undefined?'fix_archive':'fix_not_delivered'});continue;
       }
       if(init?.protocol!=='cm-task-runner'||init.type!=='init'){runs.push(unreadable);continue;}
       const tasksPath=init.config.completion?.owner?.tasksPath??null;
@@ -108,20 +129,24 @@ function readRuns(specsRoot,repositoryId){
       runs.push(task?{...task,state:'unreadable',code:fs.existsSync(task.root)?'replay_failed':'root_missing',pending:false}:unreadable);
     }
   }
-  return {runs,superseded,repositories:[...repositories].sort()};
+  return {runs:[...runs,...(repositoryId===null?[]:unidentified)],superseded,repositories:[...repositories].sort(),unidentified};
 }
 
 // Merges the batch recorded as verified for members that ran in their own worktree:
 // run id -> merge commit. Only rows naming this code project count. It tells where
 // such a member's work went; the log row is no review evidence by itself.
+// log: 'ok', 'missing' (no log file: nothing was ever logged) or 'unreadable'. QA
+// results, a fix run's closeout and these merges all come from the log, so an
+// unreadable log is a gap, never "nothing happened".
 function verifiedMerges(specsRoot,root,repositoryId){
-  const merges=new Map();
-  try{scanRows(path.join(specsRoot,'运行日志.jsonl'),row=>{
+  const merges=new Map(),file=path.join(specsRoot,'运行日志.jsonl');
+  try{fs.lstatSync(file);}catch(error){return {merges,log:error.code==='ENOENT'?'missing':'unreadable'};}
+  try{scanRows(file,row=>{
     if(row?.schema_version!==1||row.workflow!=='cm-ai'||row.phase!=='batch_merge_verified'||row.repository_id!==repositoryId)return;
     if(real(row.project_path??'')!==root||typeof row.identity?.runId!=='string'||!/^[a-f0-9]{40}$/.test(row.merge_commit??''))return;
     merges.set(row.identity.runId,row.merge_commit);
-  });}catch{/* no log: no merge is known */}
-  return merges;
+  });}catch{return {merges:new Map(),log:'unreadable'};}
+  return {merges,log:'ok'};
 }
 
 function featureState(specsRoot,tasksPath){
@@ -139,15 +164,18 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
   if(!specsRoot||!fs.statSync(specsRoot).isDirectory())fail('delivery_invalid_arguments','规格目录不存在');
   if(!root||!fs.statSync(root).isDirectory())fail('delivery_invalid_arguments','代码目录不存在');
   if(repositoryId!==null&&(typeof repositoryId!=='string'||!repositoryId))fail('delivery_invalid_arguments','仓库编号无效');
+  const found=readRuns(specsRoot,null);
   let selected=repositoryId;
   if(selected===null){
-    const {repositories}=readRuns(specsRoot,null);
     // Never pick one of several repositories sharing a specs root.
-    if(repositories.length>1)fail('delivery_repository_ambiguous',`规格目录里有多个仓库编号的运行：${repositories.join('、')}；用 --repository 指明`);
-    selected=repositories[0]??null;
-  }
-  const {runs,superseded}=selected===null?{runs:[],superseded:new Set()}:readRuns(specsRoot,selected);
-  const merges=selected===null?new Map():verifiedMerges(specsRoot,root,selected);
+    if(found.repositories.length>1)fail('delivery_repository_ambiguous',`规格目录里有多个仓库编号的运行：${found.repositories.join('、')}；用 --repository 指明`);
+    selected=found.repositories[0]??null;
+  }else if(found.repositories.length&&!found.repositories.includes(selected))
+    // A mistyped id must not read as "nothing was ever run here".
+    fail('delivery_repository_unknown',`规格目录里没有仓库编号 ${selected} 的运行；现有编号：${found.repositories.join('、')}`);
+  // No readable repository at all: the stores that could not name theirs are still reported.
+  const {runs,superseded}=selected===null?{runs:found.unidentified,superseded:new Set()}:readRuns(specsRoot,selected);
+  const {merges,log}=verifiedMerges(specsRoot,root,selected);
   const reviews=path.join(specsRoot,'.reviews');
   const deliveries=(selected===null?[]:reviewedDeliveriesIn({specsRoot,repositoryId:selected})).map(delivery=>{
     const via=delivery.root===root?'direct':'elsewhere';
@@ -159,8 +187,7 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
         handoff:handoffState(reviews,pkg.handoff??null),qa:qaState(specsRoot,feature,pkg)})),
       order:Math.min(...delivery.packages.map(item=>item.reviewedAt??Infinity)),sources:delivery.packages};
   }).sort((left,right)=>left.order-right.order||ascending(left.runId,right.runId));
-  // Only what was delivered in this checkout and not replaced by a rerun describes its files.
-  const applied=deliveries.filter(delivery=>delivery.via==='direct'&&!delivery.superseded)
+  const applied=appliedDeliveries(deliveries)
     .flatMap(delivery=>delivery.sources.map(({pkg,reviewedAt})=>({runId:delivery.runId,packageDigest:pkg.packageDigest,reviewedAt,changes:pkg.changes})));
   const {files,unordered}=foldReviewedFiles(applied);
   const delivered=new Set(deliveries.map(delivery=>delivery.runId));
@@ -168,11 +195,16 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
   let parked;
   try{const {items,unreadable}=readParked(env);parked={tasks:items.filter(item=>real(item.project)===root).map(item=>item.task),unreadable};}
   catch{parked={tasks:[],unreadable:1};}
+  const otherRuns=runs.filter(run=>!delivered.has(run.runId)).map(({tasksPath,root:runRoot,...run})=>
+    ({...run,where:runRoot===null?'unknown':runRoot===root?'here':'elsewhere',superseded:superseded.has(run.runId),
+      mergedByBatch:merges.get(run.runId)??null}));
+  const features=taskFiles.map(file=>featureState(specsRoot,file));
+  // Everything that keeps this from being the whole picture, by name.
+  const gaps=[log==='unreadable'&&'run_log_unreadable',otherRuns.some(run=>run.state==='unreadable')&&'runs_unreadable',
+    unordered.length>0&&'packages_unordered',features.some(feature=>feature.error)&&'features_unreadable',
+    parked.unreadable>0&&'parked_unreadable'].filter(Boolean);
   return Object.freeze({version:1,specsDir:specsRoot,codeProject:root,repositoryId:selected,
     deliveries:deliveries.map(({order,sources,...delivery})=>delivery),files,unordered,
     // Runs that are not a completed delivery: still open, stopped, replaced, or unreadable.
-    otherRuns:runs.filter(run=>!delivered.has(run.runId)).map(({tasksPath,root:runRoot,...run})=>
-      ({...run,where:runRoot===null?'unknown':runRoot===root?'here':'elsewhere',superseded:superseded.has(run.runId),
-        mergedByBatch:merges.get(run.runId)??null})),
-    features:taskFiles.map(file=>featureState(specsRoot,file)),parked});
+    otherRuns,features,parked,log,gaps});
 }

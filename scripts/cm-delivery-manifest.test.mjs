@@ -9,7 +9,12 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
-import {buildDeliveryManifest,foldReviewedFiles} from '../runtime/js/cm-ai/delivery-manifest.mjs';
+import {buildDeliveryManifest,foldReviewedFiles,appliedDeliveries} from '../runtime/js/cm-ai/delivery-manifest.mjs';
+import {batchTaskRunId} from './cm-ai-batch-run.mjs';
+import {openControlRun} from './cm-ai-run.mjs';
+import {batchSegment} from '../runtime/js/cm-ai/batch-location.mjs';
+import {parkTask} from '../runtime/js/autonomy.mjs';
+import os from 'node:os';
 
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const scenario=(mode,exercise,options={})=>batchFixture(mode,{...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},exercise}});
@@ -37,16 +42,25 @@ test('reviewed file states fold in review order: a later review wins, a reviewed
       {path:'gone.js',before:file('gone.js','3'.repeat(64)),after:null}]},
     {runId:'run-a',packageDigest:'a'.repeat(64),reviewedAt:10,changes:[{path:'a.js',before:null,after:file('a.js','1'.repeat(64))},
       {path:'gone.js',before:null,after:file('gone.js','3'.repeat(64))},{path:'kept.js',before:null,after:file('kept.js','4'.repeat(64))}]},
-    {runId:'run-x',packageDigest:'c'.repeat(64),reviewedAt:null,changes:[{path:'a.js',before:null,after:file('a.js','9'.repeat(64))}]}];
+    {runId:'run-x',packageDigest:'c'.repeat(64),reviewedAt:null,changes:[{path:'a.js',before:null,after:file('a.js','9'.repeat(64))},
+      {path:'only-unordered.js',before:null,after:file('only-unordered.js','8'.repeat(64))}]}];
   const {files,unordered}=foldReviewedFiles(packages);
   assert.deepEqual(files.map(row=>[row.path,row.state,row.sha256,row.runId]),
     [['a.js','present','2'.repeat(64),'run-b'],['gone.js','deleted',null,'run-b'],['kept.js','present','4'.repeat(64),'run-a']]);
-  // A package without a durable review time has no place in the order: it is reported, never applied.
+  // A package without a durable review time has no place in the order: it is reported, never applied
+  // (not even to a path no ordered package touches).
   assert.deepEqual(unordered,[{runId:'run-x',packageDigest:'c'.repeat(64)}]);
+  assert.equal(files.some(row=>row.path==='only-unordered.js'||row.runId==='run-x'),false);
   // The same instant is ordered by run id, so the result does not depend on input order.
   const tie=[{runId:'run-2',packageDigest:'2'.repeat(64),reviewedAt:5,changes:[{path:'t.js',before:null,after:file('t.js','b'.repeat(64))}]},
     {runId:'run-1',packageDigest:'1'.repeat(64),reviewedAt:5,changes:[{path:'t.js',before:null,after:file('t.js','a'.repeat(64))}]}];
   assert.equal(foldReviewedFiles(tie).files[0].runId,'run-2');assert.equal(foldReviewedFiles([...tie].reverse()).files[0].runId,'run-2');
+});
+
+test('only a delivery made in this code root and not replaced by a rerun describes its files',()=>{
+  const delivery=(runId,via,superseded)=>({runId,via,superseded});
+  assert.deepEqual(appliedDeliveries([delivery('a','direct',false),delivery('b','elsewhere',false),delivery('c','direct',true),delivery('d','elsewhere',true)])
+    .map(item=>item.runId),['a']);
 });
 
 test('a finished serial batch: every delivered file is listed with the reviewed content, and nothing is written',()=>
@@ -68,10 +82,26 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     for(const delivery of manifest.deliveries)for(const pkg of delivery.packages){
       assert.match(pkg.packageDigest,/^[a-f0-9]{64}$/);assert.ok(Number.isSafeInteger(pkg.reviewedAt));
       assert.deepEqual(pkg.handoff,{state:'ok',status:'ready_for_review',failedVerification:0,blockers:0,scopeDeviation:0});
-      assert.ok(Object.hasOwn(pkg.qa,'decision')&&Object.hasOwn(pkg.qa,'run'));
       // No file content travels in the manifest: digests only.
       assert.equal(JSON.stringify(pkg).includes('contentBase64'),false);
     }
+    // QA as the log recorded it for exactly these packages: skipped for the first task, run and passed for the last.
+    assert.deepEqual(manifest.deliveries.map(delivery=>delivery.packages[0].qa),[{decision:'skipped',run:null},{decision:'triggered',run:'passed'}]);
+    assert.equal(manifest.log,'ok');assert.deepEqual(manifest.gaps,[]);assert.deepEqual(manifest.parked,{tasks:[],unreadable:0});
+    // Read for another code root, the same deliveries were made elsewhere: none of their files counts there.
+    const other=fs.mkdtempSync(path.join(root,'other-root-'));
+    const elsewhere=buildDeliveryManifest({specsDir,codeProject:other});
+    assert.deepEqual(elsewhere.deliveries.map(delivery=>[delivery.taskId,delivery.via]),[['T-001','elsewhere'],['T-002','elsewhere']]);
+    assert.deepEqual(elsewhere.files,[]);
+    // A log that cannot be read is a named gap: QA and merge facts come from it.
+    const log=path.join(specsDir,'运行日志.jsonl'),logged=fs.readFileSync(log);
+    fs.appendFileSync(log,'{"not json\n');
+    const unreadable=buildDeliveryManifest({specsDir,codeProject});
+    assert.equal(unreadable.log,'unreadable');assert.deepEqual(unreadable.gaps,['run_log_unreadable']);
+    assert.deepEqual(unreadable.deliveries.map(delivery=>delivery.packages[0].qa.decision),['unreadable','unreadable']);
+    const shown=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
+    assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/清单不完整，不能当作全貌：运行日志读不了/);assert.match(shown.stdout,/QA 记录读不了：1\.work\/T-001/);
+    fs.writeFileSync(log,logged);
     // A handoff edited after its review no longer backs the package.
     const handoff=path.join(specsDir,'.reviews','work-T-001-a1-handoff.json');
     fs.writeFileSync(handoff,fs.readFileSync(handoff,'utf8').replace('ready_for_review','blocked'));
@@ -98,6 +128,7 @@ test('parallel members merged by the batch are named with their merge commit but
     assert.deepEqual(Object.keys(byPath(manifest)),['file2.js']);
     assert.equal(byPath(manifest)['file2.js'].sha256,sha(path.join(codeProject,'file2.js')));
     assert.deepEqual(manifest.features.map(row=>[row.done,row.open]),[[3,[]]]);
+    assert.deepEqual(manifest.gaps,['runs_unreadable']);
     // The merge record only says where the work went; without it the member is still named.
     const log=path.join(specsDir,'运行日志.jsonl'),rows=fs.readFileSync(log,'utf8').trim().split('\n');
     const kept=rows.filter(line=>{const row=JSON.parse(line);return !(row.phase==='batch_merge_verified'&&row.identity?.taskId==='T-002');});
@@ -125,6 +156,12 @@ test('an unfinished member is listed as an open run and its file is not reviewed
     const named=buildDeliveryManifest({specsDir,codeProject,repositoryId:'batch-fixture'});
     assert.deepEqual(named.otherRuns.map(run=>run.taskId).sort(),['T-001','T-002']);
     assert.deepEqual(buildDeliveryManifest({specsDir,codeProject,repositoryId:'another-repository'}).otherRuns.map(run=>run.taskId),[null]);
+    // A mistyped id is an error naming the ids that exist, never an empty manifest.
+    assert.throws(()=>buildDeliveryManifest({specsDir,codeProject,repositoryId:'batch-fixtur'}),{code:'delivery_repository_unknown',reason:/another-repository、batch-fixture/});
+    // A task parked for the person's answer in this project is listed.
+    const home={...process.env,CM_WORKFLOW_HOME:fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-home-'))};
+    parkTask({project:codeProject,specsDir,task:`${feature}/T-003`,reason:'等用户确认文案'},{env:home});
+    assert.deepEqual(buildDeliveryManifest({specsDir,codeProject,repositoryId:'batch-fixture',env:home}).parked,{tasks:[`${feature}/T-003`],unreadable:0});
     // A journal that cannot be read is reported, never skipped silently.
     const broken=path.join(specsDir,'.reviews','.execution','broken-run');fs.mkdirSync(broken);
     fs.writeFileSync(path.join(broken,'state.json'),'{"version":2,"identity":{"repositoryId":"batch-fixture","runId":"broken-run"},"records":');
@@ -142,4 +179,50 @@ test('an unfinished member is listed as an open run and its file is not reviewed
     assert.equal(run('manifest','--specs',specsDir,'--code-project',codeProject).status,1);
     for(const args of [[],['manifest'],['manifest','--specs',specsDir],['manifest','--specs',specsDir,'--code-project',codeProject,'--nope'],['run']])
       assert.equal(run(...args).status,1,args.join(' '));
+    assert.match(text.stdout,/清单不完整，不能当作全貌：有运行的存档读不了/);
+  }));
+
+// Stores that cannot even name their repository must not read as "nothing ran here".
+test('a specs root whose only run stores are unreadable reports them; a store directory that cannot be listed is an error',
+  {skip:process.platform==='win32'||process.getuid?.()===0},()=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-broken-'))),specsDir=path.join(root,'specs'),codeProject=path.join(root,'code');
+  const execution=path.join(specsDir,'.reviews','.execution');
+  for(const name of ['run-a','run-b']){fs.mkdirSync(path.join(execution,name),{recursive:true});fs.writeFileSync(path.join(execution,name,'state.json'),'{"version":2,"identity":{"repo');}
+  fs.mkdirSync(codeProject);
+  try{
+    const manifest=buildDeliveryManifest({specsDir,codeProject});
+    assert.equal(manifest.repositoryId,null);
+    assert.deepEqual(manifest.otherRuns.map(run=>[run.runId,run.kind,run.state,run.where]),[['run-a','unreadable','unreadable','unknown'],['run-b','unreadable','unreadable','unknown']]);
+    assert.deepEqual(manifest.gaps,['runs_unreadable']);assert.equal(manifest.log,'missing');
+    fs.chmodSync(execution,0o000);
+    assert.throws(()=>buildDeliveryManifest({specsDir,codeProject}),{code:'delivery_store_unreadable'});
+    assert.throws(()=>buildDeliveryManifest({specsDir,codeProject,repositoryId:'any'}),{code:'delivery_store_unreadable'});
+  }finally{fs.chmodSync(execution,0o700);fs.rmSync(root,{recursive:true,force:true});}
+});
+
+// A real rerun: the member left unknown is superseded by a run in its worktree. Read for
+// that worktree the rerun is a delivery and its file is reviewed; read for the main
+// checkout it was delivered elsewhere and its file does not count; the replaced run is marked.
+test('a rerun that superseded an unfinished run: the old run is marked superseded, and the rerun counts only in the root it ran in',()=>
+  scenario('parallel-unknown',async({root,specsDir,codeProject,feature,config,open,git,executionFor})=>{
+    const stopped=await open().handle({operation:'advance',requestId:'first'});
+    assert.equal(stopped.code,'batch_parallel_member_unresolved',JSON.stringify(stopped));
+    assert.equal((await open().handle({operation:'cancel',requestId:'cancel'})).code,'cancelled');
+    const worktree=path.join(root,'.cm-worktrees',batchSegment(config.batchId),'T-002'),old=batchTaskRunId(config.batchId,`${feature}/T-002`);
+    git(worktree,['checkout','--','.']);git(worktree,['clean','-fdq']);
+    const definition={specsDir,codeProject:worktree,feature,scope:['file1.js'],requirements:['requirements.md'],
+      identity:{repositoryId:config.repositoryId,runId:'member-redo',taskId:'T-002',attempt:1}};
+    const opened=await openControlRun(definition,'create',await executionFor(definition),{supersedeReason:'并行成员结果未确认，批次外重做'});
+    try{
+      const done=await opened.host.handle({version:1,operation:'advance',requestId:'redo',identity:definition.identity});
+      assert.equal(done.state,'fixture_completed',JSON.stringify(done));
+    }finally{opened.close();}
+    const inWorktree=buildDeliveryManifest({specsDir,codeProject:worktree});
+    assert.deepEqual(inWorktree.deliveries.map(delivery=>[delivery.runId,delivery.taskId,delivery.via,delivery.superseded]),[['member-redo','T-002','direct',false]]);
+    assert.equal(byPath(inWorktree)['file1.js'].sha256,sha(path.join(worktree,'file1.js')));
+    assert.deepEqual(inWorktree.otherRuns.filter(run=>run.runId===old).map(run=>[run.state,run.superseded,run.where]),[['unknown',true,'here']]);
+    const inMain=buildDeliveryManifest({specsDir,codeProject});
+    assert.deepEqual(inMain.deliveries.map(delivery=>[delivery.runId,delivery.via]),[['member-redo','elsewhere']]);
+    assert.equal(Object.hasOwn(byPath(inMain),'file1.js'),false);
+    assert.deepEqual(inMain.otherRuns.filter(run=>run.runId===old).map(run=>[run.superseded,run.where]),[[true,'elsewhere']]);
   }));
