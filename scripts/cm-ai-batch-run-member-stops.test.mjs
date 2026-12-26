@@ -6,6 +6,7 @@ import path from 'node:path';
 import {batchTaskRunId} from './cm-ai-batch-run.mjs';
 import {openControlRun,inspectRunHistory} from './cm-ai-run.mjs';
 import {batchSegment} from '../runtime/js/cm-ai/batch-location.mjs';
+import {buildManifest} from './cm-spec-manifest.mjs';
 
 test('a strict-batch parallel member left unknown stays in its original run and is not rescheduled',async()=>{
   await batchFixture('parallel-unknown',{executionPolicy:true});
@@ -32,7 +33,7 @@ test('the recovery reference states the walked redo of an unresolved parallel me
   const document=fs.readFileSync(new URL('../skills/cm-ai/references/js-host-recovery.md',import.meta.url),'utf8');
   for(const sentence of ['v2 批次在同样条件下也走得通，改按 `docs/cm-control-policy-v2.md`「卡死任务重开：v2 create supersede」带 `--supersede-target`',
     '两种批次的 `reason` 都写明重做完成后在该 worktree 提交代码、回主目录合并成员分支、删除工作树与分支，剩余任务用新的批次 ID 重新生成批次',
-    '同组有两种成员会让 `reason` 不给这条出口：已通过审查、尚未合并的成员（合并按任务顺序，排在前面的成员未确认时，后面已审的成员就停在未合并），新批次会以 `handoff_exists` 拒绝它，`reason` 说明原因并交维护者；排在本任务前面、还没完成的成员，`reason` 要求先再 `advance`，它完成后才给出重做步骤，没有进展时交维护者'])assert.ok(document.includes(sentence),sentence);
+    '同组有两种成员会让 `reason` 不给这条出口：排在本任务后面、已通过审查但尚未合并的成员（合并按任务顺序，它被本任务挡住），新批次会以 `handoff_exists` 拒绝它，`reason` 说明原因并交维护者；排在本任务前面、还没进入主目录的成员（不论是否已审），`reason` 要求先再 `advance`，它进入主目录后才给出重做步骤，没有进展时交维护者；排在后面、没审过的成员（如已改排的）不影响这条出口，它随剩余任务进新批次'])assert.ok(document.includes(sentence),sentence);
 });
 // Review 2026-12-26 (two rounds): whether the redo reaches a new batch depends on the
 // other members of the group, so each case is walked on a real batch:
@@ -45,23 +46,38 @@ test('the recovery reference states the walked redo of an unresolved parallel me
 // - earlierWaiting: an earlier peer that is only retrying merges on the next advance,
 //   and only then does the stop name the redo;
 // - earlierBlocked: an earlier peer that ended blocked is redone by the next advance as
-//   its serial second generation; the stop names the redo after that as well.
+//   its serial second generation; the stop names the redo after that as well;
+// - threeEarlier (review round 3): in a group of three, a reviewed member BEFORE the
+//   unknown one only waits for the retrying first member; both merge on the next
+//   advance, so it is "advance first" too, never the handoff_exists dead end.
 const UNKNOWN_CASES={
   merged:{unknownTask:'T-002',v2:[false,true],rest:['T-003']},
   reviewed:{unknownTask:'T-001',v2:[false,true],rest:['T-002','T-003'],withheld:'reviewed'},
   laterBlocked:{unknownTask:'T-001',v2:[false],rest:['T-002','T-003'],options:{blockedPeer:'T-002'}},
   earlierWaiting:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{rateLimitPeer:true},withheld:'earlier',resolves:true},
-  earlierBlocked:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{blockedPeer:'T-001'},withheld:'earlier',resolves:true}};
-for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,resolves=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
+  earlierBlocked:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{blockedPeer:'T-001'},withheld:'earlier',resolves:true},
+  threeEarlier:{unknownTask:'T-003',v2:[false],rest:['T-004'],options:{rateLimitPeer:true},withheld:'earlier',resolves:true,three:true}};
+for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,resolves=false,three=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
   test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} left unknown, other member ${name}: `
     +(withheld==='reviewed'?'the stop withholds the redo; walked, the new batch refuses the reviewed peer'
       :`${resolves?'the redo is named once the peer has finished':'the stop names the redo outside the batch'}, and that redo finishes the task and the rest`),()=>
     batchFixture('parallel-unknown',{unknownTask,...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},
       exercise:async({root,specsDir,codeProject,feature,config,open,git,executionFor})=>{
         if(v2)config.controlPolicy=V2_POLICY;
+        if(three){
+          // One group of the first three tasks; a new last task T-004 depends on them
+          // (a feature's final task never joins a group). Re-approved before the batch starts.
+          const tasks=path.join(specsDir,feature,'tasks.md'),status=path.join(specsDir,'.cm-specs-status');
+          const text=fs.readFileSync(tasks,'utf8'),dependency='\n- T-003 依赖 T-001, T-002\n';assert.ok(text.includes(dependency));
+          fs.writeFileSync(tasks,text.replace(dependency,'- [ ] T-004: last\n  - 范围: `file3.js`\n\n- T-004 依赖 T-001, T-002, T-003\n'));
+          fs.writeFileSync(status,JSON.stringify({...JSON.parse(fs.readFileSync(status,'utf8')),specFiles:buildManifest(specsDir)}));
+          config.parallel=[config.tasks.map(task=>`${feature}/${task.taskId}`)];
+          config.tasks.push({feature,taskId:'T-004',scope:['file3.js'],requirements:['requirements.md']});
+        }
         const send=(operation,requestId,batch=open)=>batch().handle({...(v2?{version:2}:{}),operation,requestId});
         const key=`${feature}/${unknownTask}`,worktree=path.join(root,'.cm-worktrees',batchSegment(config.batchId),unknownTask);
-        const peer=`${feature}/${unknownTask==='T-001'?'T-002':'T-001'}`,file=unknownTask==='T-001'?'file0.js':'file1.js';
+        const peer=(three?['T-001','T-002']:[unknownTask==='T-001'?'T-002':'T-001']).map(id=>`${feature}/${id}`).join('、');
+        const file=`file${config.tasks.findIndex(task=>task.taskId===unknownTask)}.js`;
         const keep=`保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${v2?'，不改走旧入口':''}。`;
         const redo=v2?/按 docs\/cm-control-policy-v2\.md「卡死任务重开：v2 create supersede」用单任务宿主 cm-ai-host\.mjs 以原策略、以该 worktree 为代码根新建运行重做该任务（--supersede-reviewed-evidence --supersede-reason 原因 --supersede-target FILE，FILE 保存该成员旧运行 cm-ai-run\.mjs inspect-history 返回的 supersedeTarget）/
           :/用单任务宿主 cm-ai-host\.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务/;
@@ -80,7 +96,7 @@ for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,re
             }
             assert.ok(text.includes(expected==='reviewed'
               ?`同组成员 ${peer} 已通过审查、尚未合并进主目录：取消批次、在批次外重做本任务之后，剩余任务另开的新批次会以 handoff_exists 拒绝它，所以这里不给批次外重做的出口。${keep}`
-              :`排在本任务前面的同组成员 ${peer} 还没完成，现在不给批次外重做的出口：先从批次入口再 advance 一次，它完成后，本提示会给出重做步骤；再次返回本提示且它没有进展时，${keep}`),text);
+              :`排在本任务前面的同组成员 ${peer} 还没进入主目录，现在不给批次外重做的出口：先从批次入口再 advance 一次，它进入主目录后（合并，或改排后重做完成），本提示会给出重做步骤；再次返回本提示且它没有进展时，${keep}`),text);
             assert.doesNotMatch(text,/--supersede-reviewed-evidence|取消本批次/);
           }
         };
