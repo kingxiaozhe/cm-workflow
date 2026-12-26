@@ -137,6 +137,8 @@ export async function batchFixture(mode,options={}){
             redoThrown=true;const code=options.redoCode??'host_disconnected';throw Object.assign(new Error(code),{code});}
           if(recovery&&blockedIds.includes(definition.identity.taskId)&&(parallelMember||options.terminalAgain))
             return {status:'succeeded',value:{outcome:'blocked',...(options.withReason?{reason:'Expected stub throws; waiting for peer'}:{})}};
+          // blockedPeer: that parallel member's develop ends blocked (a checkpointed terminal the batch reschedules).
+          if(parallelMember&&options.blockedPeer===definition.identity.taskId)return {status:'succeeded',value:{outcome:'blocked'}};
           if(parallel&&definition.identity.taskId==='T-002')await new Promise(resolve=>setTimeout(resolve,50));
           if(['parallel-conflict','parallel-new-conflict'].includes(mode)&&definition.identity.taskId==='T-002'){
             fs.writeFileSync(path.join(codeProject,'file0.js'),'main conflict\n');git(codeProject,['add','file0.js']);git(codeProject,['commit','-m','concurrent main change']);conflictHead=git(codeProject,['rev-parse','HEAD']);
@@ -191,7 +193,8 @@ export async function batchFixture(mode,options={}){
           // Lost only in the batch's own member run: a redo outside the batch (another runId) is reviewed.
           if(mode==='parallel-unknown'&&request.identity.taskId===(options.unknownTask??'T-002')&&request.identity.runId===batchTaskRunId(config.batchId,`${feature}/${request.identity.taskId}`)){
             onEvent({event:'thread.started',provider_thread:'review-lost'});throw Error('Synthetic lost reviewer');}
-          if(mode.endsWith('review-provider-retry')&&(options.rateLimitedTasks??['T-001']).includes(request.identity.taskId)
+          // rateLimitPeer: the same one-time review rate limit in any mode (a member that is only waiting).
+          if((mode.endsWith('review-provider-retry')||options.rateLimitPeer)&&(options.rateLimitedTasks??['T-001']).includes(request.identity.taskId)
             &&(rateLimitedSeen[request.identity.taskId]??0)<(options.reviewFailures??1)){
             rateLimitedSeen[request.identity.taskId]=(rateLimitedSeen[request.identity.taskId]??0)+1;
             if(request.identity.taskId==='T-001')reviewFailed++;

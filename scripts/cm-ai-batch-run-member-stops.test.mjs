@@ -32,44 +32,60 @@ test('the recovery reference states the walked redo of an unresolved parallel me
   const document=fs.readFileSync(new URL('../skills/cm-ai/references/js-host-recovery.md',import.meta.url),'utf8');
   for(const sentence of ['v2 批次在同样条件下也走得通，改按 `docs/cm-control-policy-v2.md`「卡死任务重开：v2 create supersede」带 `--supersede-target`',
     '两种批次的 `reason` 都写明重做完成后在该 worktree 提交代码、回主目录合并成员分支、删除工作树与分支，剩余任务用新的批次 ID 重新生成批次',
-    '这条出口只在同组其他成员都已合并时给出：同组还有成员没合并时（合并按任务顺序，排在前面的成员未确认，后面已审的成员就停在未合并），新批次会以 `handoff_exists` 拒绝那个已审未合并的成员，`reason` 改为说明原因并交维护者'])assert.ok(document.includes(sentence),sentence);
+    '同组有两种成员会让 `reason` 不给这条出口：已通过审查、尚未合并的成员（合并按任务顺序，排在前面的成员未确认时，后面已审的成员就停在未合并），新批次会以 `handoff_exists` 拒绝它，`reason` 说明原因并交维护者；排在本任务前面、还没完成的成员，`reason` 要求先再 `advance`，它完成后才给出重做步骤，没有进展时交维护者'])assert.ok(document.includes(sentence),sentence);
 });
-// Review 2026-12-26: the redo only reaches a new batch while every other member of the
-// group is merged. Merges go in task order, so when the FIRST member is the unknown one
-// its reviewed peer is still waiting for its merge; the redo itself works, but the new
-// batch refuses that peer (handoff_exists). The stop withholds the exit then, and the
-// refusal it names is walked here too.
-for(const v2 of [false,true])for(const unknownTask of ['T-002','T-001']){
-  const peerUnmerged=unknownTask==='T-001';
-  test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} left unknown: `+(peerUnmerged
-    ?'its reviewed peer is not merged, so the stop withholds the redo; walked, the new batch refuses that peer'
-    :'the stop names the redo outside the batch, and that redo finishes the task and the rest'),()=>
-    batchFixture('parallel-unknown',{unknownTask,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},
+// Review 2026-12-26 (two rounds): whether the redo reaches a new batch depends on the
+// other members of the group, so each case is walked on a real batch:
+// - merged: every other member is merged; the stop names the redo and it finishes;
+// - reviewed: merges go in task order, so when the FIRST member is the unknown one its
+//   reviewed peer still waits for its merge. The redo itself works, but the new batch
+//   refuses that peer (handoff_exists): the stop withholds the exit and says why;
+// - laterBlocked: a later peer that ended blocked was never reviewed; it is simply part
+//   of the new batch, so the exit stays;
+// - earlierWaiting: an earlier peer that is only retrying merges on the next advance,
+//   and only then does the stop name the redo;
+// - earlierBlocked: an earlier peer that ended blocked is redone by the next advance as
+//   its serial second generation; the stop names the redo after that as well.
+const UNKNOWN_CASES={
+  merged:{unknownTask:'T-002',v2:[false,true],rest:['T-003']},
+  reviewed:{unknownTask:'T-001',v2:[false,true],rest:['T-002','T-003'],withheld:'reviewed'},
+  laterBlocked:{unknownTask:'T-001',v2:[false],rest:['T-002','T-003'],options:{blockedPeer:'T-002'}},
+  earlierWaiting:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{rateLimitPeer:true},withheld:'earlier',resolves:true},
+  earlierBlocked:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{blockedPeer:'T-001'},withheld:'earlier',resolves:true}};
+for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=null,resolves=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
+  test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} left unknown, other member ${name}: `
+    +(withheld==='reviewed'?'the stop withholds the redo; walked, the new batch refuses the reviewed peer'
+      :`${resolves?'the redo is named once the peer has finished':'the stop names the redo outside the batch'}, and that redo finishes the task and the rest`),()=>
+    batchFixture('parallel-unknown',{unknownTask,...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},
       exercise:async({root,specsDir,codeProject,feature,config,open,git,executionFor})=>{
         if(v2)config.controlPolicy=V2_POLICY;
         const send=(operation,requestId,batch=open)=>batch().handle({...(v2?{version:2}:{}),operation,requestId});
         const key=`${feature}/${unknownTask}`,worktree=path.join(root,'.cm-worktrees',batchSegment(config.batchId),unknownTask);
-        const file=unknownTask==='T-001'?'file0.js':'file1.js';
-        let branch=null;
+        const peer=`${feature}/${unknownTask==='T-001'?'T-002':'T-001'}`,file=unknownTask==='T-001'?'file0.js':'file1.js';
+        const keep=`保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${v2?'，不改走旧入口':''}。`;
         const redo=v2?/按 docs\/cm-control-policy-v2\.md「卡死任务重开：v2 create supersede」用单任务宿主 cm-ai-host\.mjs 以原策略、以该 worktree 为代码根新建运行重做该任务（--supersede-reviewed-evidence --supersede-reason 原因 --supersede-target FILE，FILE 保存该成员旧运行 cm-ai-run\.mjs inspect-history 返回的 supersedeTarget）/
           :/用单任务宿主 cm-ai-host\.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务/;
-        for(const requestId of ['stop-1','stop-2']){
+        let branch=null;
+        const stop=async(requestId,expected)=>{
           const stopped=await send('advance',requestId);
           assert.deepEqual([stopped.code,stopped.currentTask],['batch_parallel_member_unresolved',key],JSON.stringify(stopped));
           branch=git(worktree,['branch','--show-current']);
           for(const text of [stopped.reason,stopped.guidance.nextStep]){
             assert.doesNotMatch(text,/v2 不支持|--allow-/);
-            if(peerUnmerged){
-              assert.ok(text.includes(`同组成员 ${feature}/T-002 尚未合并进主目录：取消批次、在批次外重做本任务之后，剩余任务另开的新批次接不住它们（已审未合并的成员会让新批次以 handoff_exists 拒绝），所以这里不给批次外重做的出口。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${v2?'，不改走旧入口':''}。`),text);
-              assert.doesNotMatch(text,/--supersede-reviewed-evidence|取消本批次/);
+            if(expected===null){
+              assert.match(text,/确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，/);assert.match(text,redo);
+              assert.ok(text.includes(`；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续。`),text);
+              assert.doesNotMatch(text,/交给维护者/);
               continue;
             }
-            assert.match(text,/确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，/);assert.match(text,redo);
-            assert.ok(text.includes(`；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；剩余任务用 cm-ai-batch-plan.mjs 以新的批次 ID 重新生成批次继续。`),text);
-            assert.doesNotMatch(text,/交给维护者/);
+            assert.ok(text.includes(expected==='reviewed'
+              ?`同组成员 ${peer} 已通过审查、尚未合并进主目录：取消批次、在批次外重做本任务之后，剩余任务另开的新批次会以 handoff_exists 拒绝它，所以这里不给批次外重做的出口。${keep}`
+              :`排在本任务前面的同组成员 ${peer} 还没完成，现在不给批次外重做的出口：先从批次入口再 advance 一次，它完成后，本提示会给出重做步骤；再次返回本提示且它没有进展时，${keep}`),text);
+            assert.doesNotMatch(text,/--supersede-reviewed-evidence|取消本批次/);
           }
-        }
-        // The same walk for both cases: with the peer unmerged it shows what the withheld exit runs into.
+        };
+        await stop('stop-1',withheld);await stop('stop-2',resolves?null:withheld);
+        // The same walk for the reviewed peer: it shows what the withheld exit runs into.
         assert.equal((await send('cancel','cancel')).code,'cancelled');
         git(worktree,['checkout','--','.']);git(worktree,['clean','-fdq']);
         const definition=runId=>({specsDir,codeProject:worktree,feature,scope:[file],requirements:['requirements.md'],
@@ -90,9 +106,9 @@ for(const v2 of [false,true])for(const unknownTask of ['T-002','T-001']){
         assert.equal(fs.readFileSync(path.join(codeProject,file),'utf8'),'implemented\n');
         const {parallel,...serial}=config;assert.ok(parallel);
         const unchecked=config.tasks.filter(task=>new RegExp(`- \\[ \\] ${task.taskId}`).test(fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8')));
-        assert.deepEqual(unchecked.map(task=>task.taskId),peerUnmerged?['T-002','T-003']:['T-003']);
+        assert.deepEqual(unchecked.map(task=>task.taskId),remaining);
         const rest=()=>open({configuration:{...serial,batchId:'batch-fixture-rest',tasks:unchecked}});
-        if(peerUnmerged){
+        if(withheld==='reviewed'){
           await assert.rejects(send('advance','rest',rest),{code:'handoff_exists'});
           return;
         }
@@ -101,7 +117,6 @@ for(const v2 of [false,true])for(const unknownTask of ['T-002','T-001']){
         assert.equal(result.state,'run_done',JSON.stringify(result));
         assert.doesNotMatch(fs.readFileSync(path.join(specsDir,feature,'tasks.md'),'utf8'),/- \[ \]/);
       }}}));
-}
 // Q26: the batch handoff check closes a cleanup_failed QA command resource whose
 // process group the host proves gone; one it cannot prove stops the batch with
 // batch_resources_open naming the resource and the exit (not a bare code).
