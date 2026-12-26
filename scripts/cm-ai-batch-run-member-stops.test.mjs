@@ -31,7 +31,10 @@ test('Q24 an ordinary-batch parallel member stopped at develop_redo recovers thr
 const V2_POLICY={version:2,development:'provider',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
 test('the documents state that a member whose handoff a review consumed is not rescheduled',()=>{
   const read=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8');
-  assert.ok(read('../skills/cm-ai/references/js-host-recovery.md').includes('并且该任务的交接没有被审查用掉：审过一轮被要求修改、之后停在 `blocked` 的成员（含两轮审查用尽）同样返回 `batch_parallel_member_unresolved`、留在原运行'));
+  assert.ok(read('../skills/cm-ai/references/js-host-recovery.md').includes('交接已被审查用掉的成员也不改排：审过一轮被要求修改、之后停在 `blocked` 的成员（含两轮审查用尽的 `blocked/review_limit`）同样返回 `batch_parallel_member_unresolved`、留在原运行'));
+  assert.ok(read('../skills/cm-ai/references/js-host.md').includes('交接已被审查用掉的成员不改排，留在原运行并返回 `batch_parallel_member_unresolved`'));
+  const help=read('./cm-ai-batch-host.mjs');
+  for(const sentence of ['结果未确认、或交接已被审查用掉时返回 batch_parallel_member_unresolved 并留在原运行','and whose handoff no review has consumed, preserves WIP on its retained branch'])assert.ok(help.includes(sentence),sentence);
   assert.ok(read('../docs/js-workflow-control.md').includes('交接已被审查用掉的成员不改排，留在原运行并返回 `batch_parallel_member_unresolved`'));
 });
 test('the recovery reference states the walked redo of an unresolved parallel member for both batch kinds',()=>{
@@ -68,8 +71,10 @@ const UNKNOWN_CASES={
   // stop and exits as an unknown member (reviewedBlocked: walked for both batch kinds;
   // reviewedBlockedFirst: its reviewed peer waits behind it, so the exit is withheld).
   reviewedBlocked:{unknownTask:'T-002',v2:[false,true],rest:['T-003'],mode:'parallel',options:{reviewedThenBlocked:'T-002'},reviewed:true},
-  reviewedBlockedFirst:{unknownTask:'T-001',v2:[false],mode:'parallel',options:{reviewedThenBlocked:'T-001'},withheld:true,reviewed:true}};
-for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,resolves=false,deadEnd=false,three=false,mode='parallel-unknown',reviewed=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
+  reviewedBlockedFirst:{unknownTask:'T-001',v2:[false],mode:'parallel',options:{reviewedThenBlocked:'T-001'},withheld:true,reviewed:true},
+  // Both review rounds asked for changes: the same stop for blocked/review_limit.
+  reviewLimit:{unknownTask:'T-002',v2:[false,true],rest:['T-003'],mode:'parallel',options:{reviewLimit:'T-002'},reviewed:true,state:'blocked/review_limit'}};
+for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,resolves=false,deadEnd=false,three=false,mode='parallel-unknown',reviewed=false,state='blocked/failed'}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
   test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} ${reviewed?'blocked after a review':'left unknown'}, ${reviewed?'case':'other member'} ${name}: `
     +(deadEnd?'the stop withholds the redo on every advance; walked anyway, the new batch refuses the reviewed peer'
       :withheld&&!resolves?'the stop withholds the redo on every advance'
@@ -98,8 +103,8 @@ for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,r
         const stop=async(requestId,expected)=>{
           const stopped=await send('advance',requestId);
           assert.deepEqual([stopped.code,stopped.currentTask],['batch_parallel_member_unresolved',key],JSON.stringify(stopped));
-          assert.match(stopped.reason,reviewed?/停在 blocked\/failed（原始存档状态 blocked\/failed），它的交接已被审查用掉，不改排串行（第二代是新运行，重做要先作废已审证据，这一步由人决定，批次不自动做）。出口：/
-            :/结果尚未确认、写入方未证明已停或审查尚未终结，不改排串行/);
+          if(reviewed)assert.ok(stopped.reason.includes(`停在 ${state}（原始存档状态 ${state}），它的交接已被审查用掉，不改排串行（第二代是新运行，重做要先作废已审证据，这一步由人决定，批次不自动做）。出口：`),stopped.reason);
+          else assert.match(stopped.reason,/结果尚未确认、写入方未证明已停或审查尚未终结，不改排串行/);
           assert.equal(stopped.guidance.summary,reviewed?'并行成员的交接已被审查用掉，批次不会自动改排或重派。':'并行成员结果未确认，批次不会自动改排或重派。');
           branch=git(worktree,['branch','--show-current']);
           for(const text of [stopped.reason,stopped.guidance.nextStep]){

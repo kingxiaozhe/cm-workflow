@@ -209,8 +209,10 @@ export async function batchFixture(mode,options={}){
           for(const event of [{event:'thread.started',provider_thread:`review-${request.identity.taskId}`},
             {event:'turn.started',item_type:null},{event:'item.completed',item_type:'agent_message'},
             {event:'turn.completed',item_type:null},{event:'process_closed',exit_code:0,signal:null,timed_out:false}])onEvent(event);
-          const retry=request.identity.attempt===1&&(mode==='parallel-retry'&&request.identity.taskId==='T-001'
-            ||options.reviewedThenBlocked===request.identity.taskId&&request.identity.runId===batchTaskRunId(config.batchId,`${feature}/${request.identity.taskId}`));
+          // reviewLimit: both reviews of that member's own batch run ask for changes (blocked/review_limit).
+          const member=request.identity.runId===batchTaskRunId(config.batchId,`${feature}/${request.identity.taskId}`);
+          const retry=options.reviewLimit===request.identity.taskId&&member||request.identity.attempt===1&&(mode==='parallel-retry'&&request.identity.taskId==='T-001'
+            ||options.reviewedThenBlocked===request.identity.taskId&&member);
           return {status:'succeeded',value:{verdict:retry?'changes_requested':'approved',packageDigest:request.payload.reviewPackage.packageDigest,
             examinedPaths:reviewPaths(request.payload.reviewPackage),findings:retry?[{id:'F1',severity:'P2',path:definition.scope[0],message:'Synthetic repair',evidence:'First implementation'}]:[],summary:'Synthetic independent review'}};
         }}],
