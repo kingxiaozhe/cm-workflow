@@ -189,7 +189,7 @@ export async function batchFixture(mode,options={}){
             assert(request.payload.reviewPackage.changes.some(change=>change.path==='AGENTS.md'));
           // The reviewer started, then its process vanished without any terminal event: unknown.
           // Lost only in the batch's own member run: a redo outside the batch (another runId) is reviewed.
-          if(mode==='parallel-unknown'&&request.identity.taskId==='T-002'&&request.identity.runId===batchTaskRunId(config.batchId,`${feature}/T-002`)){
+          if(mode==='parallel-unknown'&&request.identity.taskId===(options.unknownTask??'T-002')&&request.identity.runId===batchTaskRunId(config.batchId,`${feature}/${request.identity.taskId}`)){
             onEvent({event:'thread.started',provider_thread:'review-lost'});throw Error('Synthetic lost reviewer');}
           if(mode.endsWith('review-provider-retry')&&(options.rateLimitedTasks??['T-001']).includes(request.identity.taskId)
             &&(rateLimitedSeen[request.identity.taskId]??0)<(options.reviewFailures??1)){

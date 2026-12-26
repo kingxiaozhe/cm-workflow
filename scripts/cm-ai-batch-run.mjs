@@ -1158,12 +1158,17 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     // The redo is walked end to end for an ordinary and a v2 batch
     // (cm-ai-batch-run-member-stops.test.mjs); the new run must take the member's own
     // worktree as its code root (the old run is bound to it), so the text also says how
-    // the redone work reaches the main checkout.
+    // the redone work reaches the main checkout. It only works while every other member
+    // of the group is merged: a reviewed member still waiting for its merge (merges go
+    // in task order) cannot enter the new batch (handoff_exists, walked in the same
+    // test) and the cancelled batch no longer merges it, so the exit is withheld then.
     const {worktree,branch}=location(key);
+    const unmerged=membership.get(key).filter(peer=>peer!==key&&!progress().done.has(peer));
     const redo=controlPolicy?`${V2_SUPERSEDE_ROUTE}、以该 worktree 为代码根新建运行重做该任务${V2_SUPERSEDE_FLAGS}`
       :'用单任务宿主 cm-ai-host.mjs（不加 --external-models、--execution-optimizations）以该 worktree 为代码根、--supersede-reviewed-evidence --supersede-reason 原因 新建运行重做该任务';
     const exit=`只读核对 ${key} 原运行的记录、进程与 worktree（${worktree}）；`
-      +(supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，${redo}；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；${REST_AS_NEW_BATCH}`
+      +(supersedable&&unmerged.length?`同组成员 ${unmerged.join('、')} 尚未合并进主目录：取消批次、在批次外重做本任务之后，剩余任务另开的新批次接不住它们（已审未合并的成员会让新批次以 handoff_exists 拒绝），所以这里不给批次外重做的出口。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${controlPolicy?'，不改走旧入口':''}`
+        :supersedable?`确认旧宿主与该成员的会话或子进程已停止写入后，取消本批次，还原该任务已改动的代码，${redo}；完成后在该 worktree 提交代码，在主目录 git merge --no-ff ${branch}，再删除该工作树与分支；${REST_AS_NEW_BATCH}`
         :`批次与单任务宿主目前都没有能处理它的操作：${why}${original}。保留批次、原运行和 worktree，不要取消批次或手改存档，把 rawState 与本 reason 交给维护者处理${controlPolicy?'，不改走旧入口':''}`);
     return Object.freeze({outcome:'blocked',state:'blocked',code:'batch_parallel_member_unresolved',batchId:config.batchId,
       currentTask:key,identity:status.identity,memberState:status.state,memberCode:status.code??null,pendingAction:status.pendingAction??null,
