@@ -67,6 +67,16 @@ export function verifyHostHandoff(raw){
 // One left by a run that died before review is not: it must not block every retry
 // of the same task forever. The receipt names the handoff it reviewed, so the two
 // cases are distinguishable without guessing from timestamps or run identity.
+// Whether the task holds a handoff a review consumed (either attempt): a new run of
+// that task is then refused (handoff_exists) until the reviewed evidence is superseded.
+// One answer for the single-task create and for a batch deciding to reschedule a member.
+export function taskHandoffReviewed(reviewsDir,feature,taskId){
+  const slug=feature.replace(/^\d+\./,'');
+  return [1,2].some(attempt=>{
+    const name=`${slug}-${taskId}-a${attempt}-handoff.json`;
+    return fs.existsSync(path.join(reviewsDir,name))&&reviewConsumedHandoff(reviewsDir,name,attempt);
+  });
+}
 export function reviewConsumedHandoff(parent,name,attempt){
   // A third controlled review's correction handoff is sealed by the correction
   // record that binds its digest; before that record it is a replaceable draft.

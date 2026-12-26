@@ -137,6 +137,9 @@ export async function batchFixture(mode,options={}){
             redoThrown=true;const code=options.redoCode??'host_disconnected';throw Object.assign(new Error(code),{code});}
           if(recovery&&blockedIds.includes(definition.identity.taskId)&&(parallelMember||options.terminalAgain))
             return {status:'succeeded',value:{outcome:'blocked',...(options.withReason?{reason:'Expected stub throws; waiting for peer'}:{})}};
+          // reviewedThenBlocked: that parallel member's first review asks for changes (below) and its
+          // second develop ends blocked, so the batch reschedules a member whose handoff a review consumed.
+          if(parallelMember&&options.reviewedThenBlocked===definition.identity.taskId&&data.identity.attempt===2)return {status:'succeeded',value:{outcome:'blocked'}};
           // blockedPeer: that parallel member's develop ends blocked (a checkpointed terminal the batch reschedules).
           if(parallelMember&&options.blockedPeer===definition.identity.taskId)return {status:'succeeded',value:{outcome:'blocked'}};
           if(parallel&&definition.identity.taskId==='T-002')await new Promise(resolve=>setTimeout(resolve,50));
@@ -206,9 +209,12 @@ export async function batchFixture(mode,options={}){
           for(const event of [{event:'thread.started',provider_thread:`review-${request.identity.taskId}`},
             {event:'turn.started',item_type:null},{event:'item.completed',item_type:'agent_message'},
             {event:'turn.completed',item_type:null},{event:'process_closed',exit_code:0,signal:null,timed_out:false}])onEvent(event);
-          const retry=mode==='parallel-retry'&&request.identity.taskId==='T-001'&&request.identity.attempt===1;
+          // reviewLimit: both reviews of that member's own batch run ask for changes (blocked/review_limit).
+          const member=request.identity.runId===batchTaskRunId(config.batchId,`${feature}/${request.identity.taskId}`);
+          const retry=options.reviewLimit===request.identity.taskId&&member||request.identity.attempt===1&&(mode==='parallel-retry'&&request.identity.taskId==='T-001'
+            ||options.reviewedThenBlocked===request.identity.taskId&&member);
           return {status:'succeeded',value:{verdict:retry?'changes_requested':'approved',packageDigest:request.payload.reviewPackage.packageDigest,
-            examinedPaths:reviewPaths(request.payload.reviewPackage),findings:retry?[{id:'F1',severity:'P2',path:'file0.js',message:'Synthetic repair',evidence:'First implementation'}]:[],summary:'Synthetic independent review'}};
+            examinedPaths:reviewPaths(request.payload.reviewPackage),findings:retry?[{id:'F1',severity:'P2',path:definition.scope[0],message:'Synthetic repair',evidence:'First implementation'}]:[],summary:'Synthetic independent review'}};
         }}],
       reviewInvocation:{developerThreadId:'author',excludedThreadIds:['host']},
       // Only a member developed alongside others defers its QA (host-conversation-execution.mjs).

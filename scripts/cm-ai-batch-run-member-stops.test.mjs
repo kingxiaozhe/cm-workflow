@@ -29,6 +29,14 @@ test('Q24 an ordinary-batch parallel member stopped at develop_redo recovers thr
 // single-task host (v2: with the old run's supersedeTarget), commit, merge the member
 // branch, remove the worktree and plan the rest as a new batch.
 const V2_POLICY={version:2,development:'provider',bootstrap:'disabled',qa:'disabled',qaFix:'disabled'};
+test('the documents state that a member whose handoff a review consumed is not rescheduled',()=>{
+  const read=file=>fs.readFileSync(new URL(file,import.meta.url),'utf8');
+  assert.ok(read('../skills/cm-ai/references/js-host-recovery.md').includes('交接已被审查用掉的成员也不改排：审过一轮被要求修改、之后停在 `blocked` 的成员（含两轮审查用尽的 `blocked/review_limit`）同样返回 `batch_parallel_member_unresolved`、留在原运行'));
+  assert.ok(read('../skills/cm-ai/references/js-host.md').includes('交接已被审查用掉的成员不改排，留在原运行并返回 `batch_parallel_member_unresolved`'));
+  const help=read('./cm-ai-batch-host.mjs');
+  for(const sentence of ['结果未确认、或交接已被审查用掉时返回 batch_parallel_member_unresolved 并留在原运行','and whose handoff no review has consumed, preserves WIP on its retained branch'])assert.ok(help.includes(sentence),sentence);
+  assert.ok(read('../docs/js-workflow-control.md').includes('交接已被审查用掉的成员不改排，留在原运行并返回 `batch_parallel_member_unresolved`'));
+});
 test('the recovery reference states the walked redo of an unresolved parallel member for both batch kinds',()=>{
   const document=fs.readFileSync(new URL('../skills/cm-ai/references/js-host-recovery.md',import.meta.url),'utf8');
   for(const sentence of ['v2 批次在同样条件下也走得通，改按 `docs/cm-control-policy-v2.md`「卡死任务重开：v2 create supersede」带 `--supersede-target`',
@@ -55,13 +63,23 @@ const UNKNOWN_CASES={
   laterBlocked:{unknownTask:'T-001',v2:[false],options:{blockedPeer:'T-002'},withheld:true},
   earlierWaiting:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{rateLimitPeer:true},withheld:true,resolves:true},
   earlierBlocked:{unknownTask:'T-002',v2:[false],rest:['T-003'],options:{blockedPeer:'T-001'},withheld:true,resolves:true},
-  threeEarlier:{unknownTask:'T-003',v2:[false],rest:['T-004'],options:{rateLimitPeer:true},withheld:true,resolves:true,three:true}};
-for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,resolves=false,deadEnd=false,three=false}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
-  test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} left unknown, other member ${name}: `
+  threeEarlier:{unknownTask:'T-003',v2:[false],rest:['T-004'],options:{rateLimitPeer:true},withheld:true,resolves:true,three:true},
+  // A member whose first review asked for changes and whose second develop ended blocked
+  // is a checkpointed blocked terminal, but a review consumed its handoff: a second
+  // generation would be refused (handoff_exists), and on main the rescheduled batch
+  // threw that from every advance and status. It now stays in its run with the same
+  // stop and exits as an unknown member (reviewedBlocked: walked for both batch kinds;
+  // reviewedBlockedFirst: its reviewed peer waits behind it, so the exit is withheld).
+  reviewedBlocked:{unknownTask:'T-002',v2:[false,true],rest:['T-003'],mode:'parallel',options:{reviewedThenBlocked:'T-002'},reviewed:true},
+  reviewedBlockedFirst:{unknownTask:'T-001',v2:[false],mode:'parallel',options:{reviewedThenBlocked:'T-001'},withheld:true,reviewed:true},
+  // Both review rounds asked for changes: the same stop for blocked/review_limit.
+  reviewLimit:{unknownTask:'T-002',v2:[false,true],rest:['T-003'],mode:'parallel',options:{reviewLimit:'T-002'},reviewed:true,state:'blocked/review_limit'}};
+for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,resolves=false,deadEnd=false,three=false,mode='parallel-unknown',reviewed=false,state='blocked/failed'}] of Object.entries(UNKNOWN_CASES))for(const v2 of kinds)
+  test(`${v2?'v2':'ordinary'} batch parallel member ${unknownTask} ${reviewed?'blocked after a review':'left unknown'}, ${reviewed?'case':'other member'} ${name}: `
     +(deadEnd?'the stop withholds the redo on every advance; walked anyway, the new batch refuses the reviewed peer'
       :withheld&&!resolves?'the stop withholds the redo on every advance'
       :`${resolves?'the redo is named once the others are in the main checkout':'the stop names the redo outside the batch'}, and that redo finishes the task and the rest`),()=>
-    batchFixture('parallel-unknown',{unknownTask,...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},
+    batchFixture(mode,{unknownTask,...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},
       exercise:async({root,specsDir,codeProject,feature,config,open,git,executionFor})=>{
         if(v2)config.controlPolicy=V2_POLICY;
         if(three){
@@ -85,6 +103,9 @@ for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,r
         const stop=async(requestId,expected)=>{
           const stopped=await send('advance',requestId);
           assert.deepEqual([stopped.code,stopped.currentTask],['batch_parallel_member_unresolved',key],JSON.stringify(stopped));
+          if(reviewed)assert.ok(stopped.reason.includes(`停在 ${state}（原始存档状态 ${state}），它的交接已被审查用掉，不改排串行（第二代是新运行，重做要先作废已审证据，这一步由人决定，批次不自动做）。出口：`),stopped.reason);
+          else assert.match(stopped.reason,/结果尚未确认、写入方未证明已停或审查尚未终结，不改排串行/);
+          assert.equal(stopped.guidance.summary,reviewed?'并行成员的交接已被审查用掉，批次不会自动改排或重派。':'并行成员结果未确认，批次不会自动改排或重派。');
           branch=git(worktree,['branch','--show-current']);
           for(const text of [stopped.reason,stopped.guidance.nextStep]){
             assert.doesNotMatch(text,/v2 不支持|--allow-/);
@@ -99,6 +120,12 @@ for(const [name,{unknownTask,v2:kinds,rest:remaining,options={},withheld=false,r
           }
         };
         await stop('stop-1',withheld);await stop('stop-2',withheld&&!resolves);
+        if(reviewed){
+          // Kept in its run: status answers, nothing was rescheduled, the worktree stays.
+          assert.equal((await send('status','status')).outcome,'reported');
+          const phases=fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line).phase);
+          assert.equal(phases.includes('batch_member_blocked'),false);assert.ok(fs.existsSync(worktree));
+        }
         if(withheld&&!resolves&&!deadEnd)return;
         // The same walk for the dead end: it shows what the withheld exit runs into there.
         assert.equal((await send('cancel','cancel')).code,'cancelled');

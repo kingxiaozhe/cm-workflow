@@ -24,7 +24,7 @@ import {prepareReviewedEvidenceSupersession,archiveReviewedEvidence,recordEviden
 import {explainFingerprintMismatch} from '../runtime/js/cm-ai/launch-mismatch.mjs';
 import {recordReviewAbandonment} from '../runtime/js/cm-ai/review-abandon-log.mjs';
 import {recordEffectAbandonment} from '../runtime/js/cm-ai/effect-abandon-log.mjs';
-import {reviewConsumedHandoff,reviewedHandoffConflict} from '../runtime/js/cm-ai/host-handoff.mjs';
+import {taskHandoffReviewed,reviewedHandoffConflict} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {RUN_ID_RULE,validRunId} from './cm-log-event.mjs';
 import {JOURNAL_PAYLOAD_LIMIT,boundedReason,shape,hex} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {protectedScopePaths,prefixedCodexDeveloperPrompt,buildReducedDeveloperPrompt} from '../runtime/js/cm-ai/developer-adapter.mjs';
@@ -469,9 +469,7 @@ async function openControlRunOwned(definition,mode,execution=null,{supersedeHold
       reason:explainCmAiTaskSelection(admission,{feature,taskId:identity.taskId,selection})});
   const handoffs=[1,2].map(attempt=>path.join(reviewsDir,`${featureSlug}-${identity.taskId}-a${attempt}-handoff.json`));
   if(mode==='create'&&supersession===null){
-    for(const [index,handoff] of handoffs.entries()){
-      if(fs.existsSync(handoff)&&reviewConsumedHandoff(reviewsDir,path.basename(handoff),index+1))reviewedHandoffConflict();
-    }
+    if(taskHandoffReviewed(reviewsDir,feature,identity.taskId))reviewedHandoffConflict();
     assertNoUnrecordedPriorCode({specsDir,codeProject,feature,identity,tasksPath});
   }
   // Reuse the runner's real validator before creating durable state. A failed

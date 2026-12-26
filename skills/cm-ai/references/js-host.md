@@ -293,7 +293,7 @@ scope、命令及恢复存档。批次宿主没有 `--original-host-context`，�
    - **同一 feature**，且排除该 feature 最后一个未 DROPPED 的任务（它承担合并后的统一 QA），也排除批次里该功能最后执行的任务。
    - **每组 1–4 个**：生成器按项目 `parallel.max`（默认 2）封顶；凑不成对的候选任务（满足上面除「两两」以外的全部条件）
      默认单独成 1 人组，即在自己的 worktree 里开发、按任务顺序合回（`parallel.worktree_all: false` 时不足 2 个不成组）。
-     1 人组和多人组都是合并冲突停下、被阻断时改排主目录串行第二代；但 1 人组 QA 不延后，按固定检查点判定，
+     1 人组和多人组都是合并冲突停下、被阻断时改排主目录串行第二代（交接已被审查用掉的成员不改排，留在原运行并返回 `batch_parallel_member_unresolved`）；但 1 人组 QA 不延后，按固定检查点判定，
      触发就在它的 worktree 里跑，通过才合回（策略 `qa:"run"` 时驾驶员要为它准备 `qa-assess.json`；`disabled`／`external` 由宿主自己确认。`external` 不执行 QA，触发只记为按策略跳过，所以宿主不因固定检查点拒绝它的 1 人组）。功能有交互式（browser 类）
      blocking 或策略启用的用例时不给 1 人组（交互式 QA 可能连主目录的服务或 App），新批次手写的会被拒为 `parallel_solo_interactive_qa`。
      批次没有 QA 修复出口，所以生成器还把可能在中途触发固定检查点的任务留在主目录：范围（加 `AGENTS.md` 与工作流的
