@@ -955,6 +955,19 @@ grep -Fq 'policies.generate_cases' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq 'DELIVERY_MODE=diff|branch|draft-mr' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'delivery/pull_request' "$ROOT/skills/cm-ai/references/N8-finish.md" ||
   fail "workflow policies are parsed but not consumed by their execution nodes"
+# The delivery hand-over is one reference with three callers; the command it names must exist and take
+# the option it tells the session to pass, and the log contract must know the event it tells it to write.
+[ -f "$ROOT/skills/cm-ai/references/delivery-handover.md" ] &&
+  [ -f "$ROOT/scripts/cm-delivery.mjs" ] &&
+  grep -Fq 'scripts/cm-delivery.mjs" run' "$ROOT/skills/cm-ai/references/delivery-handover.md" &&
+  grep -Fq -- '--unresolved' "$ROOT/skills/cm-ai/references/delivery-handover.md" &&
+  grep -Fq "'--unresolved'" "$ROOT/scripts/cm-delivery.mjs" &&
+  grep -Fq '"diagnostic": true' "$ROOT/skills/cm-ai/references/delivery-handover.md" &&
+  grep -Fq '`merge`' "$ROOT/runtime/logging.md" ||
+  fail "delivery hand-over reference, its command or its log event is missing"
+for caller in skills/cm-ai/references/N8-finish.md skills/cm-ai/references/js-host.md runtime/workflow-config.md; do
+  grep -Fq 'delivery-handover' "$ROOT/$caller" || fail "$caller does not point to the delivery hand-over"
+done
 grep -Fq 'cm-spec-manifest.py' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq -- '--status-file' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'specFiles' "$ROOT/runtime/test-contract.md" ||
