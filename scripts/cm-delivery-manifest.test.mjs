@@ -134,8 +134,15 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
         scopeNotList:row=>({...row,scope_features:feature}),scopeWithoutFeature:row=>({...row,scope_features:['2.other']}),scopeEntry:row=>({...row,scope_features:[feature,7]}),
         node:row=>({...row,node:'N5'}),workflow:row=>({...row,workflow:'cm-fix'}),schema:row=>({...row,schema_version:2}),runId:row=>({...row,run_id:'../x'}),noRun:without('run_id'),
         noTask:without('task'),noFeature:without('feature'),packageDigest:row=>({...row,package_digest:'short'}),contextDigest:without('context_digest'),
-        syncId:row=>({...row,documentation_sync_id:'not an id'}),noSync:without('documentation_sync_id')}))
-        assert.deepEqual(withRow(change).closeouts,[],name);
+        syncId:row=>({...row,documentation_sync_id:'not an id'}),noSync:without('documentation_sync_id'),
+        emptyTask:row=>({...row,task:''}),emptyFeature:row=>({...row,feature:'',scope_features:['']}),emptyScopeEntry:row=>({...row,scope_features:[feature,'']}),
+        digestList:row=>({...row,package_digest:[row.package_digest]}),contextList:row=>({...row,context_digest:[row.context_digest]}),
+        policyFlag:row=>({...row,qa_skipped_by_policy:true}),policyEmpty:row=>({...row,qa_skipped_by_policy:''})})){
+        // The row is left out and nothing else changes: the log was read to its end, and nothing is a gap.
+        const read=withRow(change);
+        assert.deepEqual([read.closeouts,read.log,read.gaps],[[],'ok',[]],name);
+      }
+      assert.deepEqual(withRow(row=>({...row,qa_skipped_by_policy:null})).closeouts,[closeout]);
       // What the row says is passed on as it is: a wider scope, a required QA skipped by policy.
       const wider=row=>({...row,scope_features:['0.first',feature],qa_skipped_by_policy:'external'});
       assert.deepEqual(withRow(wider).closeouts,[{...closeout,scope:['0.first',feature],qaSkippedByPolicy:'external'}]);
@@ -163,10 +170,14 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     const shown=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
     assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/清单不完整，不能当作全貌：运行日志读不了/);
     assert.match(shown.stdout,new RegExp(`规格文件与批准时一致（${approvedFiles.length} 个）`));assert.match(shown.stdout,/QA 记录读不了：1\.work\/T-001/);
+    // A log that was not read to its end cannot say that no closeout was recorded.
+    assert.doesNotMatch(shown.stdout,/没有收尾记录/);assert.doesNotMatch(shown.stdout,/已收尾的运行/);
     // The same with the log gone: with run stores present, "no log" is not "nothing happened".
     fs.rmSync(log);
     const missing=buildDeliveryManifest({specsDir,codeProject});
     assert.equal(missing.log,'missing');assert.deepEqual(missing.gaps,['run_log_missing']);assert.deepEqual(missing.closeouts,[]);
+    const absent=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
+    assert.match(absent.stdout,/有运行存档却没有运行日志/);assert.doesNotMatch(absent.stdout,/没有收尾记录/);
     assert.deepEqual(missing.deliveries.map(delivery=>delivery.packages[0].qa),[{decision:null,run:null},{decision:null,run:null}]);
     fs.writeFileSync(log,logged);
     // A handoff that cannot be read is a gap; one that changed or is missing is reported on its package.

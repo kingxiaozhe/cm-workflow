@@ -22,8 +22,8 @@ const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--
   interrupted 和参数错误为 1；其余为 0。`;
 
 // One sentence per gap code of deliveryGaps; a code without a sentence is printed as the code.
-export const GAP_TEXT=Object.freeze({run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',
-  run_log_missing:'有运行存档却没有运行日志（QA 结果、修复运行的收尾、批次合并记录都来自它）',runs_unreadable:'有运行的存档读不了',
+export const GAP_TEXT=Object.freeze({run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录、运行的收尾记录都来自它）',
+  run_log_missing:'有运行存档却没有运行日志（QA 结果、修复运行的收尾、批次合并记录、运行的收尾记录都来自它）',runs_unreadable:'有运行的存档读不了',
   handoff_unreadable:'有交接文件读不了',qa_unreadable:'有 QA 记录读不了',
   packages_unordered:'有审查包没有审查时间',features_unreadable:'有功能的任务清单读不了',parked_unreadable:'有搁置记录读不了'});
 
@@ -55,7 +55,8 @@ function lines(manifest){
   for(const closeout of manifest.closeouts)
     out.push(`已收尾的运行：${closeout.feature}/${closeout.taskId}（${closeout.runId}），覆盖功能 ${closeout.scope.join('、')}`
       +(closeout.qaSkippedByPolicy?`；必需 QA 按策略 ${closeout.qaSkippedByPolicy} 未在本运行执行`:''));
-  if(!manifest.closeouts.length&&manifest.deliveries.length)out.push('运行日志里没有收尾记录（还没走到收尾，或记录是不带仓库编号和范围的旧格式）');
+  // Only a log that was read to its end can say that nothing was recorded; a missing or unreadable one is named below.
+  if(manifest.log==='ok'&&!manifest.closeouts.length&&manifest.deliveries.length)out.push('运行日志里没有收尾记录（还没走到收尾，或记录是不带仓库编号和范围的旧格式）');
   if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>GAP_TEXT[code]??code).join('；')}`);
   return out;
 }

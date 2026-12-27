@@ -66,8 +66,8 @@ export function foldReviewedFiles(packages){
 export const appliedDeliveries=deliveries=>deliveries.filter(delivery=>delivery.via==='direct'&&!delivery.superseded);
 
 // Everything that keeps a manifest from being the whole picture, by name. QA results, a
-// fix run's closeout and the batch's merges are read from the run log, so with run
-// stores present a missing log hides as much as an unreadable one.
+// fix run's closeout, the batch's merges and the closeouts are read from the run log, so
+// with run stores present a missing log hides as much as an unreadable one.
 export function deliveryGaps({log,runCount,deliveries,otherRuns,unordered,features,parked}){
   const packages=deliveries.flatMap(delivery=>delivery.packages);
   return [log==='unreadable'&&'run_log_unreadable',log==='missing'&&runCount>0&&'run_log_missing',
@@ -170,10 +170,13 @@ function closeoutOf(row,repositoryId){
   const scope=row.scope_features;
   if(typeof repositoryId!=='string'||row.event!=='run_done'||row.node!=='N8'||row.repository_id!==repositoryId)return null;
   if(![row.run_id,row.task,row.feature].every(value=>typeof value==='string'&&value!=='')||!RUN_ID.test(row.run_id))return null;
-  if(!HEX.test(row.package_digest??'')||!HEX.test(row.context_digest??'')||typeof row.documentation_sync_id!=='string'||!SYNC_ID.test(row.documentation_sync_id))return null;
+  if(![row.package_digest,row.context_digest].every(value=>typeof value==='string'&&HEX.test(value)))return null;
+  if(typeof row.documentation_sync_id!=='string'||!SYNC_ID.test(row.documentation_sync_id))return null;
   if(!Array.isArray(scope)||!scope.every(name=>typeof name==='string'&&name!=='')||!scope.includes(row.feature))return null;
-  return {runId:row.run_id,taskId:row.task,feature:row.feature,packageDigest:row.package_digest,scope:[...scope],
-    qaSkippedByPolicy:typeof row.qa_skipped_by_policy==='string'?row.qa_skipped_by_policy:null};
+  // The gate writes the policy name only when it skipped a required QA; any other value is not its row.
+  const skipped=row.qa_skipped_by_policy??null;
+  if(skipped!==null&&(typeof skipped!=='string'||skipped===''))return null;
+  return {runId:row.run_id,taskId:row.task,feature:row.feature,packageDigest:row.package_digest,scope:[...scope],qaSkippedByPolicy:skipped};
 }
 
 // What the run log records besides QA, read in one pass.
