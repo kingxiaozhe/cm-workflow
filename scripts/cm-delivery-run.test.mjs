@@ -6,22 +6,43 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
+import {EventEmitter} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {findDeliveryExtension,runDeliveryExtension,deliveryExtensionDir,DELIVERY_EXTENSION_PROTOCOL} from '../runtime/js/delivery-extension.mjs';
 import {STOP_FILE,STOP_CODE} from '../runtime/js/stop-flag.mjs';
 
+import {deliveryMain} from './cm-delivery.mjs';
+
 const CLI=fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url));
+// Ownership and permission bits are what these tests are about; Windows has neither, and there an
+// installed extension is always refused (platform_unsupported, covered below with an injected platform).
+const posix={skip:process.platform==='win32'};
 const roots=[];
 after(()=>{for(const root of roots){try{fs.chmodSync(root,0o700);}catch{}fs.rmSync(root,{recursive:true,force:true});}});
 const temp=()=>{const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-run-')));roots.push(root);return root;};
 
 // The fixture extension: every start is logged beside it, and behave.json says how each mode acts.
 const FIXTURE=`import fs from 'node:fs';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
 const mode=process.argv[2],here=name=>new URL('./'+name,import.meta.url);
 const behave=JSON.parse(fs.readFileSync(here('behave.json'),'utf8'))[mode]??{};
-fs.appendFileSync(here('calls.log'),mode+'\\n');
+const log=line=>fs.appendFileSync(here('calls.log'),line+'\\n');
+log(mode);
+// A process left behind that keeps this one's output pipes open.
+if(behave.linger){
+  const kept=spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{detached:true,stdio:['ignore','inherit','inherit']});
+  kept.unref();fs.writeFileSync(here('linger.pid'),String(kept.pid));
+}
+if(behave.stop)fs.writeFileSync(path.join(process.env.CM_WORKFLOW_HOME,'STOP.flag'),'');
 if(behave.hang)setInterval(()=>{},1000);
-else if(mode==='describe'){process.stdout.write(behave.output??JSON.stringify({protocol:1,name:'fixture'}));process.exitCode=behave.exit??0;}
+else if(mode==='describe'){
+  const say=done=>{process.exitCode=behave.exit??0;process.stdout.write(behave.output??JSON.stringify({protocol:1,name:'fixture'}),done);};
+  if(behave.onTerm){
+    process.on('SIGTERM',()=>{log('describe-sigterm');if(behave.onTerm==='exit')process.exit(143);else setTimeout(()=>say(()=>process.exit(0)),200);});
+    process.stderr.write('ready\\n');setInterval(()=>{},1000);
+  }else say();
+}
 else{
   let input='';process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>{input+=chunk;});
   process.stdin.on('end',()=>{
@@ -31,8 +52,10 @@ else{
       process.stderr.write('ready\\n');setInterval(()=>{},1000);return;
     }
     process.stdout.write(behave.output??JSON.stringify({state:'done',request:JSON.parse(input),protocolEnv:process.env.CM_DELIVERY_PROTOCOL}));
-    if(behave.fill)process.stdout.write('x'.repeat(behave.fill));
-    if(behave.signal)process.kill(process.pid,behave.signal);else process.exitCode=behave.exit??0;
+    process.exitCode=behave.exit??0;
+    // Blank padding after a complete answer: cut off at the limit it would still parse.
+    if(behave.pad)setTimeout(()=>process.stdout.write(' '.repeat(behave.pad)),200);
+    if(behave.signal)process.kill(process.pid,behave.signal);
   });
 }
 `;
@@ -44,7 +67,9 @@ function installed(behave={},{main=FIXTURE}={}){
   fs.writeFileSync(path.join(dir,'lib','part.mjs'),'export const part=1;\n');
   for(const item of [home,path.join(home,'extensions'),dir,path.join(dir,'lib')])fs.chmodSync(item,0o755);
   for(const item of ['main.mjs','behave.json','lib/part.mjs'])fs.chmodSync(path.join(dir,item),0o644);
-  return {home,dir,env:{CM_WORKFLOW_HOME:home},calls:()=>{try{return fs.readFileSync(path.join(dir,'calls.log'),'utf8').trim().split('\n');}catch{return [];}}};
+  return {home,dir,env:{CM_WORKFLOW_HOME:home},calls:()=>{try{return fs.readFileSync(path.join(dir,'calls.log'),'utf8').trim().split('\n');}catch{return [];}},
+    // Ends the process a linger fixture left behind.
+    release:()=>{try{process.kill(Number(fs.readFileSync(path.join(dir,'linger.pid'),'utf8')),'SIGKILL');}catch{}}};
 }
 const sink=()=>{const chunks=[];return {write:chunk=>{chunks.push(Buffer.from(chunk));},text:()=>Buffer.concat(chunks).toString('utf8')};};
 const request={specsDir:'/specs',codeProject:'/code',repositoryId:null,feature:'1.work',unresolvedFile:null};
@@ -64,7 +89,7 @@ test('nothing installed is absent, and looking creates nothing',async()=>{
   assert.deepEqual(fs.readdirSync(path.join(bare,'extensions')),[]);
 });
 
-test('an extension that is not plainly the user\'s own is unusable, named with its reason, and never started',{skip:process.platform==='win32'},async()=>{
+test('an extension that is not plainly the user\'s own is unusable, named with its reason, and never started',posix,async()=>{
   const uid=process.getuid();
   const cases={
     entry_missing:fixture=>fs.rmSync(path.join(fixture.dir,'main.mjs')),
@@ -101,7 +126,7 @@ test('an extension that is not plainly the user\'s own is unusable, named with i
   assert.deepEqual(findDeliveryExtension({env:fixture.env}),{state:'ok',dir:fixture.dir,entry:path.join(fixture.dir,'main.mjs')});
 });
 
-test('an extension that fails its start-up check counts as not installed: run is never started',async()=>{
+test('an extension that fails its start-up check counts as not installed: run is never started',posix,async()=>{
   const cases=[
     ['load_failed',{},{main:"import './missing.mjs';\n"+FIXTURE},/退出码 1/],
     ['load_failed',{describe:{exit:2}},{},/退出码 2/],
@@ -112,14 +137,15 @@ test('an extension that fails its start-up check counts as not installed: run is
     ['protocol_mismatch',{describe:{output:'{"name":"x"}'}},{},/未声明/],
   ];
   for(const [reason,behave,options,detail] of cases){
-    const fixture=installed(behave,options),answer=await run(fixture,{describeTimeoutMs:400});
+    // Only the hanging one is cut short; the others get the real limit, so a slow machine cannot turn them red.
+    const fixture=installed(behave,options),answer=await run(fixture,behave.describe?.hang?{describeTimeoutMs:400}:{});
     assert.deepEqual([answer.extension,answer.reason,answer.exitCode,answer.result],['unusable',reason,null,null],JSON.stringify(behave));
     assert.match(answer.detail,detail);
     assert(!fixture.calls().includes('run'),JSON.stringify(behave));
   }
 });
 
-test('a usable extension receives the request and its own answer comes back unjudged',async()=>{
+test('a usable extension receives the request and its own answer comes back unjudged',posix,async()=>{
   const fixture=installed({run:{stderr:'pushing\n'}}),stderr=sink();
   const answer=await run(fixture,{stderr});
   assert.deepEqual(fixture.calls(),['describe','run']);
@@ -132,11 +158,11 @@ test('a usable extension receives the request and its own answer comes back unju
     result:{state:'stopped',reason:'grant_expired'}});
 });
 
-test('once run was started, an answer that cannot be read is an unknown outcome, never "not installed"',async()=>{
+test('once run was started, an answer that cannot be read is an unknown outcome, never "not installed"',posix,async()=>{
   for(const [behave,expected] of [
     [{run:{output:'done'}},['ran','output_invalid',0,null]],
     [{run:{output:'[]'}},['ran','output_invalid',0,null]],
-    [{run:{fill:1024*1024}},['ran','output_invalid',0,null]],
+    [{run:{pad:1024*1024}},['ran','output_invalid',0,null]],
     [{run:{exit:4,output:''}},['ran','output_invalid',4,null]],
     [{run:{signal:'SIGKILL'}},['ran','killed',null,{state:'done'}]],
   ]){
@@ -150,16 +176,49 @@ test('once run was started, an answer that cannot be read is an unknown outcome,
   assert.deepEqual([answer.extension,answer.reason,answer.exitCode],['ran','spawn_error',null]);assert.match(answer.detail,/EAGAIN/);
 });
 
-test('the machine-wide stop switch is above the extension: nothing of it is started',async()=>{
+test('the machine-wide stop switch is above the extension: nothing of it is started',posix,async()=>{
   const fixture=installed();fs.writeFileSync(path.join(fixture.home,STOP_FILE),'');
   const answer=await run(fixture);
   assert.deepEqual([answer.extension,answer.reason,answer.exitCode,answer.result],['stopped',STOP_CODE,null,null]);
   assert.match(answer.detail,/急停开关开着/);assert.deepEqual(fixture.calls(),[]);
   fs.rmSync(path.join(fixture.home,STOP_FILE));
   assert.equal((await run(fixture)).extension,'ran');
+  // Switched on while the start-up check was running: the delivery itself is still not started.
+  const during=installed({describe:{stop:true}}),late=await run(during);
+  assert.deepEqual([late.extension,late.reason,late.result],['stopped',STOP_CODE,null]);assert.deepEqual(during.calls(),['describe']);
 });
 
-test('the command: resolved places and the manifest command reach the extension; exit codes follow its answer',()=>{
+test('a stop signal before the delivery starts means nothing is delivered, and it is not "not installed"',posix,async()=>{
+  // The check ends on the signal; or it ignores the signal and passes. Either way run is not started.
+  for(const onTerm of ['exit','ignore']){
+    const fixture=installed({describe:{onTerm}}),signals=new EventEmitter();
+    const stderr={write:chunk=>{if(String(chunk).includes('ready'))signals.emit('SIGTERM');}};
+    const answer=await run(fixture,{signals,stderr});
+    assert.deepEqual([answer.extension,answer.reason,answer.exitCode,answer.result],['interrupted','SIGTERM',null,null],onTerm);
+    assert.match(answer.detail,/收到停止信号 SIGTERM/);
+    assert.deepEqual(fixture.calls(),['describe','describe-sigterm'],onTerm);
+    assert.deepEqual(['SIGINT','SIGTERM','SIGHUP'].map(name=>signals.listenerCount(name)),[0,0,0]);
+  }
+  // The command ends in 1 for it, so a caller reading only the exit code does not carry on.
+  const fixture=installed({describe:{onTerm:'exit'}}),signals=new EventEmitter(),work=temp(),output=sink();
+  const error={write:chunk=>{if(String(chunk).includes('ready'))signals.emit('SIGINT');}};
+  const code=await deliveryMain(['run','--specs',work,'--code-project',work],{output,error,extension:{env:fixture.env,signals}});
+  assert.equal(code,1);assert.deepEqual([JSON.parse(output.text()).extension,JSON.parse(output.text()).reason],['interrupted','SIGINT']);
+});
+
+test('a process the extension leaves behind does not hold back its answer',{...posix,timeout:60000},async()=>{
+  // It keeps the output pipes open for 20 seconds; the answer is there once the extension itself has exited.
+  for(const behave of [{run:{linger:true}},{describe:{linger:true}}]){
+    const fixture=installed(behave),started=Date.now();
+    try{
+      const answer=await run(fixture);
+      assert.deepEqual([answer.extension,answer.reason,answer.exitCode,answer.result?.state],['ran',null,0,'done'],JSON.stringify(behave));
+      assert(Date.now()-started<10000,`took ${Date.now()-started} ms`);
+    }finally{fixture.release();}
+  }
+});
+
+test('the command: resolved places and the manifest command reach the extension; exit codes follow its answer',posix,()=>{
   const fixture=installed({run:{exit:3}}),work=temp(),specs=path.join(work,'specs'),code=path.join(work,'code');
   fs.mkdirSync(specs);fs.mkdirSync(code);fs.symlinkSync(code,path.join(work,'code-link'));
   const ran=cli(['run','--specs',specs,'--code-project',path.join(work,'code-link'),'--feature','1.work','--unresolved','open.json','--repository','repo-1'],fixture.env);
@@ -172,6 +231,11 @@ test('the command: resolved places and the manifest command reach the extension;
   const [node,...manifest]=answer.result.request.tools.manifest;
   const listed=spawnSync(node,[...manifest,'--specs',specs,'--code-project',code,'--json'],{encoding:'utf8',env:{PATH:process.env.PATH,...fixture.env}});
   assert.equal(listed.status,0,listed.stderr);assert.deepEqual(JSON.parse(listed.stdout).deliveries,[]);
+  // manifest keeps its own arguments: what only run takes is refused there.
+  for(const extra of [['--feature','1.work'],['--unresolved','open.json']]){
+    const refused=cli(['manifest','--specs',specs,'--code-project',code,...extra],fixture.env);
+    assert.equal(refused.status,1,extra[0]);assert.equal(refused.stdout,'');assert.match(refused.stderr,/用法: cm-delivery\.mjs/);
+  }
   // Optional parts left out are null, never guessed.
   const plain=JSON.parse(cli(['run','--specs',specs,'--code-project',code],installed().env).stdout).result.request;
   assert.deepEqual([plain.repositoryId,plain.feature,plain.unresolvedFile],[null,null,null]);
@@ -207,7 +271,7 @@ test('the command: resolved places and the manifest command reach the extension;
   assert.deepEqual(strict.calls(),[]);
 });
 
-test('a test process without its own CM home never reaches the person\'s installed extension',{skip:process.platform==='win32'},()=>{
+test('a test process without its own CM home never reaches the person\'s installed extension',posix,()=>{
   // The person's home here is a temporary one holding a usable extension under .cm-workflow.
   const person=temp(),fixture=installed(),work=temp();
   fs.renameSync(fixture.home,path.join(person,'.cm-workflow'));
@@ -219,7 +283,7 @@ test('a test process without its own CM home never reaches the person\'s install
   assert.deepEqual(fs.readFileSync(path.join(person,'.cm-workflow','extensions','delivery','calls.log'),'utf8'),'describe\nrun\n');
 });
 
-test('a stop signal sent to the command reaches the extension, which ends in its own way',{skip:process.platform==='win32',timeout:30000},async()=>{
+test('a stop signal sent to the command while the delivery runs reaches the extension, which ends in its own way',{...posix,timeout:30000},async()=>{
   const fixture=installed({run:{wait:true}}),work=temp();
   const child=spawn(process.execPath,[CLI,'run','--specs',work,'--code-project',work],{env:{PATH:process.env.PATH,...fixture.env},stdio:['ignore','pipe','pipe']});
   let stdout='',stderr='';child.stdout.on('data',chunk=>{stdout+=chunk;});

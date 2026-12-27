@@ -15,8 +15,10 @@ const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--
   规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。
       cm-delivery.mjs run --specs DIR --code-project DIR [--repository ID] [--feature NAME] [--unresolved FILE]
   把一次交付请求转交给本机安装的交付增强包，并输出一行 JSON：extension 为 absent（没装）、
-  unusable（装了但不可用，按没装处理，detail 写原因）、stopped（急停开着）或 ran（已转交，result 是它的结果）。
-  本命令自己不推送、不合并、不读授权。退出码：ran 时是增强包的退出码（结果读不出来时非 0），其余为 0；参数错误为 1。`;
+  unusable（装了但不可用，按没装处理，detail 写原因）、stopped（急停开着）、interrupted（启动交付前收到停止信号）
+  或 ran（已转交，result 是它的结果）。前四种都没有交付任何东西。
+  本命令自己不推送、不合并、不读授权。退出码：ran 时是增强包的退出码（结果读不出来时非 0）；
+  interrupted 和参数错误为 1；其余为 0。`;
 
 // One sentence per gap code of deliveryGaps; a code without a sentence is printed as the code.
 export const GAP_TEXT=Object.freeze({run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',
@@ -87,6 +89,7 @@ export function deliveryMain(argv,{output=process.stdout,error=process.stderr,ex
         output.write(JSON.stringify(answer)+'\n');
         if(answer.detail)error.write(answer.detail+'\n');
         // Only a run whose own result could be read may end in 0.
+        if(answer.extension==='interrupted')return 1;
         return answer.extension!=='ran'?0:answer.reason===null?answer.exitCode:answer.exitCode||1;
       },refused);
     }
