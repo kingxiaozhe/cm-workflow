@@ -65,7 +65,7 @@ policies:
     - browser
   generate_cases: true
   auto_fix: explicit                 # explicit | never | auto
-  delivery: draft-mr                 # diff | branch | draft-mr；push/MR 仍需本次明确授权（本机装了交付增强包并有授权记录时由它完成）
+  delivery: draft-mr                 # diff | branch | draft-mr；push/MR 仍需本次明确授权（例外：本机装了交付增强包、有授权记录且核对全过时由它完成）
 
 # 批次成员的工作树可选准备步骤。copy 的目标必须被 Git 忽略。
 # worktree:

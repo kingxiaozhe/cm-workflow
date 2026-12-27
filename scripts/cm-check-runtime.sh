@@ -957,17 +957,28 @@ grep -Fq 'policies.generate_cases' "$ROOT/skills/cm-prd/SKILL.md" &&
   fail "workflow policies are parsed but not consumed by their execution nodes"
 # The delivery hand-over is one reference with three callers; the command it names must exist and take
 # the option it tells the session to pass, and the log contract must know the event it tells it to write.
-[ -f "$ROOT/skills/cm-ai/references/delivery-handover.md" ] &&
-  [ -f "$ROOT/scripts/cm-delivery.mjs" ] &&
-  grep -Fq 'scripts/cm-delivery.mjs" run' "$ROOT/skills/cm-ai/references/delivery-handover.md" &&
-  grep -Fq -- '--unresolved' "$ROOT/skills/cm-ai/references/delivery-handover.md" &&
-  grep -Fq "'--unresolved'" "$ROOT/scripts/cm-delivery.mjs" &&
-  grep -Fq '"diagnostic": true' "$ROOT/skills/cm-ai/references/delivery-handover.md" &&
-  grep -Fq '`merge`' "$ROOT/runtime/logging.md" ||
-  fail "delivery hand-over reference, its command or its log event is missing"
-for caller in skills/cm-ai/references/N8-finish.md skills/cm-ai/references/js-host.md runtime/workflow-config.md; do
-  grep -Fq 'delivery-handover' "$ROOT/$caller" || fail "$caller does not point to the delivery hand-over"
+handover="$ROOT/skills/cm-ai/references/delivery-handover.md"
+[ -f "$handover" ] && [ -f "$ROOT/scripts/cm-delivery.mjs" ] && [ -f "$ROOT/scripts/cm-log-event.py" ] &&
+  grep -Fq 'scripts/cm-delivery.mjs" run --specs "{SPECS_DIR}" --code-project "{CODE_PROJECT}" --unresolved' "$handover" &&
+  grep -Fq 'scripts/cm-log-event.py" --workflow cm-ai' "$handover" &&
+  grep -Fq '"diagnostic": true' "$handover" &&
+  grep -Fq '`pull_request`, `merge`' "$ROOT/runtime/logging.md" ||
+  fail "delivery hand-over reference, its commands or its log event is missing"
+for option in --specs --code-project --unresolved --repository; do
+  grep -Fq "'$option'" "$ROOT/scripts/cm-delivery.mjs" || fail "cm-delivery.mjs does not take $option, which the hand-over reference passes"
 done
+# Every answer the command can give has its row, and the rule for a stop while acting is there.
+for answer in absent unusable stopped interrupted ran shadow pr merged; do
+  grep -Fq "| \`$answer\` |" "$handover" || fail "delivery hand-over reference has no row for $answer"
+done
+[ "$(grep -c '^| `stopped` |' "$handover")" -eq 2 ] && grep -Fq '动手过程中停下' "$handover" && grep -Fq '读不出这一行 JSON' "$handover" ||
+  fail "delivery hand-over reference lost a branch for a stopped or unreadable result"
+# Its callers: the exception in N8 1.7 and the call after run_done, the standing-authorization exception and
+# the closing report of the JS host, and the configuration contract.
+[ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/N8-finish.md")" -ge 2 ] &&
+  [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/js-host.md")" -ge 2 ] &&
+  grep -Fq 'delivery-handover' "$ROOT/runtime/workflow-config.md" ||
+  fail "a caller no longer points to the delivery hand-over reference"
 grep -Fq 'cm-spec-manifest.py' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq -- '--status-file' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'specFiles' "$ROOT/runtime/test-contract.md" ||
