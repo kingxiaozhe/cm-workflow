@@ -15,6 +15,8 @@
 // indistinguishable from a fix that never finished: it shows in `otherRuns` as
 // `fix_not_delivered` and `files` keeps the earlier review. So `gaps` being empty is not
 // the whole picture by itself; `otherRuns` is the other half.
+// `specs` says whether the spec files on disk are the ones the person approved, and
+// which files that approval covers; it is a fact beside the reviewed files, not a gap.
 // What it cannot see: a run directory without a state.json is not a run (other tools
 // keep their own directories beside the stores), and a log someone emptied or rewrote
 // reads as a log in which nothing happened.
@@ -28,6 +30,7 @@ import {parseFeatureTaskText} from './cm-ai-admission.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from './cm-ai-qa-log.mjs';
 import {approvedTaskGrammar} from '../spec-task-line.mjs';
 import {readParked} from '../autonomy.mjs';
+import {verifyApprovedManifest} from '../../../scripts/cm-spec-manifest.mjs';
 
 const RUN_ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -180,6 +183,15 @@ function featureState(specsRoot,tasksPath){
   }catch{return {...row,error:'tasks_unreadable'};}
 }
 
+// Whether the spec files are still the approved ones (.cm-specs-status, the check
+// admission runs: only task and acceptance marks may differ), and the files that
+// approval covers, relative to the specs root. Never approved, changed since, and a
+// status that cannot be read are all `approved:false`: none of them is an approval.
+function specApproval(specsRoot){
+  try{return {approved:true,files:verifyApprovedManifest(specsRoot,path.join(specsRoot,'.cm-specs-status')).map(row=>row.path)};}
+  catch{return {approved:false,files:[]};}
+}
+
 export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,env=process.env}){
   const specsRoot=real(specsDir),root=real(codeProject);
   if(!specsRoot||!fs.statSync(specsRoot).isDirectory())fail('delivery_invalid_arguments','规格目录不存在');
@@ -225,5 +237,5 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
   return Object.freeze({version:1,specsDir:specsRoot,codeProject:root,repositoryId:selected,
     deliveries:listed,files,unordered,
     // Runs that are not a completed delivery: still open, stopped, replaced, or unreadable.
-    otherRuns,features,parked,log,gaps});
+    otherRuns,features,parked,specs:specApproval(specsRoot),log,gaps});
 }
