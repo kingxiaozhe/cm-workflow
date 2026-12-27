@@ -975,8 +975,14 @@ done
 for answer in absent unusable stopped interrupted ran shadow pr merged; do
   grep -Fq "| \`$answer\` |" "$handover" || fail "delivery hand-over reference has no row for $answer"
 done
-[ "$(grep -c '^| `stopped` |' "$handover")" -eq 2 ] && grep -Fq '动手过程中停下' "$handover" && grep -Fq '读不出这一行 JSON' "$handover" ||
+[ "$(grep -c '^| `stopped` |' "$handover")" -eq 2 ] && grep -Fq '动手过程中停下' "$handover" && grep -Fq '读不出这一行 JSON' "$handover" &&
+  grep -Fq '这次调用没有动过远端' "$handover" ||
   fail "delivery hand-over reference lost a branch for a stopped or unreadable result"
+# What may never be narrowed: the list covers the whole branch (every task's own handoff included), and a
+# person's word in the conversation outranks the grant.
+grep -Fq '这条分支要交付的全部任务' "$handover" && grep -Fq -- '-handoff.json' "$handover" &&
+  grep -Fq '用户当面的' "$handover" ||
+  fail "delivery hand-over reference narrowed the unresolved list or dropped the person's own word"
 # Its callers: the exception in N8 1.7 and the call after run_done, the standing-authorization exception and
 # the closing report of the JS host, and the configuration contract.
 [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/N8-finish.md")" -ge 2 ] &&
