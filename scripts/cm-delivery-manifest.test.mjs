@@ -150,11 +150,21 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     };
     fs.appendFileSync(requirement,'\n- [ ] [AC-99] 批准之后加的一条\n');notApproved();
     const said=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
-    assert.equal(said.status,0,said.stderr);assert.match(said.stdout,/规格文件没有批准记录，或批准后被改过/);assert.doesNotMatch(said.stdout,/规格文件与批准时一致/);
+    assert.equal(said.status,0,said.stderr);assert.match(said.stdout,/规格文件对不上批准记录（没批准、批准后被改过，或批准记录读不了、不带文件清单）/);assert.doesNotMatch(said.stdout,/规格文件与批准时一致/);
     fs.writeFileSync(requirement,approvedBytes);
     fs.rmSync(statusFile);notApproved();
     fs.writeFileSync(statusFile,'{"status":"approved"');notApproved();
     fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),status:'awaiting_review'}));notApproved();
+    // A record admission itself would refuse is no approval either, even with matching files:
+    // one that lives outside the specs directory, a malformed one, one naming other features,
+    // and an older one without a file manifest (it cannot say which files it covers).
+    const outside=path.join(root,'status-outside.json');
+    fs.writeFileSync(outside,status);fs.rmSync(statusFile);fs.symlinkSync(outside,statusFile);notApproved();
+    fs.rmSync(statusFile);
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),revisionDigest:'not-a-digest'}));notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),features:[...JSON.parse(status).features,'9.never-written']}));notApproved();
+    const {specFiles,...legacy}=JSON.parse(status);
+    fs.writeFileSync(statusFile,JSON.stringify(legacy));notApproved();
     fs.writeFileSync(statusFile,status);
     assert.equal(buildDeliveryManifest({specsDir,codeProject}).specs.approved,true);
     // A task list that cannot be read is a gap too.

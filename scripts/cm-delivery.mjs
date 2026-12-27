@@ -51,7 +51,7 @@ function lines(manifest){
     if(pkg.qa.decision==='unreadable')out.push(`QA 记录读不了：${name}`);
     else if(pkg.qa.decision==='triggered'&&pkg.qa.run!=='passed')out.push(`QA 已触发但结果不是通过：${name}（${pkg.qa.run??'没有结果'}）`);
   }
-  out.push(manifest.specs.approved?`规格文件与批准时一致（${manifest.specs.files.length} 个）`:'规格文件没有批准记录，或批准后被改过');
+  out.push(manifest.specs.approved?`规格文件与批准时一致（${manifest.specs.files.length} 个）`:'规格文件对不上批准记录（没批准、批准后被改过，或批准记录读不了、不带文件清单）');
   if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>GAP_TEXT[code]??code).join('；')}`);
   return out;
 }

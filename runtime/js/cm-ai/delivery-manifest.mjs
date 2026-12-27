@@ -26,7 +26,7 @@ import {createHash} from 'node:crypto';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {readRunnerHistory} from './durable-runner-state.mjs';
 import {reviewedDeliveriesIn} from './reviewed-deliveries.mjs';
-import {parseFeatureTaskText} from './cm-ai-admission.mjs';
+import {parseFeatureTaskText,approvalRecordProblem} from './cm-ai-admission.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from './cm-ai-qa-log.mjs';
 import {approvedTaskGrammar} from '../spec-task-line.mjs';
 import {readParked} from '../autonomy.mjs';
@@ -183,13 +183,18 @@ function featureState(specsRoot,tasksPath){
   }catch{return {...row,error:'tasks_unreadable'};}
 }
 
-// Whether the spec files are still the approved ones (.cm-specs-status, the check
-// admission runs: only task and acceptance marks may differ), and the files that
-// approval covers, relative to the specs root. Never approved, changed since, and a
-// status that cannot be read are all `approved:false`: none of them is an approval.
+// Whether the spec files are still the approved ones, and the files that approval
+// covers, relative to the specs root. Both of admission's checks must hold: the record
+// (.cm-specs-status) is one admission accepts, and the files match its manifest (only
+// task and acceptance marks may differ). Never approved, changed since, a record that
+// cannot be read or that admission would refuse, and an older record without a file
+// manifest are all `approved:false`: none of them names approved files.
 function specApproval(specsRoot){
-  try{return {approved:true,files:verifyApprovedManifest(specsRoot,path.join(specsRoot,'.cm-specs-status')).map(row=>row.path)};}
-  catch{return {approved:false,files:[]};}
+  try{
+    if(approvalRecordProblem(specsRoot)===null)
+      return {approved:true,files:verifyApprovedManifest(specsRoot,path.join(specsRoot,'.cm-specs-status')).map(row=>row.path)};
+  }catch{}
+  return {approved:false,files:[]};
 }
 
 export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,env=process.env}){

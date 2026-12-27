@@ -151,6 +151,19 @@ function approvedFeaturesProblem(status,names){
   return null;
 }
 
+// The approval record as admission judges it, for readers that must not accept a record
+// admission would refuse: null when it is valid, approved and names exactly the feature
+// directories present, otherwise the reason code. Whether the spec files still match it
+// is the separate manifest check (verifyApprovedManifest).
+export function approvalRecordProblem(specsDir){
+  const discovered=discoverFeatures(specsDir);
+  if(discovered.error)return discovered.error;
+  const status=readSpecsStatus(specsDir);
+  if(status.kind==='invalid')return 'spec_status_invalid';
+  if(status.kind==='missing'||status.value.status==='awaiting_review')return 'spec_approval_required';
+  return approvedFeaturesProblem(status.value,discovered.names);
+}
+
 function validJson(bytes){
   try{JSON.parse(bytes.toString('utf8'));return true;}catch{return false;}
 }
