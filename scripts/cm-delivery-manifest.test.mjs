@@ -113,6 +113,41 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     const statusFile=path.join(specsDir,'.cm-specs-status'),approvedFiles=JSON.parse(fs.readFileSync(statusFile,'utf8')).specFiles.map(row=>row.path);
     assert.ok(approvedFiles.includes(`${feature}/tasks.md`)&&approvedFiles.includes(`${feature}/requirements.md`));
     assert.deepEqual(manifest.specs,{approved:true,files:approvedFiles});
+    // The closeout the batch recorded: one run_done row, bound to the run and review package of the last task.
+    const last=task(manifest,'T-002'),closeout={runId:last.runId,taskId:'T-002',feature,packageDigest:last.packages[0].packageDigest,scope:[feature],qaSkippedByPolicy:null};
+    assert.deepEqual(manifest.closeouts,[closeout]);
+    {
+      const log=path.join(specsDir,'运行日志.jsonl'),logged=fs.readFileSync(log,'utf8'),rows=logged.trim().split('\n').map(line=>JSON.parse(line));
+      const done=rows.filter(row=>row.event==='run_done');assert.equal(done.length,1);
+      const shown=()=>spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
+      const withRow=(change,read=()=>buildDeliveryManifest({specsDir,codeProject}))=>{
+        fs.writeFileSync(log,rows.map(row=>JSON.stringify(row===done[0]?change(row):row)).join('\n')+'\n');
+        try{return read();}finally{fs.writeFileSync(log,logged);}
+      };
+      assert.deepEqual(withRow(row=>row).closeouts,[closeout],'rewriting the log as parsed changes nothing');
+      // Without the row there is no closeout, and that is a fact, not a gap.
+      const none=withRow(row=>({...row,event:'task_done'}));assert.deepEqual(none.closeouts,[]);assert.deepEqual(none.gaps,[]);
+      assert.match(withRow(row=>({...row,event:'task_done'}),shown).stdout,/\n运行日志里没有收尾记录（还没走到收尾，或记录是不带仓库编号和范围的旧格式）\n/);
+      // A row that is not this repository's closeout, or lacks what the closeout gate writes, is not one.
+      const without=key=>row=>{const {[key]:dropped,...rest}=row;return rest;};
+      for(const [name,change] of Object.entries({otherRepository:row=>({...row,repository_id:'another-repository'}),legacy:without('repository_id'),noScope:without('scope_features'),
+        scopeNotList:row=>({...row,scope_features:feature}),scopeWithoutFeature:row=>({...row,scope_features:['2.other']}),scopeEntry:row=>({...row,scope_features:[feature,7]}),
+        node:row=>({...row,node:'N5'}),workflow:row=>({...row,workflow:'cm-fix'}),schema:row=>({...row,schema_version:2}),runId:row=>({...row,run_id:'../x'}),noRun:without('run_id'),
+        noTask:without('task'),noFeature:without('feature'),packageDigest:row=>({...row,package_digest:'short'}),contextDigest:without('context_digest'),
+        syncId:row=>({...row,documentation_sync_id:'not an id'}),noSync:without('documentation_sync_id')}))
+        assert.deepEqual(withRow(change).closeouts,[],name);
+      // What the row says is passed on as it is: a wider scope, a required QA skipped by policy.
+      const wider=row=>({...row,scope_features:['0.first',feature],qa_skipped_by_policy:'external'});
+      assert.deepEqual(withRow(wider).closeouts,[{...closeout,scope:['0.first',feature],qaSkippedByPolicy:'external'}]);
+      assert.ok(withRow(wider,shown).stdout.includes(`覆盖功能 0.first、${feature}；必需 QA 按策略 external 未在本运行执行\n`));
+      // Every closeout is listed, in log order; which one still covers the latest work is the reader's comparison.
+      fs.writeFileSync(log,logged+JSON.stringify({...done[0],task:'T-001',package_digest:'f'.repeat(64)})+'\n');
+      try{assert.deepEqual(buildDeliveryManifest({specsDir,codeProject}).closeouts,[closeout,{...closeout,taskId:'T-001',packageDigest:'f'.repeat(64)}]);}
+      finally{fs.writeFileSync(log,logged);}
+      const told=shown();
+      assert.equal(told.status,0,told.stderr);assert.ok(told.stdout.includes(`已收尾的运行：${feature}/T-002（${last.runId}），覆盖功能 ${feature}\n`),told.stdout);
+      assert.doesNotMatch(told.stdout,/没有收尾记录/);
+    }
     // Read for another code root, the same deliveries were made elsewhere: none of their files counts there.
     const other=fs.mkdtempSync(path.join(root,'other-root-'));
     const elsewhere=buildDeliveryManifest({specsDir,codeProject:other});
@@ -123,6 +158,7 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     fs.appendFileSync(log,'{"not json\n');
     const unreadable=buildDeliveryManifest({specsDir,codeProject});
     assert.equal(unreadable.log,'unreadable');assert.deepEqual(unreadable.gaps,['run_log_unreadable','qa_unreadable']);
+    assert.deepEqual(unreadable.closeouts,[],'nothing is taken from a log that could not be read to its end');
     assert.deepEqual(unreadable.deliveries.map(delivery=>delivery.packages[0].qa.decision),['unreadable','unreadable']);
     const shown=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
     assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/清单不完整，不能当作全貌：运行日志读不了/);
@@ -130,7 +166,7 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     // The same with the log gone: with run stores present, "no log" is not "nothing happened".
     fs.rmSync(log);
     const missing=buildDeliveryManifest({specsDir,codeProject});
-    assert.equal(missing.log,'missing');assert.deepEqual(missing.gaps,['run_log_missing']);
+    assert.equal(missing.log,'missing');assert.deepEqual(missing.gaps,['run_log_missing']);assert.deepEqual(missing.closeouts,[]);
     assert.deepEqual(missing.deliveries.map(delivery=>delivery.packages[0].qa),[{decision:null,run:null},{decision:null,run:null}]);
     fs.writeFileSync(log,logged);
     // A handoff that cannot be read is a gap; one that changed or is missing is reported on its package.
@@ -219,7 +255,7 @@ test('an unfinished member is listed as an open run and its file is not reviewed
     const stopped=await open().handle({operation:'advance',requestId:'first'});
     assert.equal(stopped.code,'batch_parallel_member_unresolved',JSON.stringify(stopped));
     const manifest=buildDeliveryManifest({specsDir,codeProject});
-    assert.deepEqual(manifest.deliveries,[]);
+    assert.deepEqual(manifest.deliveries,[]);assert.deepEqual(manifest.closeouts,[],'a run that stopped midway has no closeout');
     const others=Object.fromEntries(manifest.otherRuns.map(run=>[run.taskId,[run.kind,run.state,run.code,run.superseded,run.where]]));
     // T-001 was merged (its worktree is gone); T-002 stopped in its worktree, which is still there.
     assert.deepEqual(others,{'T-001':['task','unreadable','root_missing',false,'elsewhere'],'T-002':['task','unknown','transport_incomplete',false,'elsewhere']});

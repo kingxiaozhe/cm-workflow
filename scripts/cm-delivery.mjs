@@ -12,7 +12,7 @@ import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--repository ID] [--json]
   只读：从运行存档列出已通过独立审查的交付、每个文件审过的内容摘要、未完成的运行与任务，
-  以及规格文件是否仍是批准时的内容。
+  规格文件是否仍是批准时的内容，以及运行日志里记下的收尾（run_done）。
   规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。
       cm-delivery.mjs run --specs DIR --code-project DIR [--repository ID] [--feature NAME] [--unresolved FILE]
   把一次交付请求转交给本机安装的交付增强包，并输出一行 JSON：extension 为 absent（没装）、
@@ -52,6 +52,10 @@ function lines(manifest){
     else if(pkg.qa.decision==='triggered'&&pkg.qa.run!=='passed')out.push(`QA 已触发但结果不是通过：${name}（${pkg.qa.run??'没有结果'}）`);
   }
   out.push(manifest.specs.approved?`规格文件与批准时一致（${manifest.specs.files.length} 个）`:'规格文件对不上批准记录（没批准、批准后被改过，或批准记录读不了、不带文件清单）');
+  for(const closeout of manifest.closeouts)
+    out.push(`已收尾的运行：${closeout.feature}/${closeout.taskId}（${closeout.runId}），覆盖功能 ${closeout.scope.join('、')}`
+      +(closeout.qaSkippedByPolicy?`；必需 QA 按策略 ${closeout.qaSkippedByPolicy} 未在本运行执行`:''));
+  if(!manifest.closeouts.length&&manifest.deliveries.length)out.push('运行日志里没有收尾记录（还没走到收尾，或记录是不带仓库编号和范围的旧格式）');
   if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>GAP_TEXT[code]??code).join('；')}`);
   return out;
 }
