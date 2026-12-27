@@ -118,11 +118,14 @@
 </div>
 <script>
 const $=id=>document.getElementById(id);
-// 整页只用它和 textContent 上屏：传入的字符串一律成为文本节点，磁盘内容里的 < 不会变成标签
+// 建节点用：传入的字符串一律成为文本节点，磁盘内容里的 < 不会变成标签。
+// METRICS 表另用 createElement、insertCell 和 new Option，写入的同样只是文本；整页不拼 HTML
 function el(tag,cls,...kids){const e=document.createElement(tag);if(cls)e.className=cls;e.append(...kids);return e}
 // 内容没变就不写，用户选中的文字不会被刷新清掉
 function setText(e,s){if(e.textContent!==s)e.textContent=s}
-async function txt(p){try{const r=await fetch(p+'?t='+Date.now());return r.ok?await r.text():null}catch{return null}}
+function setKids(e,...kids){const next=e.cloneNode(false);next.append(...kids);if(!next.isEqualNode(e))e.replaceChildren(...next.childNodes)}
+// 读不到返回 null；要单独认出「文件不存在」（404）的调用方传 missing
+async function txt(p,missing=null){try{const r=await fetch(p+'?t='+Date.now());return r.ok?await r.text():r.status===404?missing:null}catch{return null}}
 
 function parseTasks(md){
   const out=[];if(!md)return out;
@@ -140,17 +143,18 @@ async function renderStatus(){
   const pl=$('pipeline'),pb=$('pausebanner');
   if(!raw){pl.style.display='none';pb.style.display='none';return}
   let s;try{s=JSON.parse(raw)}catch{return}
+  if(s===null||typeof s!=='object'||Array.isArray(s))return; // null、数字、数组等不是状态，和坏 JSON 一样保留上次显示
   pl.style.display='block';
   const curIdx=NODES.findIndex(n=>n[0]===s.node);
-  $('nodes').replaceChildren(...NODES.flatMap((n,i)=>{
+  setKids($('nodes'),...NODES.flatMap((n,i)=>{
     const cls=s.state==='done'?'passed':(i===curIdx?'active':(i<curIdx||['N3','N4','N5','N6','N7'].includes(s.node)&&i<2?'passed':''));
     const node=el('span',`node ${cls}`,`${n[0]} ${n[1]}`);
     return i?[el('span','arrowc','▸'),node]:[node];
   }));
-  $('statusline').replaceChildren(...(s.state==='done'
+  setKids($('statusline'),...(s.state==='done'
     ?[`🎉 全部完成 · ${s.at||''}`]
     :['当前: ',el('b','',s.feature||'—'),' / ',el('b','',s.task||'—'),' / ',el('b','',s.node),` · ${s.detail||''} · ${s.at||''}`]));
-  if(s.state==='paused_for_human'){pb.style.display='block';pb.textContent=`⏸ 等待人工介入: ${s.detail||'请查看会话'}`}
+  if(s.state==='paused_for_human'){pb.style.display='block';setText(pb,`⏸ 等待人工介入: ${s.detail||'请查看会话'}`)}
   else pb.style.display='none';
 }
 
@@ -159,7 +163,8 @@ async function renderStatus(){
 const PAGE_SIZE=10;
 const COLS=['task','feature','start','end','rounds','blocked','qa','human','mode'];
 const NUM_COLS=['rounds','blocked','human'];
-const mx={rows:[],sort:null,dir:1,feature:'',q:'',page:1,optKey:null,bodyKey:null};
+// rows 为 null 表示没有 METRICS.md；排序、筛选、搜索词和页码不随它清掉
+const mx={rows:null,sort:null,dir:1,feature:'',q:'',page:1,optKey:null,bodyKey:null};
 const collator=new Intl.Collator('zh',{numeric:true});
 
 function sortRows(rows){
@@ -189,7 +194,8 @@ function renderFeatureOptions(){
   sel.value=mx.feature;
 }
 function renderMetrics(){
-  $('metrics-none').hidden=true;$('metrics-ui').hidden=false;
+  $('metrics-none').hidden=!!mx.rows;$('metrics-ui').hidden=!mx.rows;
+  if(!mx.rows)return;
   renderFeatureOptions();
   const q=mx.q.trim().toLowerCase();
   const hit=sortRows(mx.rows.filter(r=>(!mx.feature||r[1]===mx.feature)&&
@@ -269,20 +275,20 @@ async function load(){
         return el('div',`task ${cls}`,el('span','st',st),el('span','id',t.id),el('span','title',t.title+(t.changed?' 🔁':'')));
       })));
   }
-  $('features').replaceChildren(...(cards.length?cards:[el('div','empty','未发现编号 feature 目录')]));
+  setKids($('features'),...(cards.length?cards:[el('div','empty','未发现编号 feature 目录')]));
 
-  const met=await txt('./METRICS.md');
+  const met=await txt('./METRICS.md',false); // false：文件不存在；null：这次没读成
   let rows=[],human=0,firstPass=0;
   if(met){
     rows=[...met.matchAll(/^\|\s*(T-[A-Za-z0-9][A-Za-z0-9._-]*)\s*\|(.+)$/gm)].map(m=>[m[1],...m[2].split('|').map(s=>s.trim()).slice(0,8)]);
     for(const r of rows){human+=parseInt(r[7])||0;if((r[4]||'')==='1')firstPass++}
   }
-  if(met!==null){mx.rows=rows;renderMetrics()}
+  if(met!==null){mx.rows=met===false?null:rows;renderMetrics()}
   const lessons=await txt('./LESSONS.md');
   const ls=lessons?[...lessons.matchAll(/^## (.+)$/gm)].map(m=>m[1]):[];
-  $('lessons').replaceChildren(...(ls.length?ls.slice(-8).reverse():['尚无记录']).map(l=>el('li','',l)));
+  setKids($('lessons'),...(ls.length?ls.slice(-8).reverse():['尚无记录']).map(l=>el('li','',l)));
 
-  $('tiles').replaceChildren(...[
+  setKids($('tiles'),...[
     [`${done}/${total}`,'任务完成'],
     [rows.length?(human/rows.length).toFixed(1):'—','人工介入/任务'],
     [rows.length?Math.round(firstPass/rows.length*100)+'%':'—','一次通过率'],
