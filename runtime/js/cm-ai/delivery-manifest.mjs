@@ -17,6 +17,10 @@
 // the whole picture by itself; `otherRuns` is the other half.
 // `specs` says whether the spec files on disk are the ones the person approved, and
 // which files that approval covers; it is a fact beside the reviewed files, not a gap.
+// `closeouts` lists the runs the log records as closed out (run_done): which features a
+// closeout covered and the run and review package of the task it was recorded for. A run
+// that never reached its closeout simply has none. Whether a closeout still covers the
+// latest reviewed work is for the reader to compare against `deliveries`.
 // What it cannot see: a run directory without a state.json is not a run (other tools
 // keep their own directories beside the stores), and a log someone emptied or rewrote
 // reads as a log in which nothing happened.
@@ -32,7 +36,7 @@ import {approvedTaskGrammar} from '../spec-task-line.mjs';
 import {readParked} from '../autonomy.mjs';
 import {verifyApprovedManifest} from '../../../scripts/cm-spec-manifest.mjs';
 
-const RUN_ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const RUN_ID=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,HEX=/^[a-f0-9]{64}$/,SYNC_ID=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fail=(code,reason)=>{throw Object.assign(new Error(code),{code,reason});};
 const real=target=>{try{return fs.realpathSync(target);}catch{return null;}};
@@ -62,8 +66,8 @@ export function foldReviewedFiles(packages){
 export const appliedDeliveries=deliveries=>deliveries.filter(delivery=>delivery.via==='direct'&&!delivery.superseded);
 
 // Everything that keeps a manifest from being the whole picture, by name. QA results, a
-// fix run's closeout and the batch's merges are read from the run log, so with run
-// stores present a missing log hides as much as an unreadable one.
+// fix run's closeout, the batch's merges and the closeouts are read from the run log, so
+// with run stores present a missing log hides as much as an unreadable one.
 export function deliveryGaps({log,runCount,deliveries,otherRuns,unordered,features,parked}){
   const packages=deliveries.flatMap(delivery=>delivery.packages);
   return [log==='unreadable'&&'run_log_unreadable',log==='missing'&&runCount>0&&'run_log_missing',
@@ -156,21 +160,45 @@ function readRuns(specsRoot,repositoryId){
   return {runs:[...runs,...(repositoryId===null?[]:unidentified)],superseded,repositories:[...repositories].sort(),unidentified};
 }
 
-// Merges the batch recorded as verified for members that ran in their own worktree:
-// run id -> merge commit. Only rows naming this code project count. It tells where
-// such a member's work went; the log row is no review evidence by itself.
+// A closeout the log records for this repository: the run_done row the closeout gate
+// writes once documentation sync, the project's QA and the release of QA resources all
+// held (cm-ai-run-finalizer.mjs), with the fields completion-summary.mjs requires of it.
+// A row from before closeouts named their repository and scope fits no repository and is
+// not one; neither is a row with a field missing. Leaving a row out can only make a
+// reader see less closed out, never more.
+function closeoutOf(row,repositoryId){
+  const scope=row.scope_features;
+  if(typeof repositoryId!=='string'||row.event!=='run_done'||row.node!=='N8'||row.repository_id!==repositoryId)return null;
+  if(![row.run_id,row.task,row.feature].every(value=>typeof value==='string'&&value!=='')||!RUN_ID.test(row.run_id))return null;
+  if(![row.package_digest,row.context_digest].every(value=>typeof value==='string'&&HEX.test(value)))return null;
+  if(typeof row.documentation_sync_id!=='string'||!SYNC_ID.test(row.documentation_sync_id))return null;
+  if(!Array.isArray(scope)||!scope.every(name=>typeof name==='string'&&name!=='')||!scope.includes(row.feature))return null;
+  // The gate writes the policy name only when it skipped a required QA; any other value is not its row.
+  const skipped=row.qa_skipped_by_policy??null;
+  if(skipped!==null&&(typeof skipped!=='string'||skipped===''))return null;
+  return {runId:row.run_id,taskId:row.task,feature:row.feature,packageDigest:row.package_digest,scope:[...scope],qaSkippedByPolicy:skipped};
+}
+
+// What the run log records besides QA, read in one pass.
+// merges: the merges the batch recorded as verified for members that ran in their own
+// worktree, run id -> merge commit. Only rows naming this code project count. It tells
+// where such a member's work went; the log row is no review evidence by itself.
+// closeouts: closeoutOf for every row, in log order.
 // log: 'ok', 'missing' (no log file: nothing was ever logged) or 'unreadable'. QA
-// results, a fix run's closeout and these merges all come from the log, so an
-// unreadable log is a gap, never "nothing happened".
-function verifiedMerges(specsRoot,root,repositoryId){
-  const merges=new Map(),file=path.join(specsRoot,'运行日志.jsonl');
-  try{fs.lstatSync(file);}catch(error){return {merges,log:error.code==='ENOENT'?'missing':'unreadable'};}
+// results, a fix run's closeout, these merges and the closeouts all come from the log,
+// so an unreadable log is a gap, never "nothing happened".
+function logFacts(specsRoot,root,repositoryId){
+  const merges=new Map(),closeouts=[],file=path.join(specsRoot,'运行日志.jsonl');
+  try{fs.lstatSync(file);}catch(error){return {merges,closeouts,log:error.code==='ENOENT'?'missing':'unreadable'};}
   try{scanRows(file,row=>{
-    if(row?.schema_version!==1||row.workflow!=='cm-ai'||row.phase!=='batch_merge_verified'||row.repository_id!==repositoryId)return;
+    if(row?.schema_version!==1||row.workflow!=='cm-ai')return;
+    const closeout=closeoutOf(row,repositoryId);
+    if(closeout)closeouts.push(closeout);
+    if(row.phase!=='batch_merge_verified'||row.repository_id!==repositoryId)return;
     if(real(row.project_path??'')!==root||typeof row.identity?.runId!=='string'||!/^[a-f0-9]{40}$/.test(row.merge_commit??''))return;
     merges.set(row.identity.runId,row.merge_commit);
-  });}catch{return {merges:new Map(),log:'unreadable'};}
-  return {merges,log:'ok'};
+  });}catch{return {merges:new Map(),closeouts:[],log:'unreadable'};}
+  return {merges,closeouts,log:'ok'};
 }
 
 function featureState(specsRoot,tasksPath){
@@ -213,7 +241,7 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
     fail('delivery_repository_unknown',`规格目录里没有仓库编号 ${selected} 的运行；现有编号：${found.repositories.join('、')}`);
   // No readable repository at all: the stores that could not name theirs are still reported.
   const {runs,superseded}=selected===null?{runs:found.unidentified,superseded:new Set()}:readRuns(specsRoot,selected);
-  const {merges,log}=verifiedMerges(specsRoot,root,selected);
+  const {merges,closeouts,log}=logFacts(specsRoot,root,selected);
   const reviews=path.join(specsRoot,'.reviews');
   const deliveries=(selected===null?[]:reviewedDeliveriesIn({specsRoot,repositoryId:selected})).map(delivery=>{
     const via=delivery.root===root?'direct':'elsewhere';
@@ -242,5 +270,5 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
   return Object.freeze({version:1,specsDir:specsRoot,codeProject:root,repositoryId:selected,
     deliveries:listed,files,unordered,
     // Runs that are not a completed delivery: still open, stopped, replaced, or unreadable.
-    otherRuns,features,parked,specs:specApproval(specsRoot),log,gaps});
+    otherRuns,features,parked,specs:specApproval(specsRoot),closeouts,log,gaps});
 }
