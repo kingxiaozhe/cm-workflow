@@ -109,6 +109,10 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     // QA as the log recorded it for exactly these packages: skipped for the first task, run and passed for the last.
     assert.deepEqual(manifest.deliveries.map(delivery=>delivery.packages[0].qa),[{decision:'skipped',run:null},{decision:'triggered',run:'passed'}]);
     assert.equal(manifest.log,'ok');assert.deepEqual(manifest.gaps,[]);assert.deepEqual(manifest.parked,{tasks:[],unreadable:0});
+    // The spec files are still the approved ones: the two ticked tasks are the only bytes changed since approval.
+    const statusFile=path.join(specsDir,'.cm-specs-status'),approvedFiles=JSON.parse(fs.readFileSync(statusFile,'utf8')).specFiles.map(row=>row.path);
+    assert.ok(approvedFiles.includes(`${feature}/tasks.md`)&&approvedFiles.includes(`${feature}/requirements.md`));
+    assert.deepEqual(manifest.specs,{approved:true,files:approvedFiles});
     // Read for another code root, the same deliveries were made elsewhere: none of their files counts there.
     const other=fs.mkdtempSync(path.join(root,'other-root-'));
     const elsewhere=buildDeliveryManifest({specsDir,codeProject:other});
@@ -121,7 +125,8 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     assert.equal(unreadable.log,'unreadable');assert.deepEqual(unreadable.gaps,['run_log_unreadable','qa_unreadable']);
     assert.deepEqual(unreadable.deliveries.map(delivery=>delivery.packages[0].qa.decision),['unreadable','unreadable']);
     const shown=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
-    assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/清单不完整，不能当作全貌：运行日志读不了/);assert.match(shown.stdout,/QA 记录读不了：1\.work\/T-001/);
+    assert.equal(shown.status,0,shown.stderr);assert.match(shown.stdout,/清单不完整，不能当作全貌：运行日志读不了/);
+    assert.match(shown.stdout,new RegExp(`规格文件与批准时一致（${approvedFiles.length} 个）`));assert.match(shown.stdout,/QA 记录读不了：1\.work\/T-001/);
     // The same with the log gone: with run stores present, "no log" is not "nothing happened".
     fs.rmSync(log);
     const missing=buildDeliveryManifest({specsDir,codeProject});
@@ -136,6 +141,37 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
       assert.deepEqual(task(locked,'T-002').packages[0].handoff,{state:'unreadable'});assert.deepEqual(locked.gaps,['handoff_unreadable']);
       fs.chmodSync(sealed,0o600);
     }
+    // Spec files changed after approval, an approval that is gone, one that cannot be read and one
+    // never given are all "not approved"; none is a gap, and no file is named as covered.
+    const requirement=path.join(specsDir,feature,'requirements.md'),approvedBytes=fs.readFileSync(requirement),status=fs.readFileSync(statusFile);
+    const notApproved=()=>{
+      const read=buildDeliveryManifest({specsDir,codeProject});
+      assert.deepEqual(read.specs,{approved:false,files:[]});assert.deepEqual(read.gaps,[]);
+    };
+    fs.appendFileSync(requirement,'\n- [ ] [AC-99] 批准之后加的一条\n');notApproved();
+    const said=spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest','--specs',specsDir,'--code-project',codeProject],{encoding:'utf8'});
+    assert.equal(said.status,0,said.stderr);assert.match(said.stdout,/规格文件对不上批准记录（没批准、批准后被改过，或批准记录读不了、不带文件清单）/);assert.doesNotMatch(said.stdout,/规格文件与批准时一致/);
+    fs.writeFileSync(requirement,approvedBytes);
+    fs.rmSync(statusFile);notApproved();
+    fs.writeFileSync(statusFile,'{"status":"approved"');notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),status:'awaiting_review'}));notApproved();
+    // A record admission itself would refuse is no approval either, even with matching files:
+    // one that lives outside the specs directory, a malformed one, one naming other features,
+    // and an older one without a file manifest (it cannot say which files it covers).
+    const outside=path.join(root,'status-outside.json');
+    fs.writeFileSync(outside,status);fs.rmSync(statusFile);fs.symlinkSync(outside,statusFile);notApproved();
+    fs.rmSync(statusFile);
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),revisionDigest:'not-a-digest'}));notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),features:[...JSON.parse(status).features,'9.never-written']}));notApproved();
+    // Its test-case entries are part of the record: not a list, or naming a file that is not there.
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),testCases:'all'}));notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),testCases:[{path:`${feature}/test-cases.json`,sha256:'0'.repeat(64)}]}));notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),testCases:[]}));
+    assert.equal(buildDeliveryManifest({specsDir,codeProject}).specs.approved,true,'an empty list matches a feature without test cases');
+    const {specFiles,...legacy}=JSON.parse(status);
+    fs.writeFileSync(statusFile,JSON.stringify(legacy));notApproved();
+    fs.writeFileSync(statusFile,status);
+    assert.equal(buildDeliveryManifest({specsDir,codeProject}).specs.approved,true);
     // A task list that cannot be read is a gap too.
     const tasksFile=path.join(specsDir,feature,'tasks.md'),tasks=fs.readFileSync(tasksFile);
     fs.rmSync(tasksFile);
