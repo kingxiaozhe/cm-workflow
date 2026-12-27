@@ -134,6 +134,8 @@ node {CM_WORKFLOW_ROOT}/scripts/cm-workflow-config.mjs --project {代码项目�
 策略会实际投影到流程：`generate_cases` 控制自动补测试用例，`tests` 控制可选 QA
 类型，`auto_fix` 控制 QA 失败后的修复方式，`delivery` 选择 diff、本地 branch 或
 Draft MR。`draft-mr` 仍会在 push/MR 前询问一次明确授权，配置本身不是远端权限。
+如果你在本机另装了交付增强包，并给这个仓库写了授权记录，整轮收尾后会先交给它：核对全过就由它推送、
+开草稿合并申请（合并档还会合并），不再询问；没装、没授权或核对没过，和以前一样，不会替你推送。
 
 ## 第一次完整开发
 

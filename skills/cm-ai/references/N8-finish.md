@@ -37,7 +37,9 @@
 - `branch`：显式 stage N8 生成的文档/specs 文件，`git diff --cached --check` 后补一条
   `docs: sync CM workflow artifacts` 提交；确认工作树只剩开工前用户改动。停在本地分支。
 - `draft-mr`：先完成 branch 收口，再逐仓库展示 remote、branch、目标分支和将执行的 push/MR
-  命令，**取得本次明确授权**后才执行。GitHub 使用 `gh pr create --draft`，GitLab 使用
+  命令，**取得本次明确授权**后才执行。唯一的例外：JS 驱动的运行在 `run_done` 之后按
+  [delivery-handover](delivery-handover.md) 转交给本机的交付增强包，它在授权记录有效、核对全过时
+  做成的推送和合并申请不需要本条的授权；它没做成的仍照本条。GitHub 使用 `gh pr create --draft`，GitLab 使用
   `glab mr create --draft`；CLI/remote/权限缺失则 `BLOCKED` 并保留本地分支。push 与
   MR 各自成功后才写 `delivery/push`、`delivery/pull_request`，不得以配置代替授权或
   伪造远端结果。
@@ -91,6 +93,9 @@ staging/体验版验证。
 全局索引同时收口；然后报告 `运行日志.jsonl`、全局 run 文件路径与项目日志行数。
 提醒用户反馈问题时连同 METRICS.md 一起带回，只报告，不清理不截断。
 
+**授权交付**：`run_done` 写入后，按 [delivery-handover](delivery-handover.md)「什么时候调用」判断；条件全满足
+就转交一次，并把结果写进总结的 `🚚 交付` 行；不调用时这一行写原来的结果。
+
 **成本落盘（灰度门槛「单任务成本 < 人工工时」的数据源）**：如果当前 Codex/Claude 界面提供 usage 或会话费用，将总费用与总耗时写入 `{SPECS_DIR}/度量汇总.md`（`成本: ${x} / {N} 任务 ≈ ${x/N} 每任务`）；无法获得就标注 `成本: 未采集`，不许编造。
 
 ## 3.5 复盘提示
@@ -116,6 +121,7 @@ staging/体验版验证。
 📋 总任务: {完成数}/{总数}
 📝 文档同步: 已完成
 🔎 收尾核对: {按原结果附六行报告，或未完成原因/已关闭；不能据此代替 Review/QA}
+🚚 交付: {diff/branch 的本地结果 | 草稿合并申请 {URL} | 已合并 {提交号} | 没做成：{原因}}
 🚀 生产发布待决清单: 已编制，等待人工决策
 🔁 复盘: {按 3.5 的结果写一行}
 

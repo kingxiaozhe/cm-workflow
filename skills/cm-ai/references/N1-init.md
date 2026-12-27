@@ -110,7 +110,7 @@ Claude 结果标成 Codex 通过门禁。通道不可用不算代码 finding，�
 - `diff` → 串行执行，不安装提交 hook，不自动 commit/push/MR；N8 交付最终 diff。
 - `branch` / `draft-mr` → 使用任务级 commit。当前在 `main`/`master` 等保护分支时，
   基于当前 HEAD 创建 `cm/{首个feature}-{run短id}` 本地分支；已在非保护分支则沿用，
-  不覆盖或切走用户已有改动。`draft-mr` 的远端动作留到 N8 再取得明确授权。
+  不覆盖或切走用户已有改动。`draft-mr` 的远端动作留到 N8 再取得明确授权（例外见 N8 1.7）。
 
 **先按项目上下文合同读「版本控制」字段**（优先 `AGENTS.md`，兼容 `.claude/CLAUDE.md`；$cm-init 或 bootstrap 已确认并落盘）：
 

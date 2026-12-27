@@ -955,6 +955,40 @@ grep -Fq 'policies.generate_cases' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq 'DELIVERY_MODE=diff|branch|draft-mr' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'delivery/pull_request' "$ROOT/skills/cm-ai/references/N8-finish.md" ||
   fail "workflow policies are parsed but not consumed by their execution nodes"
+# The delivery hand-over is one reference with three callers; the command it names must exist and take
+# the option it tells the session to pass, and the log contract must know the event it tells it to write.
+handover="$ROOT/skills/cm-ai/references/delivery-handover.md"
+[ -f "$handover" ] && [ -f "$ROOT/scripts/cm-delivery.mjs" ] && [ -f "$ROOT/scripts/cm-log-event.py" ] &&
+  grep -Fq 'scripts/cm-delivery.mjs" run --specs "{SPECS_DIR}" --code-project "{CODE_PROJECT}" --unresolved' "$handover" &&
+  grep -Fq 'scripts/cm-log-event.py" --workflow cm-ai' "$handover" &&
+  grep -Fq '"diagnostic": true' "$handover" &&
+  grep -Fq '`pull_request`, `merge`' "$ROOT/runtime/logging.md" ||
+  fail "delivery hand-over reference, its commands or its log event is missing"
+run_flags="$(grep -F "run:[[" "$ROOT/scripts/cm-delivery.mjs" || true)"
+for option in --specs --code-project --unresolved --repository; do
+  case "$run_flags" in
+    *"'$option'"*) ;;
+    *) fail "cm-delivery.mjs run does not take $option, which the hand-over reference passes" ;;
+  esac
+done
+# Every answer the command can give has its row, and the rule for a stop while acting is there.
+for answer in absent unusable stopped interrupted ran shadow pr merged; do
+  grep -Fq "| \`$answer\` |" "$handover" || fail "delivery hand-over reference has no row for $answer"
+done
+[ "$(grep -c '^| `stopped` |' "$handover")" -eq 2 ] && grep -Fq '动手过程中停下' "$handover" && grep -Fq '读不出这一行 JSON' "$handover" &&
+  grep -Fq '这次调用没有动过远端' "$handover" ||
+  fail "delivery hand-over reference lost a branch for a stopped or unreadable result"
+# What may never be narrowed: the list covers the whole branch (every task's own handoff included), and a
+# person's word in the conversation outranks the grant.
+grep -Fq '这条分支要交付的全部任务' "$handover" && grep -Fq -- '-handoff.json' "$handover" &&
+  grep -Fq '用户当面的' "$handover" ||
+  fail "delivery hand-over reference narrowed the unresolved list or dropped the person's own word"
+# Its callers: the exception in N8 1.7 and the call after run_done, the standing-authorization exception and
+# the closing report of the JS host, and the configuration contract.
+[ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/N8-finish.md")" -ge 2 ] &&
+  [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/js-host.md")" -ge 2 ] &&
+  grep -Fq 'delivery-handover' "$ROOT/runtime/workflow-config.md" ||
+  fail "a caller no longer points to the delivery hand-over reference"
 grep -Fq 'cm-spec-manifest.py' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq -- '--status-file' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'specFiles' "$ROOT/runtime/test-contract.md" ||

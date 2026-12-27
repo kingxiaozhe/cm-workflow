@@ -99,9 +99,9 @@ opens, ends or re-points a run, and default run selection ignores it.
 | role routing | `decision` | `phase: route`; role, adapter, requested_model, source, purpose, route_state |
 | managed model-call claim | `model_call` | `claimed`; unique call_id and complete safe route identity, atomically written before HTTP |
 | observed model call | `model_usage` | `complete`; the same route identity, usage_state, outcome, and verified counts when available |
-| Git delivery | `delivery` | `commit`, `push`, `pull_request`; identifiers only after success |
+| Git delivery | `delivery` | `commit`, `push`, `pull_request`, `merge`; identifiers only after success. Rows for what a delivery extension did (`delivery-handover.md`) name the run with `--run-id` and carry `diagnostic: true`, so one written after `run_done` does not reopen the run |
 
-Do not invent `push` or `pull_request` events before the remote side effect
+Do not invent `push`, `pull_request` or `merge` events before the remote side effect
 succeeds. External Expert `dispatch` records the observed dispatch state, not
 mere intent. `LOCAL` selected without AUTO or an explicit External Expert
 invocation does not need an event.

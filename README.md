@@ -481,7 +481,7 @@ $cm-ai ~/projects/my-app-specs ~/code/my-app
 
 JS 运行器按 N1–N8 管理初始化、Feature、开发、审查、任务完成、QA、上下文重载和收尾。任务完成与整轮运行完成分别检查；必需 QA 或文档核验未通过时，不能宣布整轮交付完成。
 
-交付策略可以是本地 `diff`、本地 `branch` 或 `draft-mr`。实际 Git 操作仍受宿主能力和当前授权约束；配置 `draft-mr` 本身不会授予 push 或创建 PR/MR 的权限。生产发布保留人工确认。
+交付策略可以是本地 `diff`、本地 `branch` 或 `draft-mr`。实际 Git 操作仍受宿主能力和当前授权约束；配置 `draft-mr` 本身不会授予 push 或创建 PR/MR 的权限；本机装了交付增强包、有授权记录且核对全过时，整轮收尾后由它推送并开草稿合并申请，授权到合并档才合并（`skills/cm-ai/references/delivery-handover.md`）。生产发布保留人工确认。
 
 ## 测试已有功能
 
