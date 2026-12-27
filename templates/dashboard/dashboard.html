@@ -30,6 +30,8 @@
   .current .st{color:var(--warn);font-weight:700}
   .dropped{color:var(--drop);opacity:.7}.dropped .title{text-decoration:line-through}
   .pct{font-family:var(--num);font-size:12px;color:var(--muted)}
+  /* 磁盘来的长串可能不带空格，必须能在任意处折行，否则窄屏会被撑宽 */
+  #statusline,#pausebanner,.fhead h2,.task .id,.task .title,#lessons li{overflow-wrap:anywhere}
   table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:8px;font-size:12.5px}
   th,td{text-align:left;padding:7px 12px;border-bottom:1px solid var(--line)}
   th{color:var(--muted);font-weight:600}
@@ -116,6 +118,10 @@
 </div>
 <script>
 const $=id=>document.getElementById(id);
+// 整页只用它和 textContent 上屏：传入的字符串一律成为文本节点，磁盘内容里的 < 不会变成标签
+function el(tag,cls,...kids){const e=document.createElement(tag);if(cls)e.className=cls;e.append(...kids);return e}
+// 内容没变就不写，用户选中的文字不会被刷新清掉
+function setText(e,s){if(e.textContent!==s)e.textContent=s}
 async function txt(p){try{const r=await fetch(p+'?t='+Date.now());return r.ok?await r.text():null}catch{return null}}
 
 function parseTasks(md){
@@ -136,19 +142,20 @@ async function renderStatus(){
   let s;try{s=JSON.parse(raw)}catch{return}
   pl.style.display='block';
   const curIdx=NODES.findIndex(n=>n[0]===s.node);
-  $('nodes').innerHTML=NODES.map((n,i)=>{
+  $('nodes').replaceChildren(...NODES.flatMap((n,i)=>{
     const cls=s.state==='done'?'passed':(i===curIdx?'active':(i<curIdx||['N3','N4','N5','N6','N7'].includes(s.node)&&i<2?'passed':''));
-    return `<span class="node ${cls}">${n[0]} ${n[1]}</span>`;
-  }).join('<span class="arrowc">▸</span>');
-  $('statusline').innerHTML=s.state==='done'
-    ?`🎉 全部完成 · ${s.at||''}`
-    :`当前: <b>${s.feature||'—'}</b> / <b>${s.task||'—'}</b> / <b>${s.node}</b> · ${s.detail||''} · ${s.at||''}`;
+    const node=el('span',`node ${cls}`,`${n[0]} ${n[1]}`);
+    return i?[el('span','arrowc','▸'),node]:[node];
+  }));
+  $('statusline').replaceChildren(...(s.state==='done'
+    ?[`🎉 全部完成 · ${s.at||''}`]
+    :['当前: ',el('b','',s.feature||'—'),' / ',el('b','',s.task||'—'),' / ',el('b','',s.node),` · ${s.detail||''} · ${s.at||''}`]));
   if(s.state==='paused_for_human'){pb.style.display='block';pb.textContent=`⏸ 等待人工介入: ${s.detail||'请查看会话'}`}
   else pb.style.display='none';
 }
 
 /* METRICS 表。控件和表头是静态节点，刷新只更新 mx.rows 再重画数据行，
-   所以焦点、光标和筛选状态不受 2 秒刷新影响。内容一律走 textContent，不拼 HTML。 */
+   所以焦点、光标和筛选状态不受 2 秒刷新影响。内容一律走 textContent。 */
 const PAGE_SIZE=10;
 const COLS=['task','feature','start','end','rounds','blocked','qa','human','mode'];
 const NUM_COLS=['rounds','blocked','human'];
@@ -188,7 +195,8 @@ function renderMetrics(){
   const hit=sortRows(mx.rows.filter(r=>(!mx.feature||r[1]===mx.feature)&&
     (!q||[r[0],r[6]].some(c=>(c||'').toLowerCase().includes(q)))));
   const pages=Math.ceil(hit.length/PAGE_SIZE);
-  mx.page=Math.max(1,Math.min(mx.page,pages));
+  // 一页都没有时不动页码：刷新可能正好读到空文件，数据回来后要停在原来那页
+  if(pages)mx.page=Math.max(1,Math.min(mx.page,pages));
   const view=hit.slice((mx.page-1)*PAGE_SIZE,mx.page*PAGE_SIZE);
 
   // 内容没变就不动 DOM，用户选中的文字不会被刷新清掉
@@ -207,10 +215,10 @@ function renderMetrics(){
     else th.removeAttribute('aria-sort');
     th.querySelector('.sortmark').textContent=on?(mx.dir>0?'▲':'▼'):'';
   }
-  const info=`第 ${pages?mx.page:0} / ${pages} 页 · 共 ${hit.length} 条`;
-  if($('metrics-pageinfo').textContent!==info)$('metrics-pageinfo').textContent=info;
+  setText($('metrics-pageinfo'),`第 ${pages?mx.page:0} / ${pages} 页 · 共 ${hit.length} 条`);
+  setText($('metrics-empty'),mx.rows.length?'没有符合条件的记录':'METRICS.md 里还没有任务记录');
   $('metrics-empty').hidden=hit.length>0;
-  $('metrics-prev').disabled=mx.page<=1;
+  $('metrics-prev').disabled=!pages||mx.page<=1;
   $('metrics-next').disabled=mx.page>=pages;
 }
 function toggleSort(col){
@@ -243,7 +251,7 @@ async function load(){
   const idx=await txt('./');if(!idx){$('meta').textContent='无法读取 specs 目录';return}
   const dirs=[...new Set([...idx.matchAll(/href="(\d+\.[^"\/]+)\//g)].map(m=>decodeURIComponent(m[1])))]
     .sort((a,b)=>parseInt(a)-parseInt(b));
-  let total=0,done=0,fh='';
+  let total=0,done=0;const cards=[];
   for(const d of dirs){
     const tasks=parseTasks(await txt(`./${d}/tasks.md`));
     const act=tasks.filter(t=>!t.dropped);
@@ -251,15 +259,17 @@ async function load(){
     total+=act.length;done+=dn;
     const cur=act.find(t=>!t.done);
     const pct=act.length?Math.round(dn/act.length*100):0;
-    fh+=`<div class="feature"><div class="fhead"><h2>📂 ${d}</h2><span class="pct">${dn}/${act.length} · ${pct}%</span></div>
-      <div class="bar"><i style="width:${pct}%"></i></div>`+
-      tasks.map(t=>{
+    const fill=el('i');fill.style.width=`${pct}%`;
+    cards.push(el('div','feature',
+      el('div','fhead',el('h2','',`📂 ${d}`),el('span','pct',`${dn}/${act.length} · ${pct}%`)),
+      el('div','bar',fill),
+      ...tasks.map(t=>{
         const cls=t.dropped?'dropped':t.done?'done':(t===cur?'current':'');
         const st=t.dropped?'🚫':t.done?'✅':(t===cur?'▶':'⬜');
-        return `<div class="task ${cls}"><span class="st">${st}</span><span class="id">${t.id}</span><span class="title">${t.title}${t.changed?' 🔁':''}</span></div>`;
-      }).join('')+`</div>`;
+        return el('div',`task ${cls}`,el('span','st',st),el('span','id',t.id),el('span','title',t.title+(t.changed?' 🔁':'')));
+      })));
   }
-  $('features').innerHTML=fh||'<div class="empty">未发现编号 feature 目录</div>';
+  $('features').replaceChildren(...(cards.length?cards:[el('div','empty','未发现编号 feature 目录')]));
 
   const met=await txt('./METRICS.md');
   let rows=[],human=0,firstPass=0;
@@ -270,13 +280,14 @@ async function load(){
   if(met!==null){mx.rows=rows;renderMetrics()}
   const lessons=await txt('./LESSONS.md');
   const ls=lessons?[...lessons.matchAll(/^## (.+)$/gm)].map(m=>m[1]):[];
-  $('lessons').innerHTML=ls.length?ls.slice(-8).reverse().map(l=>`<li>${l}</li>`).join(''):'<li>尚无记录</li>';
+  $('lessons').replaceChildren(...(ls.length?ls.slice(-8).reverse():['尚无记录']).map(l=>el('li','',l)));
 
-  $('tiles').innerHTML=`
-    <div class="tile"><b>${done}/${total}</b><span>任务完成</span></div>
-    <div class="tile"><b>${rows.length?(human/rows.length).toFixed(1):'—'}</b><span>人工介入/任务</span></div>
-    <div class="tile"><b>${rows.length?Math.round(firstPass/rows.length*100)+'%':'—'}</b><span>一次通过率</span></div>
-    <div class="tile"><b>${ls.length}</b><span>LESSONS 条目</span></div>`;
+  $('tiles').replaceChildren(...[
+    [`${done}/${total}`,'任务完成'],
+    [rows.length?(human/rows.length).toFixed(1):'—','人工介入/任务'],
+    [rows.length?Math.round(firstPass/rows.length*100)+'%':'—','一次通过率'],
+    [ls.length,'LESSONS 条目'],
+  ].map(([v,name])=>el('div','tile',el('b','',v),el('span','',name))));
   $('meta').textContent=`数据源: specs 落盘文件 · 只读 · ${new Date().toLocaleTimeString()} 刷新`;
   $('dot').style.color='var(--accent)';
 }
