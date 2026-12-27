@@ -38,6 +38,23 @@
   h3{font-size:14px;margin:24px 0 10px}
   #lessons li{font-size:13px;color:var(--muted);margin:4px 0}
   .empty{color:var(--muted);padding:30px;text-align:center}
+  /* METRICS 表：工具条 / 排序表头 / 分页 */
+  .mbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px;font-size:12.5px;color:var(--muted)}
+  .mbar label{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%}
+  .mbar select,.mbar input,.mbar button{font:inherit;color:var(--ink);background:var(--card);
+    border:1px solid var(--line);border-radius:6px;padding:5px 10px;min-width:0;max-width:100%}
+  .mbar input{width:220px}
+  .mbar button{cursor:pointer}
+  .mbar button:disabled{cursor:not-allowed;opacity:.45}
+  .mpager{justify-content:flex-end;margin:10px 0 0}
+  .mscroll{overflow-x:auto}
+  #metrics-table{min-width:860px}
+  #metrics-table th{white-space:nowrap}
+  #metrics-table th[data-sortable]{cursor:pointer;user-select:none}
+  #metrics-table th[data-sortable]:hover,#metrics-table th[aria-sort]{color:var(--accent)}
+  .mbar :focus-visible,#metrics-table th:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .sortmark{display:inline-block;width:1em;margin-left:3px;text-align:center;font-size:10px}
+  .sortmark:empty::before{content:"↕";opacity:.45}
   /* 状态机横条 */
   #pipeline{display:none;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:16px 0}
   #statusline{font-size:13px;margin-bottom:10px}
@@ -66,7 +83,34 @@
   <div class="tiles" id="tiles"></div>
   <div id="features"><div class="empty">正在读取 specs…（确认由 serve.sh 启动且 specs 目录下有编号 feature）</div></div>
   <h3>📊 METRICS（每任务度量）</h3>
-  <div id="metrics"><div class="empty">尚无 METRICS.md——执行到第一个 N5 后出现</div></div>
+  <div id="metrics">
+    <div class="empty" id="metrics-none">尚无 METRICS.md——执行到第一个 N5 后出现</div>
+    <div id="metrics-ui" hidden>
+      <div class="mbar">
+        <label>Feature <select id="metrics-feature" autocomplete="off"><option value="">全部</option></select></label>
+        <label>搜索 <input id="metrics-search" type="text" placeholder="任务编号或 QA 文字" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="mscroll">
+        <table id="metrics-table"><thead><tr>
+          <th scope="col" data-col="task" data-sortable="1" tabindex="0">任务<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="feature" data-sortable="1" tabindex="0">Feature<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="start" data-sortable="1" tabindex="0">开始<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="end" data-sortable="1" tabindex="0">结束<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="rounds" data-sortable="1" tabindex="0">审查轮<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="blocked" data-sortable="1" tabindex="0">独立审查拦截<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="qa">QA</th>
+          <th scope="col" data-col="human" data-sortable="1" tabindex="0">人工介入<span class="sortmark" aria-hidden="true"></span></th>
+          <th scope="col" data-col="mode">执行方式</th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+      <div class="empty" id="metrics-empty" hidden>没有符合条件的记录</div>
+      <div class="mbar mpager">
+        <button type="button" id="metrics-prev" disabled>上一页</button>
+        <span id="metrics-pageinfo" role="status">第 0 / 0 页 · 共 0 条</span>
+        <button type="button" id="metrics-next" disabled>下一页</button>
+      </div>
+    </div>
+  </div>
   <h3>📝 LESSONS（经验库）</h3>
   <ul id="lessons"><li>尚无记录</li></ul>
 </div>
@@ -102,6 +146,98 @@ async function renderStatus(){
   if(s.state==='paused_for_human'){pb.style.display='block';pb.textContent=`⏸ 等待人工介入: ${s.detail||'请查看会话'}`}
   else pb.style.display='none';
 }
+
+/* METRICS 表。控件和表头是静态节点，刷新只更新 mx.rows 再重画数据行，
+   所以焦点、光标和筛选状态不受 2 秒刷新影响。内容一律走 textContent，不拼 HTML。 */
+const PAGE_SIZE=10;
+const COLS=['task','feature','start','end','rounds','blocked','qa','human','mode'];
+const NUM_COLS=['rounds','blocked','human'];
+const mx={rows:[],sort:null,dir:1,feature:'',q:'',page:1,optKey:null,bodyKey:null};
+const collator=new Intl.Collator('zh',{numeric:true});
+
+function sortRows(rows){
+  if(!mx.sort)return rows;
+  const i=COLS.indexOf(mx.sort),num=NUM_COLS.includes(mx.sort);
+  const key=r=>{
+    const c=r[i]||'';
+    if(!num)return c||null;
+    const m=c.match(/^[+-]?\d+(\.\d+)?/);
+    return m?Number(m[0]):null;
+  };
+  // 没有可比值的行不论升降都排最后；相同值保持原始顺序（sort 是稳定的）
+  return rows.map(r=>({r,k:key(r)})).sort((a,b)=>{
+    if(a.k===null||b.k===null)return (a.k===null)-(b.k===null);
+    return mx.dir*(num?a.k-b.k:collator.compare(a.k,b.k));
+  }).map(x=>x.r);
+}
+function renderFeatureOptions(){
+  const fs=[...new Set(mx.rows.map(r=>r[1]).filter(Boolean))];
+  // 选中的 Feature 暂时从数据里消失时仍留着它，否则下拉框显示会和实际筛选对不上
+  if(mx.feature&&!fs.includes(mx.feature))fs.push(mx.feature);
+  const key=JSON.stringify(fs);
+  if(key===mx.optKey)return;
+  mx.optKey=key;
+  const sel=$('metrics-feature');
+  sel.replaceChildren(new Option('全部',''),...fs.map(f=>new Option(f,f)));
+  sel.value=mx.feature;
+}
+function renderMetrics(){
+  $('metrics-none').hidden=true;$('metrics-ui').hidden=false;
+  renderFeatureOptions();
+  const q=mx.q.trim().toLowerCase();
+  const hit=sortRows(mx.rows.filter(r=>(!mx.feature||r[1]===mx.feature)&&
+    (!q||[r[0],r[6]].some(c=>(c||'').toLowerCase().includes(q)))));
+  const pages=Math.ceil(hit.length/PAGE_SIZE);
+  mx.page=Math.max(1,Math.min(mx.page,pages));
+  const view=hit.slice((mx.page-1)*PAGE_SIZE,mx.page*PAGE_SIZE);
+
+  // 内容没变就不动 DOM，用户选中的文字不会被刷新清掉
+  const key=JSON.stringify(view);
+  if(key!==mx.bodyKey){
+    mx.bodyKey=key;
+    document.querySelector('#metrics-table tbody').replaceChildren(...view.map(r=>{
+      const tr=document.createElement('tr');
+      COLS.forEach((_,i)=>{tr.insertCell().textContent=r[i]||''});
+      return tr;
+    }));
+  }
+  for(const th of document.querySelectorAll('#metrics-table th[data-sortable]')){
+    const on=th.dataset.col===mx.sort;
+    if(on)th.setAttribute('aria-sort',mx.dir>0?'ascending':'descending');
+    else th.removeAttribute('aria-sort');
+    th.querySelector('.sortmark').textContent=on?(mx.dir>0?'▲':'▼'):'';
+  }
+  const info=`第 ${pages?mx.page:0} / ${pages} 页 · 共 ${hit.length} 条`;
+  if($('metrics-pageinfo').textContent!==info)$('metrics-pageinfo').textContent=info;
+  $('metrics-empty').hidden=hit.length>0;
+  $('metrics-prev').disabled=mx.page<=1;
+  $('metrics-next').disabled=mx.page>=pages;
+}
+function toggleSort(col){
+  if(mx.sort!==col){mx.sort=col;mx.dir=1}
+  else if(mx.dir>0)mx.dir=-1;
+  else{mx.sort=null;mx.dir=1}
+  renderMetrics();
+}
+for(const th of document.querySelectorAll('#metrics-table th[data-sortable]')){
+  th.addEventListener('click',()=>toggleSort(th.dataset.col));
+  th.addEventListener('keydown',e=>{
+    if(e.key!=='Enter'&&e.key!==' ')return;
+    e.preventDefault();
+    if(!e.repeat)toggleSort(th.dataset.col);
+  });
+}
+$('metrics-feature').addEventListener('change',e=>{mx.feature=e.target.value;mx.page=1;renderMetrics()});
+function onSearch(e){
+  if(e.isComposing)return; // 拼音还没选字时先不筛，选完由 compositionend 触发
+  if(e.target.value===mx.q)return;
+  mx.q=e.target.value;mx.page=1;renderMetrics();
+}
+$('metrics-search').addEventListener('input',onSearch);
+$('metrics-search').addEventListener('compositionend',onSearch);
+$('metrics-prev').addEventListener('click',()=>{mx.page--;renderMetrics()});
+$('metrics-next').addEventListener('click',()=>{mx.page++;renderMetrics()});
+
 async function load(){
   renderStatus();
   const idx=await txt('./');if(!idx){$('meta').textContent='无法读取 specs 目录';return}
@@ -130,11 +266,8 @@ async function load(){
   if(met){
     rows=[...met.matchAll(/^\|\s*(T-[A-Za-z0-9][A-Za-z0-9._-]*)\s*\|(.+)$/gm)].map(m=>[m[1],...m[2].split('|').map(s=>s.trim()).slice(0,8)]);
     for(const r of rows){human+=parseInt(r[7])||0;if((r[4]||'')==='1')firstPass++}
-    if(rows.length){
-      $('metrics').innerHTML='<table><tr><th>任务</th><th>Feature</th><th>开始</th><th>结束</th><th>审查轮</th><th>独立审查拦截</th><th>QA</th><th>人工介入</th><th>执行方式</th></tr>'+
-        rows.map(r=>'<tr>'+r.map(c=>`<td>${c}</td>`).join('')+'</tr>').join('')+'</table>';
-    }
   }
+  if(met!==null){mx.rows=rows;renderMetrics()}
   const lessons=await txt('./LESSONS.md');
   const ls=lessons?[...lessons.matchAll(/^## (.+)$/gm)].map(m=>m[1]):[];
   $('lessons').innerHTML=ls.length?ls.slice(-8).reverse().map(l=>`<li>${l}</li>`).join(''):'<li>尚无记录</li>';
