@@ -93,7 +93,7 @@ staging/体验版验证。
 全局索引同时收口；然后报告 `运行日志.jsonl`、全局 run 文件路径与项目日志行数。
 提醒用户反馈问题时连同 METRICS.md 一起带回，只报告，不清理不截断。
 
-**授权交付**：`run_done` 写入后，按 [delivery-handover](delivery-handover.md)「什么时候调用」判断；四条都满足
+**授权交付**：`run_done` 写入后，按 [delivery-handover](delivery-handover.md)「什么时候调用」判断；条件全满足
 就转交一次，并把结果写进总结的 `🚚 交付` 行；不调用时这一行写原来的结果。
 
 **成本落盘（灰度门槛「单任务成本 < 人工工时」的数据源）**：如果当前 Codex/Claude 界面提供 usage 或会话费用，将总费用与总耗时写入 `{SPECS_DIR}/度量汇总.md`（`成本: ${x} / {N} 任务 ≈ ${x/N} 每任务`）；无法获得就标注 `成本: 未采集`，不许编造。
