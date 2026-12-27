@@ -10,14 +10,16 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
 import {buildDeliveryManifest,foldReviewedFiles,appliedDeliveries,deliveryGaps} from '../runtime/js/cm-ai/delivery-manifest.mjs';
+import {GAP_TEXT} from './cm-delivery.mjs';
 import {batchTaskRunId} from './cm-ai-batch-run.mjs';
 import {openControlRun} from './cm-ai-run.mjs';
 import {batchSegment} from '../runtime/js/cm-ai/batch-location.mjs';
 import {parkTask} from '../runtime/js/autonomy.mjs';
 import os from 'node:os';
 
-// Parked-task records are read from the CM home: never the developer's own when this file is run directly.
-process.env.CM_WORKFLOW_HOME??=fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-test-home-'));
+// Parked-task records are read from the CM home: always a fresh one here, never the developer's own.
+process.env.CM_WORKFLOW_HOME=fs.mkdtempSync(path.join(os.tmpdir(),'cm-delivery-test-home-'));
+process.on('exit',()=>fs.rmSync(process.env.CM_WORKFLOW_HOME,{recursive:true,force:true}));
 const sha=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const scenario=(mode,exercise,options={})=>batchFixture(mode,{...options,setupFixture:{config:{version:1,copy:[],setup:[],timeoutSeconds:600},exercise}});
 async function finish(open){
@@ -75,6 +77,8 @@ test('every kind of thing that could not be read is a named gap; nothing unreada
     qa_unreadable:{deliveries:[{packages:[pkg({state:'ok'},'unreadable')]}]},features_unreadable:{features:[{feature:'1.work',error:'tasks_unreadable'}]},
     parked_unreadable:{parked:{tasks:[],unreadable:1}}};
   for(const [code,change] of Object.entries(cases))assert.deepEqual(deliveryGaps({...clean,...change}),[code],code);
+  // The text output has a sentence for exactly these codes.
+  assert.deepEqual(Object.keys(GAP_TEXT).sort(),Object.keys(cases).sort());
   // No run store and no log is simply a project nothing ran in; a changed or missing handoff is a fact of its package, not an unread one.
   assert.deepEqual(deliveryGaps({...clean,log:'missing',runCount:0}),[]);
   assert.deepEqual(deliveryGaps({...clean,deliveries:[{packages:[pkg({state:'changed'},'skipped'),pkg({state:'missing'},'triggered')]}]}),[]);

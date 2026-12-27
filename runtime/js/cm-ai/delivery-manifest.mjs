@@ -9,6 +9,12 @@
 // in `files` may show an earlier review than the latest work on it), and a reader that
 // needs the whole picture has to stop. `features` covers only features that have a run
 // here; it is not the completion of the whole specs root.
+// One case is listed but is no gap: a cm-fix run counts through its owner's closeout
+// (the run log rows, METRICS.md and its fixes/ record). When that evidence is missing,
+// unreadable or altered, the owner itself no longer calls the run completed, which is
+// indistinguishable from a fix that never finished: it shows in `otherRuns` as
+// `fix_not_delivered` and `files` keeps the earlier review. So `gaps` being empty is not
+// the whole picture by itself; `otherRuns` is the other half.
 // What it cannot see: a run directory without a state.json is not a run (other tools
 // keep their own directories beside the stores), and a log someone emptied or rewrote
 // reads as a log in which nothing happened.

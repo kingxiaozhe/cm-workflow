@@ -8,6 +8,12 @@ const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--
   只读：从运行存档列出已通过独立审查的交付、每个文件审过的内容摘要、未完成的运行与任务。
   规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。`;
 
+// One sentence per gap code of deliveryGaps; a code without a sentence is printed as the code.
+export const GAP_TEXT=Object.freeze({run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',
+  run_log_missing:'有运行存档却没有运行日志（QA 结果、修复运行的收尾、批次合并记录都来自它）',runs_unreadable:'有运行的存档读不了',
+  handoff_unreadable:'有交接文件读不了',qa_unreadable:'有 QA 记录读不了',
+  packages_unordered:'有审查包没有审查时间',features_unreadable:'有功能的任务清单读不了',parked_unreadable:'有搁置记录读不了'});
+
 function lines(manifest){
   const out=[`交付清单（只读）：${manifest.codeProject}`,`仓库编号：${manifest.repositoryId??(manifest.otherRuns.length?'（读不出来）':'（没有运行记录）')}`,
     `已审交付 ${manifest.deliveries.length} 个，审过的文件 ${manifest.files.length} 个`];
@@ -17,6 +23,7 @@ function lines(manifest){
   if(manifest.unordered.length)out.push(`没有审查时间、未计入文件清单的审查包 ${manifest.unordered.length} 个`);
   for(const run of manifest.otherRuns)
     out.push(`未完成或未计入的运行：${run.taskId??run.runId} ${run.state}${run.code?`/${run.code}`:''}${run.superseded?'（已被取代）':''}`
+      +(run.state==='fix_not_delivered'?'（修复运行没有回放到完成的收尾：还没做完，或它的收尾记录读不了、被改过）':'')
       +(run.code==='root_missing'?`（它的工作区已删除，存档无法回放${run.mergedByBatch?`；批次记录它已合并为 ${run.mergedByBatch.slice(0,12)}`:''}）`:''));
   for(const feature of manifest.features)
     out.push(feature.error?`功能 ${feature.feature}：任务清单读不了（${feature.error}）`
@@ -31,11 +38,7 @@ function lines(manifest){
     if(pkg.qa.decision==='unreadable')out.push(`QA 记录读不了：${name}`);
     else if(pkg.qa.decision==='triggered'&&pkg.qa.run!=='passed')out.push(`QA 已触发但结果不是通过：${name}（${pkg.qa.run??'没有结果'}）`);
   }
-  const gaps={run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',
-    run_log_missing:'有运行存档却没有运行日志（QA 结果、修复运行的收尾、批次合并记录都来自它）',runs_unreadable:'有运行的存档读不了',
-    handoff_unreadable:'有交接文件读不了',qa_unreadable:'有 QA 记录读不了',
-    packages_unordered:'有审查包没有审查时间',features_unreadable:'有功能的任务清单读不了',parked_unreadable:'有搁置记录读不了'};
-  if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>gaps[code]).join('；')}`);
+  if(manifest.gaps.length)out.push(`清单不完整，不能当作全貌：${manifest.gaps.map(code=>GAP_TEXT[code]??code).join('；')}`);
   return out;
 }
 

@@ -21,6 +21,8 @@ import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {completedReviewedDeliveries} from '../runtime/js/cm-ai/reviewed-deliveries.mjs';
 import {buildDeliveryManifest} from '../runtime/js/cm-ai/delivery-manifest.mjs';
 import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 
 const isolated=fs.mkdtempSync(path.join(os.tmpdir(),'cm-fix-run-delivery-'));
 const saved={CM_WORKFLOW_HOME:process.env.CM_WORKFLOW_HOME,CM_WORKFLOW_LOG_HOME:process.env.CM_WORKFLOW_LOG_HOME};
@@ -137,6 +139,19 @@ test('a completed, independently reviewed cm-fix run is a later reviewed deliver
   assert.deepEqual(damaged.otherRuns.map(run=>[run.runId,run.kind,run.state]),[['story-fix','fix','fix_not_delivered']]);
   assert.equal(damaged.files[0].runId,identity.runId);assert.deepEqual(damaged.gaps,['run_log_unreadable','qa_unreadable']);
   fs.writeFileSync(log,logged);
+  // Its closeout also rests on METRICS.md and its fixes/ record. Without one the owner no longer calls the run
+  // completed, which reads exactly like a fix that never finished: an open run, said so in the text, and no gap.
+  // A fresh process each time: the delivery cache follows the journal and the log, not these files.
+  const cli=(...flags)=>spawnSync(process.execPath,[fileURLToPath(new URL('./cm-delivery.mjs',import.meta.url)),'manifest',
+    '--specs',specsDir,'--code-project',codeProject,...flags],{encoding:'utf8'});
+  const metrics=path.join(specsDir,'METRICS.md'),kept=fs.readFileSync(metrics);
+  fs.rmSync(metrics);
+  const lost=JSON.parse(cli('--json').stdout);
+  assert.deepEqual(lost.otherRuns.map(run=>[run.runId,run.state,run.where]),[['story-fix','fix_not_delivered','here']]);
+  assert.equal(lost.files[0].runId,identity.runId);assert.deepEqual(lost.gaps,[]);
+  assert.match(cli().stdout,/：story-fix fix_not_delivered（修复运行没有回放到完成的收尾：还没做完，或它的收尾记录读不了、被改过）/);
+  fs.writeFileSync(metrics,kept);
+  assert.deepEqual(JSON.parse(cli('--json').stdout).otherRuns,[]);
   const accepted=await status();
   assert.equal(accepted.state,'fixture_completed');assert.equal(accepted.code,null,JSON.stringify(accepted));
   fs.writeFileSync(path.join(codeProject,'existing.mjs'),"import {value} from './value.mjs';if(value!==2)process.exit(1)");
