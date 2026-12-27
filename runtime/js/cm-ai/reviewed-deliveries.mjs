@@ -102,22 +102,28 @@ export function resolveDeliverySteps({specsRoot,root,identity,tasksPath=null,aft
   return resolved;
 }
 
-// Deliveries for the same code root and repository, excluding the caller's own
-// run and any other run of the same task: a superseding rerun of a task is not
-// a later change that its superseded run may adopt. tasksPath: the caller's
-// feature tasks.md (sameDeliveryTask); null keeps the task-id-only exclusion.
-export function completedReviewedDeliveries({specsRoot,root,identity,tasksPath=null}){
+// Every run of the repository in this specs root that replays to a completed, reviewed
+// delivery, whatever its code root, in run-id order. except: one run id to leave out.
+export function reviewedDeliveriesIn({specsRoot,repositoryId,except=null}){
   const execution=path.join(specsRoot,'.reviews','.execution');
   let entries;
   try{entries=fs.readdirSync(execution,{withFileTypes:true});}catch{return [];}
   const deliveries=[];
   for(const entry of entries.sort((left,right)=>left.name<right.name?-1:left.name>right.name?1:0)){
-    if(!entry.isDirectory()||!RUN_ID.test(entry.name)||entry.name===identity.runId)continue;
+    if(!entry.isDirectory()||!RUN_ID.test(entry.name)||entry.name===except)continue;
     let stat;
     try{stat=fs.lstatSync(path.join(execution,entry.name,'state.json'));}catch{continue;}
     // Replay once per journal version; a changed state.json is read again.
-    const delivery=cachedDelivery(specsRoot,identity.repositoryId,entry.name,stat);
-    if(delivery&&delivery.root===root&&!sameDeliveryTask(delivery,{taskId:identity.taskId,tasksPath}))deliveries.push(delivery);
+    const delivery=cachedDelivery(specsRoot,repositoryId,entry.name,stat);
+    if(delivery)deliveries.push(delivery);
   }
   return deliveries;
+}
+// Deliveries for the same code root and repository, excluding the caller's own
+// run and any other run of the same task: a superseding rerun of a task is not
+// a later change that its superseded run may adopt. tasksPath: the caller's
+// feature tasks.md (sameDeliveryTask); null keeps the task-id-only exclusion.
+export function completedReviewedDeliveries({specsRoot,root,identity,tasksPath=null}){
+  return reviewedDeliveriesIn({specsRoot,repositoryId:identity.repositoryId,except:identity.runId})
+    .filter(delivery=>delivery.root===root&&!sameDeliveryTask(delivery,{taskId:identity.taskId,tasksPath}));
 }
