@@ -1,12 +1,22 @@
 #!/usr/bin/env node
 // Delivery facts for a code project. manifest only reads: it lists the file states an
 // independent review approved and what is still open, and decides or grants nothing.
+// run hands a delivery request to the optional extension installed on this machine
+// (runtime/js/delivery-extension.mjs) and reports what came back; by itself it delivers nothing.
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {buildDeliveryManifest} from '../runtime/js/cm-ai/delivery-manifest.mjs';
+import {runDeliveryExtension} from '../runtime/js/delivery-extension.mjs';
 import {isEntry} from '../runtime/js/is-entry.mjs';
 
 const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--repository ID] [--json]
   只读：从运行存档列出已通过独立审查的交付、每个文件审过的内容摘要、未完成的运行与任务。
-  规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。`;
+  规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。
+      cm-delivery.mjs run --specs DIR --code-project DIR [--repository ID] [--feature NAME] [--unresolved FILE]
+  把一次交付请求转交给本机安装的交付增强包，并输出一行 JSON：extension 为 absent（没装）、
+  unusable（装了但不可用，按没装处理，detail 写原因）、stopped（急停开着）或 ran（已转交，result 是它的结果）。
+  本命令自己不推送、不合并、不读授权。退出码：ran 时是增强包的退出码（结果读不出来时非 0），其余为 0；参数错误为 1。`;
 
 // One sentence per gap code of deliveryGaps; a code without a sentence is printed as the code.
 export const GAP_TEXT=Object.freeze({run_log_unreadable:'运行日志读不了（QA 结果、修复运行的收尾、批次合并记录都来自它）',
@@ -42,25 +52,48 @@ function lines(manifest){
   return out;
 }
 
-export function deliveryMain(argv,{output=process.stdout,error=process.stderr}={}){
+const FLAGS={manifest:[['--specs','specsDir'],['--code-project','codeProject'],['--repository','repositoryId']],
+  run:[['--specs','specsDir'],['--code-project','codeProject'],['--repository','repositoryId'],['--feature','feature'],['--unresolved','unresolvedFile']]};
+const directory=target=>{try{const real=fs.realpathSync(target);return fs.statSync(real).isDirectory()?real:null;}catch{return null;}};
+
+// The request an extension receives: resolved places and how to ask this command for the
+// manifest. The unresolved-items file is named, not read: judging it is the extension's part.
+function deliveryRequest(values){
+  const specsDir=directory(values.specsDir),codeProject=directory(values.codeProject);
+  if(!specsDir||!codeProject)throw Object.assign(new Error('delivery_invalid_arguments'),
+    {code:'delivery_invalid_arguments',reason:specsDir?'代码目录不存在':'规格目录不存在'});
+  return {specsDir,codeProject,repositoryId:values.repositoryId??null,feature:values.feature??null,
+    unresolvedFile:values.unresolvedFile?path.resolve(values.unresolvedFile):null,
+    tools:{manifest:[process.execPath,fs.realpathSync(fileURLToPath(import.meta.url)),'manifest']}};
+}
+
+// manifest answers at once; run answers with a promise (the extension may wait on remote checks).
+export function deliveryMain(argv,{output=process.stdout,error=process.stderr,extension={}}={}){
   if(argv.length===1&&['--help','-h'].includes(argv[0])){output.write(usage+'\n');return 0;}
-  const values={},flags=new Map([['--specs','specsDir'],['--code-project','codeProject'],['--repository','repositoryId']]);
-  let asJson=false,valid=argv[0]==='manifest';
+  const command=argv[0],values={},flags=new Map(Object.hasOwn(FLAGS,command)?FLAGS[command]:[]);
+  let asJson=false,valid=flags.size>0;
   for(let index=1;valid&&index<argv.length;index++){
-    if(argv[index]==='--json'&&!asJson){asJson=true;continue;}
+    if(command==='manifest'&&argv[index]==='--json'&&!asJson){asJson=true;continue;}
     const name=flags.get(argv[index]),value=argv[index+1];
     if(!name||Object.hasOwn(values,name)||typeof value!=='string'||!value||value.startsWith('--'))valid=false;
     else{values[name]=value;index++;}
   }
   if(!valid||!values.specsDir||!values.codeProject){error.write(usage+'\n');return 1;}
+  const refused=failure=>{error.write(`${failure.code??`delivery_${command}_failed`}: ${failure.reason??failure.message}\n`);return 1;};
   try{
+    if(command==='run'){
+      const request=deliveryRequest(values);
+      return runDeliveryExtension(request,{stderr:error,...extension}).then(answer=>{
+        output.write(JSON.stringify(answer)+'\n');
+        if(answer.detail)error.write(answer.detail+'\n');
+        // Only a run whose own result could be read may end in 0.
+        return answer.extension!=='ran'?0:answer.reason===null?answer.exitCode:answer.exitCode||1;
+      },refused);
+    }
     const manifest=buildDeliveryManifest(values);
     output.write(asJson?JSON.stringify(manifest)+'\n':lines(manifest).join('\n')+'\n');
     return 0;
-  }catch(failure){
-    error.write(`${failure.code??'delivery_manifest_failed'}: ${failure.reason??failure.message}\n`);
-    return 1;
-  }
+  }catch(failure){return refused(failure);}
 }
 
-if(isEntry(import.meta.url))process.exitCode=deliveryMain(process.argv.slice(2));
+if(isEntry(import.meta.url))process.exitCode=await deliveryMain(process.argv.slice(2));
