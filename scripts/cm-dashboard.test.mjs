@@ -15,7 +15,11 @@ class El{
   replaceChildren(...kids){this.kids=[];this.append(...kids)}
   insertCell(){const td=new El('td');this.append(td);return td}
   get childNodes(){return this.kids}
-  cloneNode(){return Object.assign(new El(this.tag),{className:this.className,style:{...this.style},attrs:{...this.attrs}})}
+  cloneNode(deep=false){
+    const copy=Object.assign(new El(this.tag),{className:this.className,style:{...this.style},attrs:{...this.attrs}});
+    if(deep)copy.append(...this.kids.map(k=>k instanceof El?k.cloneNode(true):k));
+    return copy;
+  }
   isEqualNode(o){return JSON.stringify(this.shape())===JSON.stringify(o.shape())}
   shape(){return [this.tag,this.className,this.style,this.attrs,this.kids.map(k=>k instanceof El?k.shape():k)]}
   get textContent(){return this.kids.map(k=>k instanceof El?k.textContent:k).join('')}
@@ -188,6 +192,14 @@ test('METRICS.md 被删除后回到初始提示并保留用户状态，其他读
   assert.deepEqual(hidden(),[false,true]);
   page.files['./METRICS.md']=full;await page.refresh();
   assert.deepEqual([hidden(),view()],[[true,false],before]);
+
+  const pick=value=>page.byId['metrics-feature'].on.change({target:{value}});
+  pick('别的');
+  delete page.files['./METRICS.md'];await page.refresh();
+  page.files['./METRICS.md']=full;await page.refresh();
+  assert.equal(view()[0],'第 0 / 0 页 · 共 0 条','Feature 筛选仍在生效');
+  pick('');page.click('metrics-next');page.click('metrics-next');
+  assert.deepEqual(view(),before);
 
   delete page.files['./METRICS.md'];await page.refresh();
   page.files['./METRICS.md']=metrics(Array(15).fill('1'));await page.refresh();
