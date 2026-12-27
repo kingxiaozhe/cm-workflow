@@ -163,6 +163,11 @@ test('a finished serial batch: every delivered file is listed with the reviewed 
     fs.rmSync(statusFile);
     fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),revisionDigest:'not-a-digest'}));notApproved();
     fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),features:[...JSON.parse(status).features,'9.never-written']}));notApproved();
+    // Its test-case entries are part of the record: not a list, or naming a file that is not there.
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),testCases:'all'}));notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),testCases:[{path:`${feature}/test-cases.json`,sha256:'0'.repeat(64)}]}));notApproved();
+    fs.writeFileSync(statusFile,JSON.stringify({...JSON.parse(status),testCases:[]}));
+    assert.equal(buildDeliveryManifest({specsDir,codeProject}).specs.approved,true,'an empty list matches a feature without test cases');
     const {specFiles,...legacy}=JSON.parse(status);
     fs.writeFileSync(statusFile,JSON.stringify(legacy));notApproved();
     fs.writeFileSync(statusFile,status);
