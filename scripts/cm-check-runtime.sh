@@ -964,8 +964,12 @@ handover="$ROOT/skills/cm-ai/references/delivery-handover.md"
   grep -Fq '"diagnostic": true' "$handover" &&
   grep -Fq '`pull_request`, `merge`' "$ROOT/runtime/logging.md" ||
   fail "delivery hand-over reference, its commands or its log event is missing"
+run_flags="$(grep -F "run:[[" "$ROOT/scripts/cm-delivery.mjs" || true)"
 for option in --specs --code-project --unresolved --repository; do
-  grep -Fq "'$option'" "$ROOT/scripts/cm-delivery.mjs" || fail "cm-delivery.mjs does not take $option, which the hand-over reference passes"
+  case "$run_flags" in
+    *"'$option'"*) ;;
+    *) fail "cm-delivery.mjs run does not take $option, which the hand-over reference passes" ;;
+  esac
 done
 # Every answer the command can give has its row, and the rule for a stop while acting is there.
 for answer in absent unusable stopped interrupted ran shadow pr merged; do
