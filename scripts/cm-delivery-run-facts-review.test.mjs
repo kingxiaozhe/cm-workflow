@@ -173,6 +173,11 @@ test('a run turned down once and then approved states both, and points at the re
 
   // The recorded paths are compared with each other, never with where the store is read now.
   const moved=path.join(path.dirname(specsDir),'archived');fs.cpSync(specsDir,moved,{recursive:true,verbatimSymlinks:true});
+  // cpSync on Node 24.14 gives copied directories the default mode; the store's private directories stay private in the copy.
+  for(const entry of fs.readdirSync(specsDir,{recursive:true,withFileTypes:true})){
+    const from=path.join(entry.parentPath,entry.name);
+    if(entry.isDirectory())fs.chmodSync(path.join(moved,path.relative(specsDir,from)),fs.statSync(from).mode&0o777);
+  }
   assert.deepEqual(factsOf(run,runId,moved).review,present);
 
   // Names that could lead out of the report directory, and layouts this version does not know.
