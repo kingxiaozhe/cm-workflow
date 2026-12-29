@@ -25,6 +25,11 @@
 // `codeRoot`, `scope`, `committed` and `review` (delivery-run-facts.mjs). These are direct
 // readings of the records, not conclusions of a replay, so a run that cannot be replayed
 // still has them; one that could not be read says `unreadable` in the row and is no gap.
+// `otherRunsAllRepositories` has the same rows for every repository id in the specs root, in
+// id order, then the stores that name none (`repositoryId` null); each run appears once.
+// Every row is judged by its own repository's deliveries, supersessions and merges, and
+// `where` and `mergedByBatch` are relative to the code project read, as in `otherRuns`.
+// Every other key, `gaps` included, still describes only the repository read.
 // What it cannot see: a run directory without a state.json is not a run (other tools
 // keep their own directories beside the stores), and a log someone emptied or rewrote
 // reads as a log in which nothing happened.
@@ -222,6 +227,14 @@ function otherRunRows({runs,delivered,superseded,merges,root}){
       mergedByBatch:merges.get(run.runId)??null,repositoryId,...facts}));
 }
 
+// The same rows for a repository other than the one read, from that repository's own records.
+// readRuns also returns the stores that name no repository; the caller lists those once.
+function rowsOfRepository({specsRoot,root,repositoryId}){
+  const {runs,superseded}=readRuns(specsRoot,repositoryId),{merges}=logFacts(specsRoot,root,repositoryId);
+  const delivered=new Set(reviewedDeliveriesIn({specsRoot,repositoryId}).map(delivery=>delivery.runId));
+  return otherRunRows({runs:runs.filter(run=>run.repositoryId===repositoryId),delivered,superseded,merges,root});
+}
+
 function featureState(specsRoot,tasksPath){
   const row={feature:path.basename(path.dirname(tasksPath)),tasksPath:path.relative(specsRoot,tasksPath)};
   try{
@@ -283,11 +296,15 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
   try{const {items,unreadable}=readParked(env);parked={tasks:items.filter(item=>real(item.project)===root).map(item=>item.task),unreadable};}
   catch{parked={tasks:[],unreadable:1};}
   const otherRuns=otherRunRows({runs,delivered,superseded,merges,root});
+  // The rows of the repository read are the ones above, never a second replay of its runs.
+  const otherRunsAllRepositories=[...found.repositories.flatMap(id=>
+    id===selected?otherRuns.filter(run=>run.repositoryId===id):rowsOfRepository({specsRoot,root,repositoryId:id})),
+  ...otherRuns.filter(run=>run.repositoryId===null)];
   const features=taskFiles.map(file=>featureState(specsRoot,file));
   const listed=deliveries.map(({order,sources,...delivery})=>delivery);
   const gaps=deliveryGaps({log,runCount:runs.length,deliveries:listed,otherRuns,unordered,features,parked});
   return Object.freeze({version:1,specsDir:specsRoot,codeProject:root,repositoryId:selected,
     deliveries:listed,files,unordered,
     // Runs that are not a completed delivery: still open, stopped, replaced, or unreadable.
-    otherRuns,features,parked,specs:specApproval(specsRoot),closeouts,log,gaps});
+    otherRuns,otherRunsAllRepositories,features,parked,specs:specApproval(specsRoot),closeouts,log,gaps});
 }
