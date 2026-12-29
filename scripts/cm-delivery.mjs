@@ -66,11 +66,13 @@ const FLAGS={manifest:[['--specs','specsDir'],['--code-project','codeProject'],[
 const directory=target=>{try{const real=fs.realpathSync(target);return fs.statSync(real).isDirectory()?real:null;}catch{return null;}};
 
 // The request an extension receives: resolved places and how to ask this command for the
-// manifest. The unresolved-items file is named, not read: judging it is the extension's part.
+// manifest. specsDir is null only when the caller named no specs directory. The
+// unresolved-items file is named, not read: judging it is the extension's part.
 function deliveryRequest(values){
-  const specsDir=directory(values.specsDir),codeProject=directory(values.codeProject);
-  if(!specsDir||!codeProject)throw Object.assign(new Error('delivery_invalid_arguments'),
-    {code:'delivery_invalid_arguments',reason:specsDir?'代码目录不存在':'规格目录不存在'});
+  const specsDir=values.specsDir?directory(values.specsDir):null,codeProject=directory(values.codeProject);
+  const missing=values.specsDir&&!specsDir?'规格目录不存在':codeProject?null:'代码目录不存在';
+  if(missing)throw Object.assign(new Error('delivery_invalid_arguments'),
+    {code:'delivery_invalid_arguments',reason:missing});
   return {specsDir,codeProject,repositoryId:values.repositoryId??null,feature:values.feature??null,
     unresolvedFile:values.unresolvedFile?path.resolve(values.unresolvedFile):null,
     tools:{manifest:[process.execPath,fs.realpathSync(fileURLToPath(import.meta.url)),'manifest']}};
@@ -87,7 +89,7 @@ export function deliveryMain(argv,{output=process.stdout,error=process.stderr,ex
     if(!name||Object.hasOwn(values,name)||typeof value!=='string'||!value||value.startsWith('--'))valid=false;
     else{values[name]=value;index++;}
   }
-  if(!valid||!values.specsDir||!values.codeProject){error.write(usage+'\n');return 1;}
+  if(!valid||!values.codeProject||(command==='manifest'&&!values.specsDir)){error.write(usage+'\n');return 1;}
   const refused=failure=>{error.write(`${failure.code??`delivery_${command}_failed`}: ${failure.reason??failure.message}\n`);return 1;};
   try{
     if(command==='run'){
