@@ -21,6 +21,10 @@
 // closeout covered and the run and review package of the task it was recorded for. A run
 // that never reached its closeout simply has none. Whether a closeout still covers the
 // latest reviewed work is for the reader to compare against `deliveries`.
+// Every row of `otherRuns` also states what the run's journal records: its `repositoryId`,
+// `codeRoot`, `scope`, `committed` and `review` (delivery-run-facts.mjs). These are direct
+// readings of the records, not conclusions of a replay, so a run that cannot be replayed
+// still has them; one that could not be read says `unreadable` in the row and is no gap.
 // What it cannot see: a run directory without a state.json is not a run (other tools
 // keep their own directories beside the stores), and a log someone emptied or rewrote
 // reads as a log in which nothing happened.
@@ -29,6 +33,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {readExecutionSnapshot} from './execution-snapshot.mjs';
 import {readRunnerHistory} from './durable-runner-state.mjs';
+import {readRunFacts} from './delivery-run-facts.mjs';
 import {reviewedDeliveriesIn} from './reviewed-deliveries.mjs';
 import {parseFeatureTaskText,approvalRecordProblem} from './cm-ai-admission.mjs';
 import {scanRows,findCmAiQaDecision,latestCmAiQaRun} from './cm-ai-qa-log.mjs';
@@ -109,7 +114,9 @@ function qaState(specsDir,feature,pkg){
   }catch{return {decision:'unreadable',run:null};}
 }
 
-// Every run directory of the repository: its task, where it ran and where it stands.
+// Every run directory of the repository: its task, where it ran, where it stands and the
+// facts its journal records. `repositoryId` is what the store file names, read before its
+// integrity check; null when it names none.
 function readRuns(specsRoot,repositoryId){
   const execution=path.join(specsRoot,'.reviews','.execution'),runs=[],superseded=new Set(),unidentified=[];
   let entries;
@@ -126,26 +133,32 @@ function readRuns(specsRoot,repositoryId){
     let owner;
     try{owner=JSON.parse(fs.readFileSync(file,'utf8'))?.identity?.repositoryId;}
     catch(error){if(error.code==='ENOENT')continue;owner=undefined;}
-    const unreadable={runId:entry.name,kind:'unreadable',taskId:null,feature:null,tasksPath:null,root:null,state:'unreadable',code:null,pending:false};
+    const unreadable={runId:entry.name,kind:'unreadable',taskId:null,feature:null,tasksPath:null,root:null,state:'unreadable',code:null,pending:false,
+      repositoryId:typeof owner==='string'?owner:null,facts:readRunFacts({snapshot:null,specsRoot})};
     if(typeof owner==='string')repositories.add(owner);
     // A store that cannot even name its repository may still be this one's:
     // it is reported whichever repository is read, never skipped.
     else unidentified.push(unreadable);
     if(repositoryId===null||typeof owner!=='string'||owner!==repositoryId)continue;
+    let snapshot;
+    try{snapshot=readExecutionSnapshot({specsRoot,identity:{repositoryId,runId:entry.name}});}
+    catch{runs.push(unreadable);continue;}
+    // Read before the replay, so a run the replay refuses keeps its facts.
+    const read={...unreadable,facts:readRunFacts({snapshot,specsRoot})};
     let task=null;
     try{
-      const snapshot=readExecutionSnapshot({specsRoot,identity:{repositoryId,runId:entry.name}}),init=snapshot.records[0]?.payload;
+      const init=snapshot.records[0]?.payload;
       if(init?.workflow==='cm-fix-stages-v1'){
         // A fix run that is no delivery of its own: a QA-fix child is delivered through
         // its parent run's acceptance and an archive lives outside any delivery; any
         // other one here has not replayed to its completed closeout.
         const configuration=init.configuration??{};
-        runs.push({...unreadable,kind:'fix',root:real(configuration.reproduction?.cwd??''),
+        runs.push({...read,kind:'fix',root:real(configuration.reproduction?.cwd??''),
           state:Object.hasOwn(configuration,'qaSource')?'qa_fix_child':configuration.archiveMode!==undefined?'fix_archive':'fix_not_delivered'});continue;
       }
-      if(init?.protocol!=='cm-task-runner'||init.type!=='init'){runs.push(unreadable);continue;}
+      if(init?.protocol!=='cm-task-runner'||init.type!=='init'){runs.push(read);continue;}
       const tasksPath=init.config.completion?.owner?.tasksPath??null;
-      task={runId:entry.name,kind:'task',taskId:init.config.identity.taskId,
+      task={...read,kind:'task',taskId:init.config.identity.taskId,
         feature:tasksPath?path.basename(path.dirname(tasksPath)):null,tasksPath,root:init.config.root};
       const history=readRunnerHistory(snapshot.records,init.config,init.version);
       for(const id of history.supersession?.previousRunIds??[])superseded.add(id);
@@ -154,7 +167,7 @@ function readRuns(specsRoot,repositoryId){
       // The replay binds a journal to its code root, so a run whose root is gone
       // cannot be replayed: every parallel batch member after its merge, whose
       // worktree the batch removed. It is named and left out of the reviewed files.
-      runs.push(task?{...task,state:'unreadable',code:fs.existsSync(task.root)?'replay_failed':'root_missing',pending:false}:unreadable);
+      runs.push(task?{...task,state:'unreadable',code:fs.existsSync(task.root)?'replay_failed':'root_missing',pending:false}:read);
     }
   }
   return {runs:[...runs,...(repositoryId===null?[]:unidentified)],superseded,repositories:[...repositories].sort(),unidentified};
@@ -199,6 +212,14 @@ function logFacts(specsRoot,root,repositoryId){
     merges.set(row.identity.runId,row.merge_commit);
   });}catch{return {merges:new Map(),closeouts:[],log:'unreadable'};}
   return {merges,closeouts,log:'ok'};
+}
+
+// Runs of one repository as `otherRuns` rows: those that are not a completed delivery.
+// delivered, superseded and merges are that same repository's; root is the code project read.
+function otherRunRows({runs,delivered,superseded,merges,root}){
+  return runs.filter(run=>!delivered.has(run.runId)).map(({tasksPath,root:runRoot,repositoryId,facts,...run})=>
+    ({...run,where:runRoot===null?'unknown':runRoot===root?'here':'elsewhere',superseded:superseded.has(run.runId),
+      mergedByBatch:merges.get(run.runId)??null,repositoryId,...facts}));
 }
 
 function featureState(specsRoot,tasksPath){
@@ -261,9 +282,7 @@ export function buildDeliveryManifest({specsDir,codeProject,repositoryId=null,en
   let parked;
   try{const {items,unreadable}=readParked(env);parked={tasks:items.filter(item=>real(item.project)===root).map(item=>item.task),unreadable};}
   catch{parked={tasks:[],unreadable:1};}
-  const otherRuns=runs.filter(run=>!delivered.has(run.runId)).map(({tasksPath,root:runRoot,...run})=>
-    ({...run,where:runRoot===null?'unknown':runRoot===root?'here':'elsewhere',superseded:superseded.has(run.runId),
-      mergedByBatch:merges.get(run.runId)??null}));
+  const otherRuns=otherRunRows({runs,delivered,superseded,merges,root});
   const features=taskFiles.map(file=>featureState(specsRoot,file));
   const listed=deliveries.map(({order,sources,...delivery})=>delivery);
   const gaps=deliveryGaps({log,runCount:runs.length,deliveries:listed,otherRuns,unordered,features,parked});
