@@ -14,10 +14,12 @@ const usage=`用法: cm-delivery.mjs manifest --specs DIR --code-project DIR [--
   只读：从运行存档列出已通过独立审查的交付、每个文件审过的内容摘要、未完成的运行与任务，
   规格文件是否仍是批准时的内容，以及运行日志里记下的收尾（run_done）。
   规格目录里有多个仓库编号的运行时必须用 --repository 指明。不写任何文件，不授予任何权限。
-      cm-delivery.mjs run --specs DIR --code-project DIR [--repository ID] [--feature NAME] [--unresolved FILE]
+  JSON 里的 otherRunsAllRepositories 一次列出规格目录里所有仓库编号的未完成运行；其余内容只描述指定的那个编号。
+      cm-delivery.mjs run [--specs DIR] --code-project DIR [--repository ID] [--feature NAME] [--unresolved FILE]
   把一次交付请求转交给本机安装的交付增强包，并输出一行 JSON：extension 为 absent（没装）、
   unusable（装了但不可用，按没装处理，detail 写原因）、stopped（急停开着）、interrupted（启动交付前收到停止信号）
   或 ran（已转交，result 是它的结果）。前四种都没有交付任何东西。
+  不带 --specs 时请求里的 specsDir 为 null，表示调用方没给规格目录，怎么处理由增强包定。
   本命令自己不推送、不合并、不读授权。退出码：ran 时是增强包的退出码（结果读不出来时非 0）；
   interrupted 和参数错误为 1；其余为 0。`;
 
@@ -27,7 +29,32 @@ export const GAP_TEXT=Object.freeze({run_log_unreadable:'运行日志读不了�
   handoff_unreadable:'有交接文件读不了',qa_unreadable:'有 QA 记录读不了',
   packages_unordered:'有审查包没有审查时间',features_unreadable:'有功能的任务清单读不了',parked_unreadable:'有搁置记录读不了'});
 
-function lines(manifest){
+// Journal strings are data: whatever control character or line separator reaches one of the
+// journal-fact lines or the lines on other repositories is shown as its escape, so it cannot
+// start a line of its own. The older lines print their strings as they always did.
+const oneLine=line=>line.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu,character=>`\\u${character.charCodeAt(0).toString(16).padStart(4,'0')}`);
+const quoted=value=>JSON.stringify(value);
+
+const UNREAD='读不出',VERDICT_TEXT={approved:'通过',changes_requested:'要求修改',blocked:'阻断'};
+const COMMITTED_TEXT={recorded:'有',absent:'无',not_applicable:'不适用'};
+function reviewText({state,last,everRejected}){
+  // Only a cm-fix run can have been turned down without a code review: its root cause was.
+  if(state==='none')return `没有审查记录${everRejected?'，但根因审查被打回过':''}`;
+  if(state!=='recorded')return UNREAD;
+  const {path:report,state:found}=last.findings;
+  return `最后一次是第 ${last.round} 轮，结论${VERDICT_TEXT[last.verdict]}，问题原文${found==='unreadable'?UNREAD:` ${quoted(report)}（${found==='present'?'在':'不在'}）`}，`
+    +`历史上${everRejected?'被打回过':'没有被打回过'}`;
+}
+// What the run's journal records (delivery-run-facts.mjs), on one line below the run's own.
+const factLine=({codeRoot,scope,committed,review})=>`  存档事实：代码目录 ${codeRoot.state==='recorded'?quoted(codeRoot.path):UNREAD}`
+  +`；范围 ${scope.state==='recorded'?`${scope.paths.length} 个文件，扩充 ${scope.revisions} 次`:UNREAD}`
+  +`；已提交完成 ${COMMITTED_TEXT[committed.state]??UNREAD}；审查 ${reviewText(review)}`;
+// Where an unfinished run stands, after its name.
+const standing=run=>`${run.state}${run.code?`/${run.code}`:''}${run.superseded?'（已被取代）':''}`
+  +(run.state==='fix_not_delivered'?'（修复运行没有回放到完成的收尾：还没做完，或它的收尾记录读不了、被改过）':'')
+  +(run.code==='root_missing'?`（它的工作区已删除，存档无法回放${run.mergedByBatch?`；批次记录它已合并为 ${run.mergedByBatch.slice(0,12)}`:''}）`:'');
+
+export function lines(manifest){
   const out=[`交付清单（只读）：${manifest.codeProject}`,`仓库编号：${manifest.repositoryId??(manifest.otherRuns.length?'（读不出来）':'（没有运行记录）')}`,
     `已审交付 ${manifest.deliveries.length} 个，审过的文件 ${manifest.files.length} 个`];
   const via={direct:'在本目录完成',elsewhere:'在别的目录完成，未计入文件清单'};
@@ -35,9 +62,11 @@ function lines(manifest){
     out.push(`- ${delivery.feature??'修复运行'}/${delivery.taskId}（${delivery.runId}）：${via[delivery.via]}${delivery.superseded?'，已被重跑取代':''}`);
   if(manifest.unordered.length)out.push(`没有审查时间、未计入文件清单的审查包 ${manifest.unordered.length} 个`);
   for(const run of manifest.otherRuns)
-    out.push(`未完成或未计入的运行：${run.taskId??run.runId} ${run.state}${run.code?`/${run.code}`:''}${run.superseded?'（已被取代）':''}`
-      +(run.state==='fix_not_delivered'?'（修复运行没有回放到完成的收尾：还没做完，或它的收尾记录读不了、被改过）':'')
-      +(run.code==='root_missing'?`（它的工作区已删除，存档无法回放${run.mergedByBatch?`；批次记录它已合并为 ${run.mergedByBatch.slice(0,12)}`:''}）`:''));
+    out.push(`未完成或未计入的运行：${run.taskId??run.runId} ${standing(run)}`,oneLine(factLine(run)));
+  // A store that names no repository is already among the rows above.
+  const others=manifest.otherRunsAllRepositories.filter(run=>run.repositoryId!==null&&run.repositoryId!==manifest.repositoryId);
+  if(others.length)out.push(oneLine(`别的仓库编号的未完成运行 ${others.length} 个：`));
+  for(const run of others)out.push(...[`- 仓库编号 ${quoted(run.repositoryId)}：${quoted(run.taskId??run.runId)} ${standing(run)}`,factLine(run)].map(oneLine));
   for(const feature of manifest.features)
     out.push(feature.error?`功能 ${feature.feature}：任务清单读不了（${feature.error}）`
       :`功能 ${feature.feature}：完成 ${feature.done}/${feature.total}${feature.open.length?`，未完成 ${feature.open.join('、')}`:''}`);
