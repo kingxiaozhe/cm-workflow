@@ -102,7 +102,7 @@ test(`${runtime}/${selectedReview} CLI stages independently authorize writes and
   fs.writeFileSync(config,JSON.stringify({specsRoot,identity:{repositoryId:'fixture',runId:'fix-author-cli',taskId:'T-FIX-author',attempt:1},
     defect:'Synthetic',reproduction:{cwd,command:[process.execPath,'-e',"console.error('BUG');process.exit(1)"],expectedFailure:{exitCode:1,outputIncludes:'BUG'},timeoutMs:2000},
     redTest:{cwd,testFiles:['regression.mjs'],command:[process.execPath,'regression.mjs'],expectedFailure:{exitCode:1,outputIncludes:'BUG'},timeoutMs:2000},
-    testAuthor:{requirements:['value.mjs']},repair:{scope:['value.mjs'],requirements:['value.mjs']},
+    testAuthor:{requirements:['value.mjs']},repair:{scope:['value.mjs'],requirements:['value.mjs','regression.mjs']},
     walkthrough:{timeoutMs:2000,flows:[{id:'value-flow',modules:['value'],steps:['Read the corrected value'],expected:['value is 2'],kind:'commands',command:[process.execPath,'regression.mjs']}]},
     baseline:{cwd,testFiles:['existing.mjs'],commands:[{id:'existing',command:[process.execPath,'existing.mjs']}],timeoutMs:2000}}));
   const review={model:'synthetic-model',disabledSkills:[],preflight:{passed:true,cli_model:'synthetic-model',prompt_transport:'stdin',
