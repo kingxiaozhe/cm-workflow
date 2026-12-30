@@ -33,7 +33,11 @@ export function composeFixReviewBaseline(options){
   need(digest(authoredFiles)===digest(result.testFiles),'fix_review_interstage_drift');
   const {baselineDigest,...body}=author;
   body.scope=[...new Set([...author.scope,...repair.scope])].sort();
-  body.requirements=[...new Set([...author.requirements,...repair.requirements])].sort();
+  // A test created by the authoring step has no before image, so it cannot be a requirement
+  // of the pre-authoring baseline; it is already reviewed through scope. References to files
+  // that existed before stay, keeping the digests of older runs replayable.
+  body.requirements=[...new Set([...author.requirements,...repair.requirements])]
+    .filter(file=>before.has(file)||!author.scope.includes(file)).sort();
   // Promote only unchanged, hash-verified material from the repair baseline.
   // The original authoring scope keeps its original before bodies (or absence).
   if(body.version===2)body.files=body.files.map(file=>{

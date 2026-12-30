@@ -70,3 +70,28 @@ test('one original review baseline includes authored test and business repair, r
     assert(!deleted.requirements.some(file=>file.path===mapPath));
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+// Real run: repair.requirements named the regression test written moments earlier, so
+// every step passed until retrospective rejected the combined baseline as invalid.
+test('repair may reference the newly authored test: it stays reviewed scope, not a missing requirement',async()=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fix-review-new-test-')));
+  const cwd=path.join(root,'code'),specsRoot=path.join(root,'specs');fs.mkdirSync(cwd);fs.mkdirSync(specsRoot);
+  const write=(name,body)=>fs.writeFileSync(path.join(cwd,name),body);
+  write('value.mjs','export const value=1;');write('old.mjs','// before');write('rules.md','fixture');
+  const identity={repositoryId:'fixture',runId:'new-test-reference',taskId:'T-FIX-demo',attempt:1};
+  try{
+    const author=prepareFixTestAuthor({codeProject:cwd,specsRoot,identity,testFiles:['old.mjs','red.mjs'],requirements:['value.mjs'],defect:'Constant bug',diagnosis:{},reproduction:{}},
+      {assertReviewReady(){},bridge:{async call(){write('red.mjs',"import {value} from './value.mjs';if(value!==2)process.exit(1)");write('old.mjs','// after');return {outcome:'authored'};}}});
+    const authorResult=await author.execute({authorized:true,signal:new AbortController().signal,register(){}});
+    const repairBaseline=captureReviewBaseline({root:cwd,specsRoot,identity,scope:['value.mjs'],requirements:['old.mjs','red.mjs','rules.md']});
+    const combined=composeFixReviewBaseline({authorBaseline:author.baseline,authorResult,repairBaseline});
+    assert.deepEqual(combined.scope,['old.mjs','red.mjs','value.mjs']);
+    // A test that existed before authoring keeps its reference, so stored digests of older runs still match.
+    assert.deepEqual(combined.requirements,['old.mjs','rules.md','value.mjs']);
+    write('value.mjs','export const value=2;');
+    const checks=await createHostCheck({cwd,commands:[{id:'target',command:[process.execPath,'red.mjs']}]})({identity},{signal:new AbortController().signal});
+    const pkg=createReviewPackage({root:cwd,baseline:combined,checks});
+    const added=pkg.changes.find(change=>change.path==='red.mjs');
+    assert.equal(added.before,null);assert.match(Buffer.from(added.after.contentBase64,'base64').toString(),/value!==2/);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
