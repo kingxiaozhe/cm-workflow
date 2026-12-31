@@ -433,7 +433,7 @@ git pull --ff-only origin main
 
 ## 选择命令
 
-以下是十二个核心入口（含可选讨论入口 cm-challenge 与独立配置工具 cm-runtime、cm-notify）。Codex 使用 `$cm-*`，Claude Code 使用 `/cm-*`。
+以下是十三个核心入口（含可选讨论入口 cm-challenge、试用入口 cm-fast 与独立配置工具 cm-runtime、cm-notify）。Codex 使用 `$cm-*`，Claude Code 使用 `/cm-*`。
 
 | 你想做什么 | Codex 入口 | 产出或下一步 |
 | --- | --- | --- |
@@ -445,6 +445,7 @@ git pull --ff-only origin main
 | 安全扫描与业务复核 | `$cm-security`（全量用 `--all`） | 漏洞候选、业务影响与未检查范围 |
 | 测试已有功能 | `$cm-test {项目路径}` | 分层测试结果与证据 |
 | 修复可复现缺陷 | `$cm-fix {specs路径} {项目路径} {问题}` | 红灯测试、最小修复、回归验证 |
+| 用最少步骤修小 bug 或做小功能（试用） | `$cm-fast {需求}` | 本地提交与验证说明；保留独立审查，碰到高风险或大改动会停下，请你改走完整流程 |
 | 整理结构并保持行为 | `$cm-refactor` | 按行为等价约束分批重构 |
 | 查看/切换运行时声明 | `$cm-runtime` 默认查看并保留；主动选修改才进入预设向导 | 中英提示；预览后明确确认才写；高级模型入口只提供说明；仅影响新 run |
 | 切换手机提醒渠道 | `$cm-notify` 查看；`bark` / `pushplus` 切换；`test` 发测试推送；`preview` 预览文案；`off` 关闭 | 同一时刻只开一个渠道；密钥由你自己填进文件，命令只检查能否解析、从不显示；暂不支持 Windows |
@@ -606,12 +607,13 @@ Pi 资源加载器直接发现 Skills 与 Prompts，不运行上述安装器，�
 
 `skills/` 保存工作流与角色规则，`runtime/js/cm-ai/` 保存共享 JS 实现，`scripts/` 提供入口、单步驾驭员（`cm-*-drive.mjs`）与验证工具。`experiments/js-orchestration/` 是历史兼容夹具，CI 单独跑它但不阻断合并。`compat/claude-commands/` 只做历史命令转发；根 `package.json` 保存 Pi/BYZ 包元数据和 npm 安装命令入口，无 npm 依赖或构建脚本。
 
-入口目录与计数：12 个核心入口（包括可选讨论入口 `cm-challenge` 与独立工具 `cm-runtime`、`cm-notify`），11 个工种 Skill 与 6 个兼容 agent；独立工具不参与工种配对。
+入口目录与计数：13 个核心入口（包括可选讨论入口 `cm-challenge`、试用入口 `cm-fast` 与独立工具 `cm-runtime`、`cm-notify`），11 个工种 Skill 与 6 个兼容 agent；独立工具不参与工种配对。
 
 ```text
 skills/
 ├── cm-{idea,init,prd,ai,test,security,fix,refactor,check}/
 ├── cm-challenge/                # 可选方案推敲，不进入 N1–N8
+├── cm-fast/                     # 快速通道（试用），不进入 N1–N8
 ├── cm-runtime/                  # 独立声明工具，不进入 N1–N8
 ├── cm-notify/                   # 独立提醒渠道工具，不进入 N1–N8
 ├── cm-*-engineer/、cm-*-expert/、cm-*-manager/、cm-doc-syncer/
