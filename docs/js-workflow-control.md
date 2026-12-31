@@ -111,6 +111,16 @@ cm-ai 宿主返回的可选 `guidance` 说明当前阻塞与下一步：`summary
 `advance`/`run` 不自行放弃，放弃不跳过原阶段的校验、授权和独立审查。
 诊断答案（首次、观察复诊、重新诊断）不合格时宿主报 `invalid_diagnosis`（诊断里写明字段与上限），不再静默成 `unknown`；首次与观察复诊仍按本节放弃重做，`pending=rediagnosis` 则用原 `rediagnose` 在同一登记下重新作答。
 
+## cm-fix 审查前原地重写
+
+第一轮最终审查之前，红灯测试没按预期失败或没跑成（`red_test_not_confirmed`、`red_test_blocked`），或修复后回归结论为
+`defect_remaining`、`regressed` 时，以 `--allow-rewrite-step` 启动 cm-fix 宿主，发送
+`{"requestId":"rewrite-1","operation":"rewrite_step","reason":"具体原因"}`，回到写测试或写修复重写。
+两个目标各最多 2 次；原因规则同 `abandon_step`。宿主追加 `fix-rewrite-N` 和 `rerun` 日志，失败记录、红灯输出与改前基线不变，
+重写经过进入交接证据。红灯确认后不能再原地重写测试；QA 修复子流程不开放。
+放弃、阻断重跑、命令更正和重写共用每个步骤 8 次的重做编号上限，超过时分别报 `fix_abandon_limit`、`fix_blocked_rerun_unavailable`、`fix_rewrite_unavailable`。
+条件与操作顺序见 [cm-fix 宿主接线](../skills/cm-fix/references/js-host.md#审查前原地重写)。
+
 ## cm-fix 原因审查与第二轮最终审查的一次性放弃重审
 
 原因审查或第二轮最终审查已登记但没有审查结论（宿主中途被杀、超时、断连或取消）时，`status.stage=unknown`
