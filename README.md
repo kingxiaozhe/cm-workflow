@@ -17,6 +17,15 @@
 
 ## 最近更新
 
+**0.31.0**
+
+- **修 bug 流程更快**：找到原因后直接建正式运行，不再先在临时副本里完整做一遍。三个真实缺陷各重跑一遍，合计从约 154 分钟降到约 100 分钟，花费基本没降；样本小，只能当大概。
+- **修 bug 时测试或修复写错了，审查前能在原运行重写**：用 `rewrite_step`（开关 `--allow-rewrite-step`）回到写错的那一步，各最多 2 次，失败记录都保留给独立审查看。修复前的失败一旦确认，就不能再用它改测试。
+- **新增只读的交付清单 `cm-delivery.mjs manifest`**：列出哪些改动已通过独立审查、哪些运行没做完、规格是否仍是批准时的内容。
+- **收尾时可以把推送和合并转交给本机的交付增强包**：写功能、修 bug、只整理结构、补测试四个流程都支持；没装增强包时和以前完全一样。
+- **看板的度量表能排序、筛选、搜索和翻页**：刷新不再清掉选中的文字，文件里的内容一律按纯文本显示。
+- 其余改动见 [CHANGELOG](CHANGELOG.md)。
+
 **0.30.0**
 
 - **许可证从 MIT 换成 PolyForm Shield 1.0.0**：个人和公司照旧免费使用、修改；不能拿它提供与 CM Workflow 竞争、或与许可方及其关联方用它提供的产品竞争的产品或服务，免费提供也算。0.29.0 及更早版本仍按 MIT。以 [LICENSE](LICENSE) 原文为准，说明见 [License](#license)。
@@ -392,7 +401,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.30.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.31.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
