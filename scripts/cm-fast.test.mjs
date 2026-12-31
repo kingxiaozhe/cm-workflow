@@ -55,7 +55,7 @@ test('TC-004 every exit condition, destination and safe-parking rule is stated',
   has(scope, ['bug 去 `cm-fix`', '功能去 `cm-prd`', '回到那个流程', '不替用户启动',
     '没有原有的已暂存内容，自己改的文件里也没混着原有改动',
     'git --literal-pathspecs reset -q -- {自己改的文件}', 'git --literal-pathspecs stash push -u -m "cm-fast: {简述}" -- {自己改的文件}', '改名的写新旧两个路径',
-    '被忽略规则命中的新文件不放进列表', '`git stash show --include-untracked --name-only` 核对只收了自己的文件', '没清干净就如实说明',
+    '被忽略规则命中的新文件不放进列表，单独列给用户', '列表因此为空时两条命令都不跑', '`git stash show --include-untracked --name-only` 核对只收了自己的文件', '没清干净就如实说明',
     '其余情况：一个文件都不存', '列出自己改了哪些文件和哪些行',
     '写文件被本机的钩子或权限拒绝时，停下告诉用户，不换别的方式写']);
 });
@@ -79,7 +79,7 @@ test('TC-007 final verification and commit boundary', () => {
     '就回到第 3 节改，改完按第 4 节第 5 条复看', '只有第 3 节动手前就记下的同一处、同样的报错，才算原有失败',
     '这次引起的失败没解决，或分不清是不是原有的，就不提交，按「改不好」停下', '不为了分辨去复制目录、切换提交或撤改动',
     '在主分支或不在任何分支上时先建分支', '用 `git show --stat` 核对只有自己的文件，再用 `git status` 核对', '项目规则不让提交的就留着不提交', '默认只提交到本地',
-    'git --literal-pathspecs add -- {新文件}', 'git --literal-pathspecs commit -m "{说明}" -- {自己改的文件}', '改名和删除的要带上旧路径',
+    'git --literal-pathspecs add -- {新文件}', 'git --literal-pathspecs commit -m "{说明}" -- {自己改的文件}', '改名和删除的要带上旧路径', '列表为空就不提交',
     '混着原有改动时整个不提交', '推送、合并、发布要有用户或项目规则的明确授权']);
   has(section(6), ['没验证或留着的问题', '这次用时', '失败和卡点写在最前面']);
 });
