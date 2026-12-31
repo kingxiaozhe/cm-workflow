@@ -125,6 +125,20 @@ export function fixProgress(status,config={},authorization={}){
       requiresUser:currentStage==='final_review_required'&&authorization.finalReviewAllowed!==true,
       ...(currentStage==='final_review_required'?{notice:'按现有启动权限执行；恢复派发仍需本次绑定授权。'}:{})};
   }
+  // Before the first review a refuted test or repair is rewritten in this run. Restoring files first
+  // would turn the stage into an evidence failure, so the order is part of the instruction.
+  if(status.rewrite){
+    const {target,used,limit}=status.rewrite,testing=target==='test_author';
+    const notRun=stage==='red_test_blocked',rerun=status.blockedRerun;
+    // Point elsewhere only where that other way is still open and would help.
+    const cause=notRun?`测试没跑成（${status.redTest?.observation?.evidence??'原因未记录'}）；环境原因先处理好，并确认上次的测试进程已经结束。`
+      :testing?'如果是测试命令或测试框架配置的问题，重写测试没有用：先看红灯输出，Jest 找不到配置文件时改用 prepare_command_correction，它只能在重写之前用。'
+      :rerun&&rerun.used<rerun.limit?'如果是环境原因，改用 rerun_blocked_step（--allow-rerun-blocked-step）重跑回归。':'';
+    return {...result,current:notRun?'红灯测试没跑成':testing?'红灯测试没有按预期失败':'修复后回归没有通过',blocker:stage,requiresUser:true,
+      nextAction:used<limit
+        ?`原 run 用 rewrite_step（--allow-rewrite-step、单行 reason）重写${testing?'测试':'修复'}；已用 ${used}/${limit} 次，失败结果保留为历史。顺序：先发 rewrite_step，在这之前不要改动或还原任何文件；再更新答案文件；受保护模式或上次多改了文件时，这时才还原。${cause}`
+        :`重写${testing?'测试':'修复'}已用满 ${limit} 次；保留历史，交用户判断。${cause}`};
+  }
   // V10: a legitimate blocked verdict of a local step can be rerun with a reason.
   if(status.blockedRerun)return {...result,current:'步骤给出合法的阻断结论',blocker:stage,
     nextAction:status.blockedRerun.used<status.blockedRerun.limit
