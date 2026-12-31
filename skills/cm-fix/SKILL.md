@@ -202,6 +202,7 @@ python3 {CM_WORKFLOW_ROOT}/scripts/cm-task-gate.py check-n5 \
 - Git 按有效 `policies.delivery`：diff 不 stage/commit；branch/draft-mr 提交
   `fix: {一句话} (档案: fixes/xxx.md)`，审查摘要进 commit message（同 N4）
 - 运行日志事件：`task_start`/`review`/`task_done`/`run_done` 照记，node 字段写 `FIX`
+- 授权交付：`run_done` 写入、该提交的改动已提交后按 `../../runtime/delivery-handover.md`「什么时候调用」判断，条件全满足就转交一次；没装增强包时什么都不变
 
 ## 微缺陷快速通道（四个硬门槛全中才准走）
 

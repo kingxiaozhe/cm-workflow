@@ -107,7 +107,7 @@ Codex 订阅、Codex API、Claude/Fable 等兼容 API 和浏览器账号由各�
 策略是执行选择，不是 Git 远端授权。`draft-mr` 到 N8 仍须取得本次明确授权后才能
 push 和创建 MR/PR；未授权时保留已验证的本地分支，不伪造 delivery 事件。
 唯一的例外是用户在本机装了交付增强包、给这个仓库写了授权记录，并且它的核对全过：这时由它按
-`skills/cm-ai/references/delivery-handover.md` 完成；三样缺一样就照上面的原文，配置本身仍不是授权。
+`runtime/delivery-handover.md` 完成；三样缺一样就照上面的原文，配置本身仍不是授权。
 
 配置只选择已有角色和策略，不增加 Agent 数量，不改变 N1–N8，也不改变外部专家的本地
 执行、人工审批和 N4 独立审查边界。
