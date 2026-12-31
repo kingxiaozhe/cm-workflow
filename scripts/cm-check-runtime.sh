@@ -724,7 +724,7 @@ for consumer in \
     fail "external-expert AUTO routing is not wired into $consumer"
 done
 
-for name in cm-challenge cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fix cm-refactor cm-check cm-runtime cm-notify; do
+for name in cm-challenge cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fast cm-fix cm-refactor cm-check cm-runtime cm-notify; do
   require_file "skills/$name/SKILL.md"
   require_file "compat/claude-commands/$name.md"
   wrapper="$ROOT/compat/claude-commands/$name.md"
@@ -735,6 +735,7 @@ for name in cm-challenge cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fix
 done
 
 # cm-check 第 2 组口径：除独立配置工具 cm-notify 外，核心 Skill 必须用链接或反引号路径引用真实存在的 runtime/ 合同。
+# cm-fast 与 cm-challenge 一样不在这个循环里：cm-fast 只靠自身正文执行，不引用 runtime/ 合同。
 for name in cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fix cm-refactor cm-check cm-runtime; do
   runtime_ref_ok=0
   for ref in $(grep -oE '(\]\(\.\./\.\./runtime/[A-Za-z0-9._/-]+\.(md|json|mjs)[)#]|`\.\./\.\./runtime/[A-Za-z0-9._/-]+\.(md|json|mjs)[`#])' "$ROOT/skills/$name/SKILL.md" | sed -E 's/^(\]\(|`)//; s/.$//'); do

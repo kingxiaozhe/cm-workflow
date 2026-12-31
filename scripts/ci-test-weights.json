@@ -178,6 +178,7 @@
   "cm-external-qa-fix.test.mjs": 25,
   "cm-external-review-reconciliation.test.mjs": 20,
   "cm-failover.test.mjs": 0.1,
+  "cm-fast.test.mjs": 0.1,
   "cm-fix-abandon.test.mjs": 36,
   "cm-fix-cause-invocation.test.mjs": 6.1,
   "cm-fix-cause-package.test.mjs": 0.2,
