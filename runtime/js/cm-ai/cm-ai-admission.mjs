@@ -96,12 +96,16 @@ function directory(value){
 // Whole-sentence start phrases only; generic consent stays not_approval (dogfood: 「批准开工」 was refused).
 export const APPROVAL_PHRASES=new Set(['开始','开始吧','可以开始','确认开始','开始执行','现在开始','可以，请开始开发',
   '开工','开工吧','批准开工','同意开工','批准开始','同意开始']);
+// Commas, 、, 。 and spaces between two characters carry no meaning (dogfood: 「批准，开工」 was refused).
+// Everything else stays and breaks the match: question marks, and a trailing comma that reads as unfinished.
+const withoutSeparators=value=>value.replace(/(?<=\p{Script=Han})[，,、。\s]+(?=\p{Script=Han})/gu,'');
+const APPROVAL_KEYS=new Set([...APPROVAL_PHRASES].map(withoutSeparators));
 function approvalIntent(response,assumeYes){
   if(assumeYes===true)return 'explicit';
   if(response===undefined||response===null||response==='')return 'none';
   if(typeof response!=='string')return 'not_approval';
   const normalized=response.trim().replace(/[。！!.～~\s]+$/gu,'');
-  return APPROVAL_PHRASES.has(normalized)?'explicit':'not_approval';
+  return APPROVAL_KEYS.has(withoutSeparators(normalized))?'explicit':'not_approval';
 }
 
 
