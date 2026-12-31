@@ -22,8 +22,8 @@
 //     "reviewRuntime": "codex" | "claude",  可选；省略沿用 runtime，恢复不能改
 //     "reviewConfig": "review.json",         可选
 //     "permissions": ["--allow-red-test", ...],   原样传给宿主，不另造一套词
-//     "answers": "answers",                  答案目录；abandon_step / abandon_review 可省略
-//     "reason": "旧本地步骤结果丢失"           abandon_step 必填并需 --allow-abandon；abandon_review 必填并需 --allow-abandon-review；rerun_blocked_step 必填并需 --allow-rerun-blocked-step
+//     "answers": "answers",                  答案目录；abandon_step / abandon_review / rerun_blocked_step / rewrite_step 可省略
+//     "reason": "旧本地步骤结果丢失"           abandon_step 必填并需 --allow-abandon；abandon_review 必填并需 --allow-abandon-review；rerun_blocked_step 必填并需 --allow-rerun-blocked-step；rewrite_step 必填并需 --allow-rewrite-step
 //     "inputLimit": 1048576                  可选；宿主输入与应答上限（65536–4194304，默认 65536）
 //   }
 //
@@ -77,11 +77,14 @@ const ASKS={
 const READ_ONLY=new Set(['status','final_review_package','completion_evidence','cause_review_package']);
 const KNOWN=new Set([...Object.keys(ASKS),...READ_ONLY,'cancel','handoff','publish_review','check_n5',
   'publish_dossier','learning_writeback','walkthrough','finish','final_review','cause_review',
-  'prepare_test_type_correction','prepare_command_correction','prepare_diagnosis_module_correction','prepare_walkthrough_module_correction','prepare_verification_recovery','reconcile_review','recover_final_review','abandon_step','abandon_review','rerun_blocked_step','resume','revision_test_check']);
+  'prepare_test_type_correction','prepare_command_correction','prepare_diagnosis_module_correction','prepare_walkthrough_module_correction','prepare_verification_recovery','reconcile_review','recover_final_review','abandon_step','abandon_review','rerun_blocked_step','rewrite_step','resume','revision_test_check']);
 
+// Operations that need only a single-line reason and their own launch flag, no answers.
+const REASONED_FLAGS=Object.freeze({abandon_step:'--allow-abandon',abandon_review:'--allow-abandon-review',
+  rerun_blocked_step:'--allow-rerun-blocked-step',rewrite_step:'--allow-rewrite-step'});
 function loadPlan(){
   const {operation,plan,base}=loadPlanFile({name:'cm-fix-drive.mjs',known:KNOWN});
-  const abandoning=['abandon_step','abandon_review','rerun_blocked_step'].includes(operation);
+  const abandoning=Object.hasOwn(REASONED_FLAGS,operation);
   requireFields(plan,['config','cwd','mode','hostContext','permissions',...(abandoning||['reconcile_review','prepare_test_type_correction','prepare_command_correction','prepare_diagnosis_module_correction','prepare_walkthrough_module_correction','prepare_verification_recovery','recover_final_review'].includes(operation)?[]:['answers'])]);
   if(!['create','resume'].includes(plan.mode))stop(2,'mode 只能是 create 或 resume');
   for(const key of ['runtime','reviewRuntime'])
@@ -102,7 +105,7 @@ function loadPlan(){
   if(Object.hasOwn(plan,'sourceCorrection')&&(operation!=='prepare_verification_recovery'||plan.mode!=='resume'||!plan.permissions.includes('--allow-source-correction')))stop(2,'sourceCorrection 仅用于 resume 的 prepare_verification_recovery，并须 --allow-source-correction');
   if(Object.hasOwn(plan,'verificationRecoveryAuthorization')&&!/^[a-f0-9]{64}$/.test(plan.verificationRecoveryAuthorization))stop(2,'verificationRecoveryAuthorization 必须是准备记录的摘要');
   if(operation==='reconcile_review'&&(plan.mode!=='resume'||typeof plan.invocationId!=='string'||!plan.invocationId))stop(2,'reconcile_review requires resume and original invocationId');
-  const abandonFlag=operation==='abandon_review'?'--allow-abandon-review':operation==='rerun_blocked_step'?'--allow-rerun-blocked-step':'--allow-abandon';
+  const abandonFlag=REASONED_FLAGS[operation];
   if(abandoning&&(!plan.permissions.includes(abandonFlag)||typeof plan.reason!=='string'
     ||!plan.reason.trim().length||Buffer.byteLength(plan.reason,'utf8')>1000||/[\r\n\0\u0085\u2028\u2029]/.test(plan.reason)))
     stop(2,`${operation} 需要 PLAN.reason（单行，最多 1000 字节）和 ${abandonFlag}`);
@@ -269,7 +272,7 @@ function main(){
   driveHost({host:HOST,args:hostArgs(loaded).slice(1),cwd:path.resolve(plan.cwd),operation,
     request:{...(operation==='prepare_diagnosis_module_correction'?{expected:plan.expected,previousInvocationStopped:plan.previousInvocationStopped,reason:plan.reason}:{}),...(operation==='prepare_walkthrough_module_correction'?{expected:plan.expected,walkthroughModuleCorrection:plan.walkthroughModuleCorrection,previousInvocationStopped:plan.previousInvocationStopped,reason:plan.reason}:{}),...(operation==='prepare_test_type_correction'?{expected:plan.expected,testTypeCorrection:plan.testTypeCorrection,previousInvocationStopped:plan.previousInvocationStopped,reason:plan.reason}:{}),...(operation==='prepare_command_correction'?{expected:plan.expected,commandCorrection:plan.commandCorrection,previousInvocationStopped:plan.previousInvocationStopped,reason:plan.reason}:{}),...(operation==='prepare_verification_recovery'?{expected:plan.expected,...(Object.hasOwn(plan,'sourceCorrection')?{sourceCorrection:plan.sourceCorrection}:{}),previousInvocationStopped:plan.previousInvocationStopped,reason:plan.reason}:{}),
       ...(operation==='recover_final_review'?{invocationId:plan.invocationId,packageDigest:plan.packageDigest,previousInvocationStopped:plan.previousInvocationStopped,reason:plan.reason}:{}),
-      ...(operation==='reconcile_review'?{invocationId:plan.invocationId}:{}),...(['abandon_step','abandon_review','rediagnose','rerun_blocked_step'].includes(operation)?{reason:plan.reason}:{}),
+      ...(operation==='reconcile_review'?{invocationId:plan.invocationId}:{}),...(Object.hasOwn(REASONED_FLAGS,operation)||operation==='rediagnose'?{reason:plan.reason}:{}),
       ...(operation==='prepare_revision'&&Object.hasOwn(plan,'revisionTests')?{tests:plan.revisionTests}:{})},
     answers,paths:{...paths,round},answerFor,
     sessionBoundary:(result,op)=>cmFixSessionBoundary(result,op,{archive,runId:config.identity?.runId}),
