@@ -63,6 +63,25 @@ test('spec approval accepts only normalized explicit start phrases',()=>fixture(
     assert.match(result.message,/回复.*开始/);
   }
 }));
+// Only separators between two characters are ignored; a leading or trailing comma reads as an unfinished sentence.
+test('separators inside a listed start phrase do not matter, and nothing looser is approved',()=>fixture(({specs,code})=>{
+  const status=path.join(specs,'.cm-specs-status');
+  fs.writeFileSync(status,JSON.stringify({status:'awaiting_review',features:['1.login'],testCases:[]}));
+  const before=fs.readFileSync(status);
+  const invoke=reply=>spawnSync(process.execPath,[entry,'--specs-dir',specs,'--code-project',code,'--approve','--approval-response',reply],{encoding:'utf8'});
+  for(const reply of ['不批准，开工','先不批准，开工','批准，先别开工','批准，开工？','批准？开工','批准，开工，但先别动数据库','批准，','同意，批准','可以，继续','可以，开始开发','，','、 。',
+    '开工，','批准，开工，','开始、','，开始','批准！开工']){
+    const result=invoke(reply);assert.equal(result.status,1,reply);
+    assert.equal(JSON.parse(result.stdout).approveRefused,'explicit_approval_required',reply);
+    assert.deepEqual(fs.readFileSync(status),before,reply);
+  }
+  for(const reply of ['批准，开工','批准,开工','批准、开工','批准。开工','批准 开工','批准， 开工。','同意，开始','可以，开始！','可以请开始开发']){
+    fs.writeFileSync(status,before);
+    const result=invoke(reply);assert.equal(result.status,0,`separator rejected: ${reply}`);
+    assert.equal(JSON.parse(result.stdout).state,'ready',reply);
+    assert.equal(JSON.parse(fs.readFileSync(status,'utf8')).approval.response,reply);
+  }
+}));
 test('approve writes only after a whitelisted reply and preserves the original reply',()=>fixture(({specs,code})=>{
   const status=path.join(specs,'.cm-specs-status');
   fs.writeFileSync(status,JSON.stringify({status:'awaiting_review',features:['1.login'],testCases:[]}));
