@@ -990,7 +990,7 @@ grep -Fq '这条分支要交付的全部任务' "$handover" && grep -Fq -- '-han
 [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/N8-finish.md")" -ge 2 ] &&
   [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/js-host.md")" -ge 2 ] ||
   fail "a caller no longer points to the delivery hand-over reference"
-for caller in skills/cm-ai/references/delivery-handover.md skills/cm-fix/SKILL.md runtime/workflow-config.md; do
+for caller in skills/cm-ai/references/delivery-handover.md skills/cm-fix/SKILL.md skills/cm-refactor/SKILL.md runtime/workflow-config.md; do
   grep -Fq 'runtime/delivery-handover.md' "$ROOT/$caller" ||
     fail "$caller no longer points to runtime/delivery-handover.md"
 done
