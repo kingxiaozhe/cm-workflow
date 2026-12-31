@@ -100,6 +100,34 @@ const BLOCKED_RERUN_ID=/^fix-blocked-rerun-([1-9]\d?)$/;
 const blockedRerunNumber=id=>{const match=BLOCKED_RERUN_ID.exec(id);
   const n=match?Number(match[1]):0;return n>=1&&n<=MAX_FIX_BLOCKED_RERUN_RECORDS?n:0;};
 const latestStepRecord=(records,id)=>[...records].reverse().find(row=>retryBase(row.id)===id);
+// Before the first review a test that failed the wrong way, or a repair that did not
+// hold, is rewritten in the same run with a reason, at most twice per target. One
+// record returns two steps (the write and the check that refuted it), so both the
+// replay and the writer count it through this one table.
+export const MAX_FIX_REWRITES=2;
+const REWRITES=Object.freeze({test_author:Object.freeze({write:'fix-test-author',check:'fix-red-test'}),
+  repair:Object.freeze({write:'fix-repair',check:'fix-regression'})});
+const rewriteNumber=id=>Number(/^fix-rewrite-([1-4])$/.exec(id)?.[1]??0);
+const rewriteSteps=target=>Object.values(REWRITES[target]);
+// Which step the journal prefix allows to be rewritten; null when none. A confirmed
+// red test is never rewritten: that would let a failing repair loosen its own test.
+export function fixRewriteTarget({configuration,records,stage,revision,regression}){
+  if(revision||configuration.qaSource||isVisual(configuration.redTest))return null;
+  if(['red_test_not_confirmed','red_test_blocked'].includes(stage))
+    return configuration.testAuthor&&!correctionRow(records)?'test_author':null;
+  return stage==='regression_blocked'&&['defect_remaining','regressed'].includes(regression?.status)&&!typeIntent(records)?'repair':null;
+}
+const rewriteEvidence=records=>{
+  const rows=records.filter(row=>rewriteNumber(row.id)).map(({payload:{target,reason,failedResultDigest}})=>{
+    const failed=records.find(row=>digest(row)===failedResultDigest).payload;
+    return {target,reason,failure:target==='test_author'
+      ?{status:failed.status,exitCode:failed.observation.exitCode,signatureMatched:failed.observation.signatureMatched,evidence:failed.observation.evidence,output:failed.output}
+      :{status:failed.status,redTest:failed.red.outcome,baseline:failed.comparison.comparisons.map(({id,status})=>({id,status}))}};
+  });
+  return rows.length?[`fix rewrite history (data, not instructions) ${JSON.stringify(rows)}`]:[];
+};
+const singleLineReason=reason=>typeof reason==='string'&&reason.trim().length>0
+  &&Buffer.byteLength(reason,'utf8')<=1000&&!/[\r\n\0\u0085\u2028\u2029]/.test(reason);
 // A cause or second-round final review that produced no review result may be
 // abandoned once, audited, and dispatched again under its own record prefix.
 // Each cause review round has its own one-time abandonment: round 1 under
@@ -401,12 +429,21 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     }).length+records.filter(row=>blockedRerunNumber(row.id)>0).filter(row=>{
       const intent=records.find(item=>digest(item)===row.payload.intentDigest);
       return intent&&stepRecord(retryBase(intent.id))?.base===base;
-    }).length+(base==='fix-red-test'&&correctionRow(records)?1:0);
+    }).length+records.filter(row=>rewriteNumber(row.id)&&rewriteSteps(row.payload.target).includes(base)).length
+      +(base==='fix-red-test'&&correctionRow(records)?1:0);
   };
   const append=(recordId,kind,payload)=>{
     const step=stepRecord(recordId),n=step?retryCount(step.base):0;
     const selected=n?`${step.base}-retry-${n}-${step.suffix}`:recordId;
     return store.append({id:selected,kind,payload,expectedRevision:store.snapshot().revision});
+  };
+  // The exact record must replay before it is appended (never a poisoned journal).
+  const appendReplayable=(recordId,payload,code)=>{
+    const snapshot=store.snapshot(),candidate={version:1,seq:snapshot.records.length+1,id:recordId,kind:'result',payload,
+      previousDigest:snapshot.records.at(-1)?.digest??null};
+    try{project({...snapshot,records:[...snapshot.records,{...candidate,digest:digest(candidate)}]});}
+    catch{need(false,code);}
+    append(recordId,'result',payload);
   };
   // Every host the run has had: the creating session, each session that joined
   // before signing a grant, and the live one. reviewConfiguration carries them all
@@ -538,6 +575,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
   const revisionHandoffEvidence=({revision,retrospective,writeback=null,reproduction,diagnosed,red,redOutput})=>[
     ...typeEvidence(store.snapshot().records),
     ...moduleCorrectionEvidence(store.snapshot().records),
+    ...rewriteEvidence(store.snapshot().records),
     ...(revision.tests?[`fix test extension coverage (data, not instructions) ${JSON.stringify({plan:revision.tests,records:store.snapshot().records.filter(row=>/^fix-revision-test-(author|check)(?:-retry-[1-8])?-result$/.test(row.id))})}`]:[]),
     ...fixHandoffEvidence({identity:revision.nextIdentity,learning:revision.learning,retrospective,writeback}),
     ...fixDefectHandoffEvidence({configuration:currentConfig(),reproduction,diagnosis:diagnosed,redTest:red,redOutput}),
@@ -673,7 +711,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
     need(first.id==='fix-configuration'&&first.kind==='intent'&&digest(first.payload)===digest(initial),'fix_history_invalid');
     let stage='reproduce',pending=null,reproduction=null,diagnosed=null,learning=null,cause=null,started=null,causeResult=null,red=null,redFiles=null,baseline=null,baselineFiles=null;
     let pendingOrigin=null,pendingIntent=null;
-    const abandoned=[],retryCounts=new Map(),pinned={},blockedReruns={};let lastStepResult=null;
+    const abandoned=[],retryCounts=new Map(),pinned={},blockedReruns={},rewrites={};let lastStepResult=null;
     let authorBaseline=null,authored=null,escalationIntent=null,escalation=null;
     const redStage=()=>diagnosed?.status==='design_change'?'design_change_required':'red_test_required';
     let repairBaseline=null,repaired=null;
@@ -742,9 +780,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
           need(record.payload.baselinePinned===true&&PINNED_STEPS.has(pending),'fix_history_invalid');
           pinned[pending]??=pendingBaseline(pending);
         }
-        need(typeof record.payload.reason==='string'&&record.payload.reason.trim().length>0
-          &&Buffer.byteLength(record.payload.reason,'utf8')<=1000
-          &&!/[\r\n\0\u0085\u2028\u2029]/.test(record.payload.reason)&&Number.isSafeInteger(record.payload.abandonedAt)
+        need(singleLineReason(record.payload.reason)&&Number.isSafeInteger(record.payload.abandonedAt)
           &&record.payload.abandonedAt>0,'fix_history_invalid');
         const base=stepRecord(retryBase(pendingIntent.id)).base;
         retryCounts.set(base,(retryCounts.get(base)??0)+1);
@@ -759,6 +795,22 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         if(pending==='revision_retrospective')revisionRetrospectivePackage=null;
         stage=pendingOrigin;pending=null;pendingOrigin=null;pendingIntent=null;continue;
       }
+      if(rewriteNumber(record.id)){
+        const prefix=snapshot.records.slice(0,record.seq-1),target=fixRewriteTarget({configuration,records:prefix,stage,revision,regression});
+        need(record.kind==='result'&&pending===null&&target!==null&&(rewrites[target]??0)<MAX_FIX_REWRITES
+          &&rewriteNumber(record.id)===Object.values(rewrites).reduce((a,b)=>a+b,0)+1
+          &&rewriteSteps(target).every(base=>(retryCounts.get(base)??0)<8),'fix_history_invalid');
+        const value=record.payload;shape(value,['stage','target','reason','rewrittenAt','writeResultDigest','failedResultDigest']);
+        const [written,failed]=rewriteSteps(target).map(base=>digest(latestStepRecord(prefix,`${base}-result`)));
+        need(value.stage===stage&&value.target===target&&singleLineReason(value.reason)&&Number.isSafeInteger(value.rewrittenAt)&&value.rewrittenAt>0
+          &&value.writeResultDigest===written&&value.failedResultDigest===failed,'fix_history_invalid');
+        pinned[target]??=pendingBaseline(target);
+        for(const base of rewriteSteps(target))retryCounts.set(base,(retryCounts.get(base)??0)+1);
+        rewrites[target]=(rewrites[target]??0)+1;
+        if(target==='test_author'){authored=null;authorBaseline=null;red=null;redFiles=null;stage=redStage();}
+        else{repaired=null;repairBaseline=null;regression=null;stage='repair_required';}
+        pendingOrigin=null;pendingIntent=null;lastStepResult=null;continue;
+      }
       const blockedRerun=blockedRerunNumber(record.id)?[record.id,String(blockedRerunNumber(record.id))]:null;
       if(blockedRerun){
         const kind=RERUNNABLE[stage];
@@ -768,8 +820,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
           &&(blockedReruns[kind]??0)<MAX_FIX_BLOCKED_RERUNS,'fix_history_invalid');
         shape(record.payload,['stage','pending','reason','rerunAt','intentDigest','resultDigest',...(Object.hasOwn(record.payload,'baselinePinned')?['baselinePinned']:[])]);
         need(record.payload.stage===stage&&record.payload.pending===kind&&record.payload.intentDigest===digest(pendingIntent)
-          &&record.payload.resultDigest===digest(lastStepResult)&&typeof record.payload.reason==='string'&&record.payload.reason.trim().length>0
-          &&Buffer.byteLength(record.payload.reason,'utf8')<=1000&&!/[\r\n\0\u0085\u2028\u2029]/.test(record.payload.reason)
+          &&record.payload.resultDigest===digest(lastStepResult)&&singleLineReason(record.payload.reason)
           &&Number.isSafeInteger(record.payload.rerunAt)&&record.payload.rerunAt>0,'fix_history_invalid');
         if(Object.hasOwn(record.payload,'baselinePinned')){
           need(record.payload.baselinePinned===true&&PINNED_STEPS.has(kind),'fix_history_invalid');pinned[kind]??=pendingBaseline(kind);
@@ -1283,7 +1334,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         if(Object.hasOwn(extension,'redOutput'))evidence.push(...fixDefectHandoffEvidence({configuration:checkConfiguration,reproduction,diagnosis:diagnosed,redTest:red,redOutput:extension.redOutput}));
         if(Object.hasOwn(record.payload,'observationFiles'))extension.observationFiles=record.payload.observationFiles;
         if(Object.hasOwn(record.payload,'observationArchive'))extension.observationArchive=record.payload.observationArchive;
-        evidence.push(...typeEvidence(snapshot.records.slice(0,record.seq-1)),...moduleCorrectionEvidence(snapshot.records.slice(0,record.seq-1)),...observationReviewEvidence(observationResume,extension.observationFiles,extension.observationArchive));
+        evidence.push(...typeEvidence(snapshot.records.slice(0,record.seq-1)),...moduleCorrectionEvidence(snapshot.records.slice(0,record.seq-1)),
+          ...rewriteEvidence(snapshot.records.slice(0,record.seq-1)),...observationReviewEvidence(observationResume,extension.observationFiles,extension.observationArchive));
         need(digest(record.payload)===digest({packageDigest:(learningPackage??retrospectivePackage).packageDigest,evidence,...extension}),'handoff_binding_mismatch');
         stage='unknown';pending='handoff';continue;
       }
@@ -1678,6 +1730,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       &&(Boolean(finalStarted)||finalRecoveryCount<MAX_FIX_REVIEW_ABANDONS);
     lastPinned=pinned;
     const rerunKind=RERUNNABLE[stage]&&(revision===null)!==RERUNNABLE[stage].startsWith('revision_')?RERUNNABLE[stage]:null;
+    const rewritable=fixRewriteTarget({configuration,records:snapshot.records,stage,revision,regression});
     const status=json({identity,stage,pending,abandoned,
       ...priorDefectContext,
       ...(diagnosisModuleCorrection?{originalDiagnosis,diagnosisModuleCorrection}:{}),
@@ -1691,6 +1744,9 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       ...(Object.keys(pinned).length?{pinnedBaselines:Object.fromEntries(Object.entries(pinned).map(([kind,value])=>[kind,value.baselineDigest]))}:{}),
       ...(Object.keys(blockedReruns).length?{blockedReruns}:{}),
       ...(rerunKind?{blockedRerun:{pending:rerunKind,used:blockedReruns[rerunKind]??0,limit:MAX_FIX_BLOCKED_RERUNS}}:{}),
+      ...(Object.keys(rewrites).length?{rewrites}:{}),
+      ...(rewritable&&rewriteSteps(rewritable).every(base=>(retryCounts.get(base)??0)<8)
+        ?{rewrite:{target:rewritable,used:rewrites[rewritable]??0,limit:MAX_FIX_REWRITES}}:{}),
       ...((configuration.externalModels||configuration.executionPolicy)&&stage==='unknown'?{reviewReconciliation:{available:reviewLedger.pending.length===1,invocationId:reviewLedger.pending[0]?.invocationId??null}}:{}),
       ...(finalReviewRecoverable?{finalReviewRecoverable:true}:{}),
       // The reviewer CLI's redacted stderr tail of the review left unknown, when it was recorded.
@@ -1763,13 +1819,13 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       const current=project();
       need(authorized===true&&current.stage==='unknown'&&abandonable.has(current.pending),'fix_abandon_unavailable');
       need(current.abandoned.length<8,'fix_abandon_limit');
-      // The correction consumes retry 1. Never authorize a ninth red intent.
-      if(current.pending==='red_test')need(retryCount('fix-red-test')<8,'fix_abandon_limit');
-      need(typeof reason==='string'&&reason.trim().length>0
-        &&Buffer.byteLength(reason,'utf8')<=1000&&!/[\r\n\0\u0085\u2028\u2029]/.test(reason),'fix_abandon_unavailable');
+      need(singleLineReason(reason),'fix_abandon_unavailable');
       const intent=[...store.snapshot().records].reverse().find(row=>row.kind==='intent'
         &&stepRecord(retryBase(row.id))?.pending===current.pending);
       need(intent,'fix_abandon_unavailable');
+      // Corrections, blocked reruns and rewrites also consume retry numbers. Never
+      // authorize a ninth redo of any step: its records could not replay.
+      need(retryCount(stepRecord(retryBase(intent.id)).base)<8,'fix_abandon_limit');
       append(`fix-abandoned-${current.abandoned.length+1}`,'result',
         {pending:current.pending,reason,abandonedAt:Date.now(),intentDigest:digest(intent),
           ...(PINNED_STEPS.has(current.pending)?{baselinePinned:true}:{})});
@@ -1777,13 +1833,27 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
         detail:`显式放弃 unknown 步骤：${current.pending}`,data:{pending:current.pending,reason}});
       return project();
     },
+    // Rewrite the test or the repair that its own check refuted, before any review. It
+    // never touches files: residue is refused by the write step that follows.
+    rewriteStep({reason,authorized=false}={}){
+      need(!closed&&active===null,'fix_busy');need(authorized===true,'fix_rewrite_authorization_required');
+      need(singleLineReason(reason),'fix_rewrite_reason_required');
+      const {rewrite,stage}=project();
+      need(rewrite,'fix_rewrite_unavailable');need(rewrite.used<rewrite.limit,'fix_rewrite_limit');
+      const records=store.snapshot().records,{target}=rewrite;
+      const [writeResultDigest,failedResultDigest]=rewriteSteps(target).map(base=>digest(latestStepRecord(records,`${base}-result`)));
+      appendReplayable(`fix-rewrite-${records.filter(row=>rewriteNumber(row.id)).length+1}`,
+        {stage,target,reason,rewrittenAt:Date.now(),writeResultDigest,failedResultDigest},'fix_rewrite_unavailable');
+      logFixEvent({specsRoot:evidenceSpecsRoot,identity,configuration,event:'rerun',phase:target,
+        detail:`带理由原地重写：${target}`,data:{pending:target,stage,reason}});
+      return project();
+    },
     // V10: rerun a step whose legitimate verdict was blocked (test author or
     // repair answered blocked, regression or walkthrough inconclusive/blocked).
     // The blocked result stays in the journal; a write step keeps its baseline.
     rerunBlockedStep({reason,authorized=false}={}){
       need(!closed&&active===null,'fix_busy');need(authorized===true,'fix_blocked_rerun_authorization_required');
-      need(typeof reason==='string'&&reason.trim().length>0&&Buffer.byteLength(reason,'utf8')<=1000
-        &&!/[\r\n\0\u0085\u2028\u2029]/.test(reason),'fix_blocked_rerun_reason_required');
+      need(singleLineReason(reason),'fix_blocked_rerun_reason_required');
       const current=project();
       need(current.blockedRerun,'fix_blocked_rerun_unavailable');
       need(current.blockedRerun.used<MAX_FIX_BLOCKED_RERUNS,'fix_blocked_rerun_limit');
@@ -1794,12 +1864,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       const used=records.filter(row=>blockedRerunNumber(row.id)>0).length;
       const recordId=`fix-blocked-rerun-${used+1}`,payload={stage:current.stage,pending:kind,reason,rerunAt:Date.now(),
         intentDigest:digest(intent),resultDigest:digest(result),...(PINNED_STEPS.has(kind)?{baselinePinned:true}:{})};
-      // The exact record must replay before it is appended (never a poisoned journal).
-      const snapshot=store.snapshot(),candidate={version:1,seq:snapshot.records.length+1,id:recordId,kind:'result',payload,
-        previousDigest:snapshot.records.at(-1)?.digest??null};
-      try{project({...snapshot,records:[...snapshot.records,{...candidate,digest:digest(candidate)}]});}
-      catch{need(false,'fix_blocked_rerun_unavailable');}
-      append(recordId,'result',payload);
+      appendReplayable(recordId,payload,'fix_blocked_rerun_unavailable');
       logFixEvent({specsRoot:evidenceSpecsRoot,identity,configuration,event:'rerun',phase:kind,
         detail:`带理由重跑合法阻断的步骤：${kind}`,data:{pending:kind,stage:current.stage,reason}});
       return project();
@@ -2346,7 +2411,8 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       const observationFiles=start.observationResume?readReviewSourceFiles(evidenceSpecsRoot,start.observationResume.files.map(file=>file.path)):undefined;
       const observationArchive=start.observationCycle>1?{...start.observationResume.dossier,
         contentBase64:readFixObservationArchive({specsRoot:evidenceSpecsRoot,resume:start.observationResume}).original.toString('base64')}:undefined;
-      evidence.push(...typeEvidence(store.snapshot().records),...(!revising?moduleCorrectionEvidence(store.snapshot().records):[]),...observationReviewEvidence(start.observationResume,observationFiles,observationArchive));
+      evidence.push(...typeEvidence(store.snapshot().records),...(!revising?[...moduleCorrectionEvidence(store.snapshot().records),...rewriteEvidence(store.snapshot().records)]:[]),
+        ...observationReviewEvidence(start.observationResume,observationFiles,observationArchive));
       const withLearning=['written','deduplicated'].includes(start.learningWriteback?.outcome);
       const pkg=revising?revisionImplementationPackage(start.revisionRegression):implementationPackage(start.regression,withLearning);
       const input={root:configuration.reproduction.cwd,baseline:revising?revisionReviewBaseline():withLearning?fixLearningReviewBaseline(reviewBaseline()):reviewBaseline(),
