@@ -111,6 +111,7 @@
   "cm-bootstrap-review-recovery.test.mjs": 4,
   "cm-capability-gate.test.mjs": 6.8,
   "cm-challenge.test.mjs": 0.1,
+  "cm-check-delivery-handover.test.mjs": 11,
   "cm-check-drive.test.mjs": 1.1,
   "cm-check-host.test.mjs": 1.8,
   "cm-check-timing.test.mjs": 0.9,
