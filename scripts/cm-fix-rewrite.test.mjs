@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {openFixExecution,fixRewriteTarget,MAX_FIX_REWRITES} from '../runtime/js/cm-fix/execution.mjs';
 import {openExecutionStore} from '../runtime/js/cm-ai/execution-store.mjs';
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
@@ -32,6 +34,7 @@ const RED="import {value} from './value.mjs';if(value!==2){console.error('BUG');
 const GREEN='process.exit(0);\n',WRONG="console.error('typo');process.exit(1);\n",HANG='setInterval(()=>{},1000);\n';
 const ORIGINAL='export const value=1;\n',FIXED='export const value=2;\n',NOT_FIXED='export const value=3;\n',BREAKS="export const value=2;export const old='broken';\n";
 const ok={authorized:true,reason:'The previous attempt was wrong'};
+const PREVIEW=fileURLToPath(new URL('./cm-fix-command-correction.mjs',import.meta.url));
 // tests / repairs: what each authoring or repair answer writes, in order; the last one repeats.
 async function fixture(t,{tests=[RED],repairs=[FIXED],testAuthor=true,jest=false,existing=null,verdict='approved',extra={},jestError='Error: Could not find a config file based on provided values:',redArgs=[]}={}){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fix-rewrite-'))),cwd=path.join(root,'code'),specsRoot=path.join(root,'specs');
@@ -207,11 +210,24 @@ test('TC-006 a corrected Jest command and a rewritten test do not combine; neith
   assert.equal(corrected.owner.prepareCommandCorrection(correct(corrected)).stage,'red_test_required');
   assert.equal((await corrected.owner.runRedTest({authorized:true})).stage,'red_test_not_confirmed');
   refused(corrected,'fix_rewrite_unavailable');assert.equal(corrected.owner.status().stage,'red_test_not_confirmed');
-  const rewritten=await fixture(t,{jest:true});await author(rewritten);rewritten.owner.rewriteStep(ok);
+  const rewritten=await fixture(t,{jest:true});await author(rewritten);const preview=correct(rewritten);rewritten.owner.rewriteStep(ok);
   assert.equal(await author(rewritten),'red_test_not_confirmed');
-  const input=correct(rewritten),before=rewritten.bytes();
-  assert.throws(()=>rewritten.owner.prepareCommandCorrection(input),{code:'fix_command_correction_binding'});
+  const before=rewritten.bytes();
+  assert.throws(()=>correct(rewritten),{code:'fix_command_correction_history'});
+  assert.throws(()=>rewritten.owner.prepareCommandCorrection(preview),{code:'fix_command_correction_history'});
   assert.deepEqual(rewritten.bytes(),before);
+});
+
+test('the read-only preview command refuses a rewritten test, as the correction itself does',async t=>{
+  const f=await fixture(t,{jest:true});assert.equal(await author(f),'red_test_not_confirmed');
+  const {hostContextId,...configuration}=f.configuration,config=path.join(f.specsRoot,'..','config.json');
+  fs.writeFileSync(config,JSON.stringify({...configuration,specsRoot:f.specsRoot,identity:f.identity}));
+  const preview=()=>{const r=spawnSync(process.execPath,[PREVIEW,'--config',config,'--jest-config','app/package.json'],{encoding:'utf8',timeout:30000});return {status:r.status,...JSON.parse(r.stdout||r.stderr)};};
+  const first=preview();assert.equal(first.status,0);assert.equal(first.eligible,true);
+  f.owner.rewriteStep(ok);assert.equal(await author(f),'red_test_not_confirmed');
+  const before=f.bytes();
+  assert.deepEqual(preview(),{status:1,eligible:false,code:'fix_command_correction_history'});
+  assert.deepEqual(f.bytes(),before);
 });
 
 test('guidance names the command correction only while this run would accept it',async t=>{
