@@ -16,6 +16,8 @@ import {verifyFixRedEvidence} from '../runtime/js/cm-fix/red-test.mjs';
 import {prepareFixRepair} from '../runtime/js/cm-fix/repair.mjs';
 import {prepareFixTestAuthor} from '../runtime/js/cm-fix/test-author.mjs';
 import {TYPE_INTENT} from '../runtime/js/cm-fix/test-type-recovery.mjs';
+import {fixProgress} from '../runtime/js/cm-fix/progress.mjs';
+import {EXECUTION_POLICY_V1} from '../runtime/js/cm-ai/execution-policy.mjs';
 
 // Never write the real ~/.cm-workflow home or its global log from this suite.
 const isolatedHome=fs.mkdtempSync(path.join(os.tmpdir(),'cm-fix-rewrite-home-'));
@@ -31,7 +33,7 @@ const GREEN='process.exit(0);\n',WRONG="console.error('typo');process.exit(1);\n
 const ORIGINAL='export const value=1;\n',FIXED='export const value=2;\n',NOT_FIXED='export const value=3;\n',BREAKS="export const value=2;export const old='broken';\n";
 const ok={authorized:true,reason:'The previous attempt was wrong'};
 // tests / repairs: what each authoring or repair answer writes, in order; the last one repeats.
-async function fixture(t,{tests=[RED],repairs=[FIXED],testAuthor=true,jest=false,existing=null,verdict='approved'}={}){
+async function fixture(t,{tests=[RED],repairs=[FIXED],testAuthor=true,jest=false,existing=null,verdict='approved',extra={},jestError='Error: Could not find a config file based on provided values:',redArgs=[]}={}){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fix-rewrite-'))),cwd=path.join(root,'code'),specsRoot=path.join(root,'specs');
   fs.mkdirSync(cwd);fs.mkdirSync(specsRoot);
   const write=(file,text)=>{fs.mkdirSync(path.dirname(path.join(cwd,file)),{recursive:true});fs.writeFileSync(path.join(cwd,file),text);};
@@ -42,7 +44,7 @@ async function fixture(t,{tests=[RED],repairs=[FIXED],testAuthor=true,jest=false
   if(jest){
     write('app/package.json',JSON.stringify({jest:{}}));
     // Configuration-discovery fixture only, not an actual Jest installation.
-    write('app/node_modules/jest/bin/jest.js',`if(!process.argv.includes('--config')){console.error('Error: Could not find a config file based on provided values:\\ncwd: "'+process.cwd()+'"');process.exit(1)}import(process.cwd()+'/red.mjs');`);
+    write('app/node_modules/jest/bin/jest.js',`if(!process.argv.includes('--config')){console.error(${JSON.stringify(jestError)}+'\\ncwd: "'+process.cwd()+'"');process.exit(1)}import(process.cwd()+'/red.mjs');`);
     command=[process.execPath,'app/node_modules/jest/bin/jest.js','--rootDir','app'];
   }
   if(!testAuthor)write('red.mjs',tests[0]);
@@ -51,10 +53,10 @@ async function fixture(t,{tests=[RED],repairs=[FIXED],testAuthor=true,jest=false
     causeReview:{reviewerId:'reviewer',adapterId:'codex-review-adapter',provider:'codex',requestedModel:'synthetic',contextId:'review-context',excludedThreadIds:[]},
     reproduction:{cwd,command:[process.execPath,'reproduce.mjs'],expectedFailure:failure,timeoutMs:1500},
     ...(testAuthor?{testAuthor:{requirements:['requirements.md']}}:{}),
-    redTest:{cwd,testFiles:['red.mjs'],command,expectedFailure:failure,timeoutMs:1500},
+    redTest:{cwd,testFiles:['red.mjs'],command:[...command,...redArgs],expectedFailure:failure,timeoutMs:1500},
     baseline:{cwd,testFiles:['existing.mjs'],commands:[{id:'existing',command:[process.execPath,'existing.mjs']}],timeoutMs:1500},
     repair:{scope:['value.mjs'],requirements:['requirements.md']},
-    walkthrough:{timeoutMs:1500,flows:[{id:'value-flow',modules:['value'],kind:'commands',steps:['Read value'],expected:['Value is 2'],command}]}};
+    walkthrough:{timeoutMs:1500,flows:[{id:'value-flow',modules:['value'],kind:'commands',steps:['Read value'],expected:['Value is 2'],command}]},...extra};
   const learning={files:[],contextDigest:digest([]),application:{contextDigest:digest([]),status:'no_relevant_lesson',summary:'Fixture'}};
   let authored=0,repaired=0;const next=(list,index)=>list[Math.min(index,list.length-1)],packages=[];
   const bridge={async call(kind){
@@ -210,6 +212,32 @@ test('TC-006 a corrected Jest command and a rewritten test do not combine; neith
   const input=correct(rewritten),before=rewritten.bytes();
   assert.throws(()=>rewritten.owner.prepareCommandCorrection(input),{code:'fix_command_correction_binding'});
   assert.deepEqual(rewritten.bytes(),before);
+});
+
+test('guidance names the command correction only while this run would accept it',async t=>{
+  const hint=f=>fixProgress(f.owner.status(),f.configuration).nextAction,names=/prepare_command_correction/;
+  const accepts=f=>{
+    const declaration={kind:'jest-config-path',path:'app/package.json'},before=f.bytes();
+    try{f.owner.prepareCommandCorrection({authorized:true,declaration,previousInvocationStopped:true,reason:'Add the config path',expected:f.owner.inspectCommandCorrection({declaration})});return true;}
+    catch{return false;}finally{f.restore(before);}
+  };
+  const open=await fixture(t,{jest:true});assert.equal(await author(open),'red_test_not_confirmed');
+  assert.match(hint(open),names);assert.equal(accepts(open),true);
+  open.owner.rewriteStep(ok);assert.equal(await author(open),'red_test_not_confirmed');
+  assert.equal(open.owner.status().rewrite.used,1);assert.equal(accepts(open),false);assert.doesNotMatch(hint(open),names);
+  assert.match(hint(open),/已用 1\/2 次.*重写测试没有用/);
+  open.owner.rewriteStep(ok);await author(open);assert.match(hint(open),/已用满 2 次/);assert.doesNotMatch(hint(open),names);
+  const closed={
+    'external models':{jest:true,extra:{externalModels:{schemaVersion:1,providers:{codex:{model:'synthetic',effort:'low'}}}}},
+    'execution policy':{jest:true,extra:{executionPolicy:EXECUTION_POLICY_V1}},
+    'a Jest failure that is not discovery':{jest:true,jestError:'Error: Cannot find module'},
+    'a red test that already names its config':{jest:true,redArgs:['--config','app/package.json'],
+      tests:["console.error('Error: Could not find a config file based on provided values:\\ncwd: \"'+process.cwd()+'\"');process.exit(1);\n"]},
+  };
+  for(const [name,options] of Object.entries(closed)){
+    const f=await fixture(t,options);assert.equal(await author(f),'red_test_not_confirmed',name);
+    assert.equal(f.owner.status().rewrite.used,0,name);assert.equal(accepts(f),false,name);assert.doesNotMatch(hint(f),names,name);
+  }
 });
 
 test('TC-008 a second round still lists the rewrites; a run without any keeps the original evidence',async t=>{

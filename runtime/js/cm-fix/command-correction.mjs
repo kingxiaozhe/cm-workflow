@@ -1,4 +1,5 @@
 // Read-only qualification and immutable record validation for one startup correction.
+import path from 'node:path';
 import {digest,json,need,shape} from '../cm-ai/effect-contract.mjs';
 import {verifyFixRedEvidence} from './red-test.mjs';
 import {COMMAND_CORRECTION,correctionRow,deriveJestCorrection,readCorrectionConfig,correctionFiles} from './jest-command-correction.mjs';
@@ -34,4 +35,16 @@ export function inspectCommandCorrectionTarget({configuration,records,status,spe
  need(commands.every(c=>!c.before.includes('--')&&!c.before.includes('-c')),'fix_command_correction_config');
  return {configurationDigest:digest(configuration),historyDigest:digest(records),redResultDigest:digest(records.at(-1)),outputSha256:status.redTest.output.sha256,
   declaration:json(declaration),configFile,commands,files,snapshotDigest:digest(files)};
+}
+// Whether prepare_command_correction would still be accepted, for guidance only. The preview above does
+// not check that the first red test is the latest record; the package.json can only sit in --rootDir.
+export function commandCorrectionAvailable({configuration,records,status,specsRoot}){
+ if(status.stage!=='red_test_not_confirmed'||records.at(-1)?.id!=='fix-red-test-result')return false;
+ const command=configuration.redTest?.command??[],at=command.indexOf('--rootDir');
+ if(at<0||!command[at+1])return false;
+ try{
+  const {commands}=inspectCommandCorrectionTarget({configuration,records,status,specsRoot,
+   declaration:{kind:'jest-config-path',path:path.posix.join(command[at+1],'package.json')}});
+  return commands.some(c=>c.id==='red-test');
+ }catch{return false;}
 }

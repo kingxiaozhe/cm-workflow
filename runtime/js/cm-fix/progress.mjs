@@ -132,7 +132,8 @@ export function fixProgress(status,config={},authorization={}){
     const notRun=stage==='red_test_blocked',rerun=status.blockedRerun;
     // Point elsewhere only where that other way is still open and would help.
     const cause=notRun?`测试没跑成（${status.redTest?.observation?.evidence??'原因未记录'}）；环境原因先处理好，并确认上次的测试进程已经结束。`
-      :testing?'如果是测试命令或测试框架配置的问题，重写测试没有用：先看红灯输出，Jest 找不到配置文件时改用 prepare_command_correction，它只能在重写之前用。'
+      :testing?'如果是测试命令或测试框架配置的问题，重写测试没有用：先看红灯输出'
+        +(status.commandCorrectionAvailable?'，Jest 找不到配置文件时改用 prepare_command_correction，它只能在重写之前用。':'。')
       :rerun&&rerun.used<rerun.limit?'如果是环境原因，改用 rerun_blocked_step（--allow-rerun-blocked-step）重跑回归。':'';
     return {...result,current:notRun?'红灯测试没跑成':testing?'红灯测试没有按预期失败':'修复后回归没有通过',blocker:stage,requiresUser:true,
       nextAction:used<limit
