@@ -53,7 +53,7 @@
 
 | 代码 | 含义与处理 |
 | --- | --- |
-| `fix_command_correction_unavailable` | 阶段、失败证据或运行类型不适用；保留原现场。 |
+| `fix_command_correction_unavailable` | 阶段、失败证据或运行类型不适用，或红测命令已带 `--config`、不在更正范围；保留原现场。 |
 | `fix_command_correction_history` | 最新记录已不是第一次红测结果，例如测试重写过或红测重跑过；本入口不再可用，按状态提示的下一步走。 |
 | `fix_command_correction_config` | 配置文件内容、路径或原 argv 不满足限定形状；不改命令迁就入口。 |
 | `fix_command_correction_used` | 唯一更正记录已存在；沿已记录路径推进，不能再准备。 |

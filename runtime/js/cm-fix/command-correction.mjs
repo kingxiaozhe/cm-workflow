@@ -35,6 +35,8 @@ export function inspectCommandCorrectionTarget({configuration,records,status,spe
  const mutable=[...(configuration.repair?.scope??[]),...(configuration.redTest?.testFiles??[]),...(configuration.baseline?.testFiles??[])];
  need(!mutable.includes(declaration.path),'fix_command_correction_config');
  const configFile=readCorrectionConfig(configuration,declaration),commands=deriveJestCorrection(configuration,declaration,configFile),files=correctionFiles(configuration,declaration);
+ // A red command that already names a config would not change; correcting only the others cannot help.
+ need(commands.some(c=>c.id==='red-test'),'fix_command_correction_unavailable');
  need(commands.every(c=>!c.before.includes('--')&&!c.before.includes('-c')),'fix_command_correction_config');
  return {configurationDigest:digest(configuration),historyDigest:digest(records),redResultDigest:digest(records.at(-1)),outputSha256:status.redTest.output.sha256,
   declaration:json(declaration),configFile,commands,files,snapshotDigest:digest(files)};
@@ -46,8 +48,8 @@ export function commandCorrectionAvailable({configuration,records,status,specsRo
  const command=configuration.redTest?.command??[],at=command.indexOf('--rootDir');
  if(at<0||!command[at+1])return false;
  try{
-  const {commands}=inspectCommandCorrectionTarget({configuration,records,status,specsRoot,
+  inspectCommandCorrectionTarget({configuration,records,status,specsRoot,
    declaration:{kind:'jest-config-path',path:path.posix.join(command[at+1],'package.json')}});
-  return commands.some(c=>c.id==='red-test');
+  return true;
  }catch{return false;}
 }

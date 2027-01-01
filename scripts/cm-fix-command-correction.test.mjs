@@ -18,7 +18,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 const DRIVER=fileURLToPath(new URL('./cm-fix-drive.mjs',import.meta.url));
 const INSPECT=fileURLToPath(new URL('./cm-fix-command-correction.mjs',import.meta.url));
 
-async function fixture(t,{green=false,unrelated=false,closeout=false,summaryFailure=false,configRepairScope=false,commandSuffix=[]}={}){
+async function fixture(t,{green=false,unrelated=false,closeout=false,summaryFailure=false,configRepairScope=false,commandSuffix=[],redSuffix=[]}={}){
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fix-jest-correction-'))),cwd=path.join(root,'code'),specsRoot=path.join(root,'specs');
  fs.mkdirSync(path.join(cwd,'app/node_modules/jest/bin'),{recursive:true});fs.mkdirSync(specsRoot);
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -27,12 +27,12 @@ async function fixture(t,{green=false,unrelated=false,closeout=false,summaryFail
  fs.writeFileSync(path.join(cwd,'value.mjs'),'export const value=1;');
  fs.writeFileSync(path.join(cwd,'test.mjs'),"import {value} from './value.mjs';if(value!==2){console.error('TARGET BUG');process.exit(1)}");
  const cli='app/node_modules/jest/bin/jest.js',callsPath=path.join(root,'check-calls');
- fs.writeFileSync(path.join(cwd,cli),`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(callsPath)},'1');if(!process.argv.includes('--config')){console.error('Error: Could not find a config file based on provided values:\\ncwd: "'+process.cwd()+'"');process.exit(1)}if(process.argv.includes('--baseline'))process.exit(0);import(process.cwd()+'/test.mjs');`);
+ fs.writeFileSync(path.join(cwd,cli),`const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(callsPath)},'1');if(!process.argv.includes('--config')||process.argv.includes('missing')){console.error('Error: Could not find a config file based on provided values:\\ncwd: "'+process.cwd()+'"');process.exit(1)}if(process.argv.includes('--baseline'))process.exit(0);import(process.cwd()+'/test.mjs');`);
  if(summaryFailure){const file=path.join(cwd,cli);fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('process.exit(1)',"console.error('Test Suites: 1 failed, 1 total');process.exit(1)"));}
  const command=[process.execPath,cli,'--rootDir','app',...commandSuffix];
  const options={specsRoot,identity:{repositoryId:'fixture',runId:'jest-command',taskId:'T-FIX-command',attempt:1},create:true,configuration:{hostContextId:'fixture-host',defect:'Wrong constant',
   reproduction:{cwd,command:[process.execPath,'test.mjs'],expectedFailure:{exitCode:1,outputIncludes:'TARGET BUG'},timeoutMs:3000},
-  redTest:{cwd,command:green?[process.execPath,'-e','process.exit(0)']:unrelated?[process.execPath,'-e',"console.error('OTHER');process.exit(1)"]:command,testFiles:['test.mjs'],expectedFailure:{exitCode:1,outputIncludes:'TARGET BUG'},timeoutMs:3000},
+  redTest:{cwd,command:green?[process.execPath,'-e','process.exit(0)']:unrelated?[process.execPath,'-e',"console.error('OTHER');process.exit(1)"]:[...command,...redSuffix],testFiles:['test.mjs'],expectedFailure:{exitCode:1,outputIncludes:'TARGET BUG'},timeoutMs:3000},
   baseline:{cwd,testFiles:['test.mjs'],commands:[{id:'existing',command:[...command,'--baseline']}],timeoutMs:3000},
   repair:{scope:configRepairScope?['value.mjs','app/package.json']:['value.mjs'],requirements:['value.mjs']},walkthrough:{flows:[{id:'flow',modules:['one'],kind:'commands',steps:['Run constant'],expected:['No error'],command}],timeoutMs:3000}}};
  if(closeout){options.configuration.reviewRuntime='claude';options.configuration.causeReview={reviewerId:'fixture-cause',adapterId:'claude-review-adapter',provider:'claude',requestedModel:'synthetic',contextId:'fixture-cause-context',excludedThreadIds:[]};}
@@ -208,4 +208,13 @@ test('qualification refuses Jest option separators and existing short config ali
   const f=await fixture(t,{commandSuffix}),before=f.state();
   assert.throws(()=>f.owner.inspectCommandCorrection({declaration:f.declaration}),{code:'fix_command_correction_config'});assert.deepEqual(f.state(),before);
  }
+});
+
+test('preview refuses when the red command already names a config, even if another Jest command does not',async t=>{
+ const f=await fixture(t,{redSuffix:['--config','missing']}),before=f.state();
+ const {hostContextId,...configuration}=f.options.configuration,config=path.join(f.root,'config.json');
+ fs.writeFileSync(config,JSON.stringify({...configuration,specsRoot:f.specsRoot,identity:f.options.identity}));
+ const preview=spawnSync(process.execPath,[INSPECT,'--config',config,'--jest-config',f.declaration.path],{encoding:'utf8',timeout:30000});
+ assert.deepEqual({status:preview.status,...JSON.parse(preview.stdout||preview.stderr)},{status:1,eligible:false,code:'fix_command_correction_unavailable'});
+ assert.equal(f.owner.status().commandCorrectionAvailable,undefined);assert.deepEqual(f.state(),before);
 });
