@@ -21,6 +21,9 @@ export function inspectCommandCorrectionTarget({configuration,records,status,spe
  need(!correctionRow(records),'fix_command_correction_used');
  need(status.stage==='red_test_not_confirmed'&&status.redTest?.status==='not_red'
   &&!configuration.qaSource&&!configuration.externalModels&&!configuration.executionPolicy,'fix_command_correction_unavailable');
+ // Only the first red test result qualifies: after a rewrite or a repeated red test the record
+ // validation above refuses, so the preview must refuse too.
+ need(records.at(-1)?.id==='fix-red-test-result','fix_command_correction_history');
  const raw=verifyFixRedEvidence(status.redTest,configuration.redTest,specsRoot);
  const stderr=Buffer.from(raw.stderrBase64,'base64').toString('utf8');
  const stdout=Buffer.from(raw.stdoutBase64,'base64').toString('utf8');
@@ -36,10 +39,10 @@ export function inspectCommandCorrectionTarget({configuration,records,status,spe
  return {configurationDigest:digest(configuration),historyDigest:digest(records),redResultDigest:digest(records.at(-1)),outputSha256:status.redTest.output.sha256,
   declaration:json(declaration),configFile,commands,files,snapshotDigest:digest(files)};
 }
-// Whether prepare_command_correction would still be accepted, for guidance only. The preview above does
-// not check that the first red test is the latest record; the package.json can only sit in --rootDir.
+// Whether prepare_command_correction would still be accepted, for guidance only. The package.json can
+// only sit in --rootDir.
 export function commandCorrectionAvailable({configuration,records,status,specsRoot}){
- if(status.stage!=='red_test_not_confirmed'||records.at(-1)?.id!=='fix-red-test-result')return false;
+ if(status.stage!=='red_test_not_confirmed')return false;
  const command=configuration.redTest?.command??[],at=command.indexOf('--rootDir');
  if(at<0||!command[at+1])return false;
  try{
