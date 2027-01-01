@@ -8,6 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 // develop is opt-in: only the batch driver allows it (session members' protected proposals).
 const DEFAULT_KINDS=['qa_logic','qa_browser','verification_precheck','prd_materials'];
 const KINDS=new Set([...DEFAULT_KINDS,'develop']);
+export const LIVE_ANSWER_WAIT_MS=900000;
 const fail=code=>{throw Error(code);};
 const inside=(root,file)=>file===root||file.startsWith(root+path.sep);
 function resolvedFutureRoot(file){
@@ -37,7 +38,7 @@ export function createLiveEvidence(config,{base,protectedRoots=[],notify=()=>{},
     ||!Array.isArray(config.kinds)||!config.kinds.length
     ||new Set(config.kinds).size!==config.kinds.length
     ||!config.kinds.every(kind=>KINDS.has(kind)&&allowedKinds.includes(kind)))fail('live_evidence_invalid_config');
-  const timeout=config.timeoutMs??900000;
+  const timeout=config.timeoutMs??LIVE_ANSWER_WAIT_MS;
   if(!Number.isSafeInteger(timeout)||timeout<1||timeout>3600000
     ||!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>4194304
     ||Object.entries(minimumTimeouts).some(([kind,ms])=>!KINDS.has(kind)||!Number.isSafeInteger(ms)||ms<1))fail('live_evidence_invalid_limit');
