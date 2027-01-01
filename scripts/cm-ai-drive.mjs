@@ -634,14 +634,17 @@ export function projectDevelopAttempts(status,operation){
   // Review dispatch is direct; both attempts follow the same reachable-state rules.
   return controlDevelopAttempts(status,operation);
 }
-function predictedQaAsks(definition,qa){
+// The cases the QA after this task asks for or runs, as the executor itself would select them.
+export function predictedQaCases(definition,qa){
   // Reuse the executor's validated initial plan for policy applicability.
   // QA runs after this task completes, so project its task
   // state at that point before applying the executor's taskIds deferral rule.
   const executor=createHostQaExecutor({specsDir:definition.specsDir,codeProject:definition.codeProject,
     feature:definition.feature,requirements:definition.requirements,runtime:'codex',
     ...(definition.codeProjects?{codeProjects:definition.codeProjects}:{}),
-    ...qa,timeoutMs:1800000,logHome:path.join(definition.specsDir,'.reviews','host-log-mirror')});
+    // The same keys the host hands its executor: the rest of qa (criticalPaths, timeoutMs) is not the executor's.
+    commands:qa.commands,environment:qa.environment,...(qa.nativeBrowserCommands?{nativeBrowserCommands:true}:{}),
+    timeoutMs:1800000,logHome:path.join(definition.specsDir,'.reviews','host-log-mirror')});
   const plan=executor.configuration.plan;
   const context=inspectCmAiQaTaskContext({specsDir:definition.specsDir,codeProject:definition.codeProject,
     feature:definition.feature});
@@ -651,9 +654,11 @@ function predictedQaAsks(definition,qa){
   const pendingAfter=context.pending-(taskWasPending?1:0);
   // A case bound only to [DROPPED] tasks is never planned, so never asked.
   const dropped=new Set(context.dropped);
-  const cases=plan.cases.filter(item=>!(item.taskIds.length>0&&item.taskIds.every(taskId=>dropped.has(taskId))))
+  return plan.cases.filter(item=>!(item.taskIds.length>0&&item.taskIds.every(taskId=>dropped.has(taskId))))
     .filter(item=>pendingAfter===0||item.taskIds.every(taskId=>completed.has(taskId)));
-  const asks=[];
+}
+function predictedQaAsks(definition,qa){
+  const cases=predictedQaCases(definition,qa),asks=[];
   // The current executor still calls logic() for mapped cases; command evidence
   // only affects the later verdict. Keep the preflight conservative until that
   // runtime contract changes.

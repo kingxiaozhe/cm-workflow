@@ -13,8 +13,10 @@ import {readControlPolicy} from '../runtime/js/cm-ai/control-policy.mjs';
 import {createHostCheck} from '../runtime/js/cm-ai/host-check.mjs';
 import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workflow-capabilities.mjs';
 import {QA_ENVIRONMENT_SCOPES,isQaEnvironmentCarrier} from '../runtime/js/cm-ai/qa-environment.mjs';
+import {LIVE_ANSWER_WAIT_MS,QA_DEFAULT_ANSWER_WINDOW_MS} from '../runtime/js/cm-ai/live-evidence.mjs';
 import {captureSpecificationMaterial} from '../runtime/js/cm-ai/specification-material.mjs';
 import {isEntry} from '../runtime/js/is-entry.mjs';
+import {predictedQaCases} from './cm-ai-drive.mjs';
 import {assertCreatableRunId,validateRunDefinition} from './cm-ai-run.mjs';
 import {startCheck} from './cm-start-check.mjs';
 
@@ -24,7 +26,7 @@ const USAGE=`用法: cm-ai-quickstart.mjs --specs-dir <规格目录> --code-proj
          (--review-model <完整模型 id> | --external-provider <与 --runtime 相同> [--external-models-config <文件>])
          [--task T-xxx] [--feature N.slug] [--scope a,b] [--requirements c,d] [--run-id ID] [--repository-id ID]
          [--host-context <当前会话 ID>] [--verification <precheck|auto|disabled>] [--check-timeout-ms N]
-         [--qa-environment '<JSON>'] [--workflow-config <文件>]
+         [--qa-environment '<JSON>'] [--case-check '<用例编号>=<检查 id>' …] [--workflow-config <文件>]
 
 适用：规格已批准、单代码根、规格目录在代码根之外、由当前会话写代码的单个任务。
 做的事：生成 run.json、POLICY.json、workflow.json、review.json、PLAN.json，用真实驾驶员冻结改动前的基线，
@@ -38,9 +40,15 @@ const USAGE=`用法: cm-ai-quickstart.mjs --specs-dir <规格目录> --code-proj
 --qa disabled    不执行 QA。功能的最后一个任务必触发 QA，运行会停在 qa_triggered 等人处理。
 --qa run         执行 QA，须给 --qa-environment，例：'{"kind":"library","carrier":"none","target":"node --test","scope":"local"}'。
                  QA 命令取自 --check，命令相同且已通过时不重跑。
+                 这次 QA 可能会问 logic 用例时，自动开通会话应答（qa_logic），每条用例的应答时限设为 15 分钟。
+--case-check     写明哪条检查能证明哪条 logic 用例，例：--case-check 'TC-001=tests'；可重复，多对多都行。
+                 只用于 --qa run 且不自备配置时。没写明的用例答 SUPPORTED 也只判 BLOCKED；写明后答 SUPPORTED
+                 且对应检查全部通过才判 PASS。预期结果带 [需确认] 的用例必然 BLOCKED，要先改规格。
 --qa external    QA 由运行之外负责：触发时只记为按策略跳过，这不是 QA 通过。
---workflow-config 自备完整的工作流配置时用它，不再生成（此时不用 --qa-environment）；documentationPaths 须为空。
-不在覆盖范围：多代码根、规格在代码根内、bootstrap 任务、批次、需要逐例走查的 logic/browser 用例、
+--workflow-config 自备完整的工作流配置时用它，不再生成（此时不用 --qa-environment）；documentationPaths 须为空；
+                 这次 QA 可能会问 logic 用例时，qa.timeoutMs 不能小于 900000，
+                 对应关系写在它的 qa.commands[].caseIds 里，不用 --case-check。
+不在覆盖范围：多代码根、规格在代码根内、bootstrap 任务、批次、需要逐例走查的 browser 用例、
 要同步文档的任务（documentationPaths 非空）。这些照 js-host.md 手写。`;
 
 class Stop extends Error{constructor(message,code=1){super(message);this.exitCode=code;}}
@@ -49,11 +57,11 @@ const FLAGS=['specs-dir','code-project','run-dir','runtime','qa','review-model',
   'scope','requirements','run-id','repository-id','host-context','verification','check-timeout-ms','qa-environment','workflow-config'];
 function parse(argv){
   if(argv.includes('--help')||argv.includes('-h'))stop(USAGE,0);
-  const options={check:[]};
+  const options={check:[],'case-check':[]};
   for(let i=0;i<argv.length;i+=2){
     const name=argv[i]?.replace(/^--/,''),value=argv[i+1];
-    if(!argv[i]?.startsWith('--')||value===undefined||(name!=='check'&&!FLAGS.includes(name)))stop(`无法识别的参数：${argv[i]}\n${USAGE}`,2);
-    if(name==='check')options.check.push(value);
+    if(!argv[i]?.startsWith('--')||value===undefined||(!Array.isArray(options[name])&&!FLAGS.includes(name)))stop(`无法识别的参数：${argv[i]}\n${USAGE}`,2);
+    if(Array.isArray(options[name]))options[name].push(value);
     else if(Object.hasOwn(options,name))stop(`参数重复：--${name}`,2);
     else options[name]=value;
   }
@@ -65,6 +73,8 @@ function parse(argv){
   if(options['workflow-config']&&options['qa-environment'])stop('--workflow-config 与 --qa-environment 只能给一个',2);
   if(options.qa==='run'&&!options['workflow-config']&&!options['qa-environment'])stop('--qa run 需要 --qa-environment（或自备 --workflow-config）',2);
   if(options.qa!=='run'&&options['qa-environment'])stop('--qa-environment 只在 --qa run 时有意义',2);
+  if(options['case-check'].length&&options.qa!=='run')stop('--case-check 只在 --qa run 时有意义',2);
+  if(options['case-check'].length&&options['workflow-config'])stop('--case-check 不能与 --workflow-config 同用：对应关系直接写在自备配置的 qa.commands[].caseIds 里',2);
   const limit=options['check-timeout-ms'];
   if(limit!==undefined&&!(/^[1-9]\d*$/.test(limit)&&Number(limit)<=3600000))stop('--check-timeout-ms 要是 1 到 3600000 的整数毫秒',2);
   return options;
@@ -77,6 +87,18 @@ function checks(values){
       stop(`--check 写成 '<id>=<JSON argv>'，例：--check 'tests=["node","--test"]'；收到：${value}`,2);
     return {id:value.slice(0,at),command};
   });
+}
+// Which check proves which case is the user's statement; here only its form and the check id are settled.
+function caseChecks(values,planChecks){
+  const pairs=values.map(value=>{
+    const at=value.indexOf('='),caseId=value.slice(0,at),check=value.slice(at+1);
+    if(at<1||!check)stop(`--case-check 写成 '<用例编号>=<检查 id>'，例：--case-check 'TC-001=tests'；收到：${value}`,2);
+    if(!planChecks.some(item=>item.id===check))stop(`--case-check ${value}：没有 id 为 ${check} 的 --check；可用的检查 id：${planChecks.map(item=>item.id).join('、')}`,2);
+    return {caseId,check};
+  });
+  const repeated=values.find((value,index)=>values.indexOf(value)!==index);
+  if(repeated)stop(`--case-check 重复：${repeated}`,2);
+  return pairs;
 }
 const inside=(parent,child)=>{const relative=path.relative(parent,child);return relative===''||(!relative.startsWith('..')&&!path.isAbsolute(relative));};
 function run(script,args,{env=process.env,timeout}={}){
@@ -111,9 +133,13 @@ function inspectSkeleton(closeout){
 
 // What the session does next, as commands it can copy. Kept apart from the work above so
 // each branch (runtime, verification mode, mandatory acceptance, QA) can be checked on its own.
-export function nextSteps({definition,runDir,policy,obligations,reported,runtime}){
+export function nextSteps({definition,runDir,policy,obligations,reported,runtime,logicCases=[]}){
   const file=name=>path.join(runDir,name),precheck=policy.verification==='precheck';
   const drive=shown(path.join(SCRIPTS,'cm-ai-drive.mjs')),watch=shown(path.join(SCRIPTS,'cm-drive-watch.mjs')),planFile=quote(file('PLAN.json'));
+  const live=precheck||logicCases.length>0;
+  const reply=result=>`{"type":"host_result","sessionId":"<抄请求>","callId":"<抄请求>","requestDigest":"<抄请求>","result":${result}}`;
+  const ids=cases=>cases.map(item=>item.id).join('、');
+  const unconfirmed=logicCases.filter(item=>item.unconfirmed),unmapped=logicCases.filter(item=>!item.unconfirmed&&!item.mapped);
   const item=obligations.length?'{"id":"…","requirement":"…","evidenceType":"…","environment":"…","run":null,"satisfied":true,"evidence":"…"}'
     :'{"requirement":"…","satisfied":true,"evidence":"…"}';
   return [`运行 ${definition.identity.runId}（${definition.feature} ${definition.identity.taskId}）已建好，改动前的基线已冻结。`,
@@ -130,12 +156,18 @@ export function nextSteps({definition,runDir,policy,obligations,reported,runtime
     `3. 填 ${file('answers/documentation-inspect.json')}：status 与六项核对各选一个取值，没核对过的项如实写 unverified；checked 和 issues 至少给一条 evidence。`,
     ...(policy.qa==='run'?[`4. 核对 QA 清单来源无误后，把 ${file('answers/qa-assess.json')} 的 confirmed 改成 true。`]:[]),
     `${policy.qa==='run'?5:4}. 送审（单独一条命令）：node ${drive} --plan ${planFile} advance`,
-    ...(precheck?[...(runtime==='claude'
+    ...(live?[...(runtime==='claude'
         ?[`   放后台启动，并用 Monitor 运行：node ${watch} --output <后台任务的输出文件> --plan ${planFile}`,
           '   两边的 --plan 用同一个绝对路径。它打印 live_evidence_request 行时：']
-        :['   在前台运行并读它的 stderr。出现 [drive] live_evidence_request: <请求文件> 时：']),
-      `   读该请求文件，逐条核对${obligations.length?'其中 payload.acceptanceContract.obligations 的每一条必验条款（id、requirement、evidenceType、environment、run 照抄，一条不能少）':'任务描述与验证要求'}，在同目录先写临时文件再改名为同名 .result.json：`,
-      `   {"type":"host_result","sessionId":"<抄请求>","callId":"<抄请求>","requestDigest":"<抄请求>","result":{"items":[${item}]}}`]:[]),
+        :['   在前台运行并读它的 stderr。出现 [drive] live_evidence_request: <请求文件> 时：'])]:[]),
+    ...(precheck?[
+      `   ${logicCases.length?'kind 是 verification_precheck：':''}读该请求文件，逐条核对${obligations.length?'其中 payload.acceptanceContract.obligations 的每一条必验条款（id、requirement、evidenceType、environment、run 照抄，一条不能少）':'任务描述与验证要求'}，在同目录先写临时文件再改名为同名 .result.json：`,
+      `   ${reply(`{"items":[${item}]}`)}`]:[]),
+    ...(logicCases.length?[
+      `   kind 是 qa_logic（这次 QA 可能会问 ${ids(logicCases)}）：读该请求文件，实际核对 payload.case 这一条用例，${LIVE_ANSWER_WAIT_MS/60000} 分钟内在同目录先写临时文件再改名为同名 .result.json（一条用例一次请求）：`,
+      `   ${reply('{"verdict":"<SUPPORTED|CONTRADICTED|INSUFFICIENT_EVIDENCE>","evidence":["<实际证据，至少一条>"]}')}`,
+      ...(unmapped.length?[`   注意：${ids(unmapped)} 没有对应的 QA 命令，答 SUPPORTED 也只会判 BLOCKED。要能判 PASS，得换新的 --run-dir 和 --run-id 重建，用 --case-check '<用例编号>=<检查 id>' 写明哪条检查能证明它（自备 --workflow-config 时写在 qa.commands 的 caseIds 里）。`]:[]),
+      ...(unconfirmed.length?[`   注意：${ids(unconfirmed)} 的预期结果还带 [需确认]，怎么答都必然判 BLOCKED。要先改规格：确认预期、去掉 [需确认] 并重新批准，再重建运行。`]:[])]:[]),
     '之后按驾驶员最后一行「[drive] 下一步：」行动。首轮审查要求修改时，改完写 answers/develop-a2.json 再 advance：结构同 develop.json，',
     '并在 value.reviewResponses 里逐条回应 r1 的 P0–P2（格式见 skills/cm-ai/references/js-host.md「单步驾驶员」）。',
     ...(policy.qa==='disabled'?['注意：本运行不执行 QA；若这是功能的最后一个任务，会停在 qa_triggered，需要用户决定。']:[]),''].join('\n');
@@ -182,6 +214,7 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   // 2. Policy, checks and workflow, checked by the validators the host itself uses.
   const policy={version:2,development:'conversation',bootstrap:'disabled',qa:options.qa,qaFix:'disabled',verification:options.verification??'precheck'};
   const planChecks=checks(options.check);
+  const pairs=caseChecks(options['case-check'],planChecks);
   let workflow;
   try{
     readControlPolicy(policy);
@@ -198,6 +231,30 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
     validateHostWorkflowConfiguration(workflow);
   }catch(error){if(error instanceof Stop)throw error;stop(`策略、检查命令或工作流配置不合法：${error.code??error.message}`,2);}
   if(workflow.documentationPaths.length)stop('工作流配置的 documentationPaths 非空：这类任务还要 documentation-sync.json，不在本脚本覆盖范围，照 js-host.md 手写。',2);
+  // The driver's own prediction decides, so the plan opens the channel exactly when advance would ask for it.
+  let logicCases=[];
+  if(options.qa==='run'&&workflow.qa){
+    try{logicCases=predictedQaCases(definition,workflow.qa).filter(item=>item.kind==='logic');}
+    catch(error){stop(`预测这次 QA 要问什么时出错，运行没有建：${error.code??error.message}。查两处：工作流配置的 qa 一节（或 --qa-environment），`
+      +`和规格目录的 ${path.join(specsDir,definition.feature,'test-cases.json')}。`,2);}
+  }
+  // The executor's own rule: such a case is BLOCKED whatever is mapped or answered.
+  logicCases=logicCases.map(({id,expected})=>({id,unconfirmed:expected.some(value=>value.includes('[需确认]'))}));
+  // Checked before caseIds is filled: the executor only says qa_command_mapping_invalid, not which pair is wrong.
+  for(const {caseId,check} of pairs){
+    const asked=logicCases.find(item=>item.id===caseId);
+    if(!asked)stop(`--case-check ${caseId}=${check}：${caseId} 不是这次 QA 要问的 logic 用例，运行没有建。可用的用例编号：`
+      +`${logicCases.filter(item=>!item.unconfirmed).map(item=>item.id).join('、')||'无'}`,2);
+    if(asked.unconfirmed)stop(`--case-check ${caseId}=${check}：${caseId} 的预期结果还带 [需确认]，写了对应关系也必然判 BLOCKED，运行没有建。要先改规格：确认预期、去掉 [需确认] 并重新批准。`,2);
+    workflow.qa.commands.find(command=>command.id===check).caseIds.push(caseId);
+  }
+  for(const item of logicCases)item.mapped=workflow.qa.commands.some(command=>command.caseIds.includes(item.id));
+  // workflow.json is frozen with the run, so a window that closes before the session's wait ends is settled now.
+  if(logicCases.length&&!options['workflow-config'])workflow.qa.timeoutMs=LIVE_ANSWER_WAIT_MS;
+  if(logicCases.length&&(workflow.qa.timeoutMs??QA_DEFAULT_ANSWER_WINDOW_MS)<LIVE_ANSWER_WAIT_MS)
+    stop(`--workflow-config 的 qa.timeoutMs ${workflow.qa.timeoutMs===undefined?`没填（按 ${QA_DEFAULT_ANSWER_WINDOW_MS} 算）`:`是 ${workflow.qa.timeoutMs}`}，`
+      +`小于会话应答用例 ${logicCases.map(item=>item.id).join('、')} 的等待 ${LIVE_ANSWER_WAIT_MS} 毫秒：没答完就会判 BLOCKED，建好后又不能改。`
+      +`运行没有建。把它改成 ${LIVE_ANSWER_WAIT_MS} 到 3600000 之间的值，再重跑本命令。`,2);
   save(file('run.json'),definition);save(file('POLICY.json'),policy);save(file('workflow.json'),workflow);
 
   // 3. Reviewer preflight: its stdout is the review configuration, kept byte for byte.
@@ -211,12 +268,13 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
 
   // 4. Plan, start check, then the real driver freezes the baseline.
   const precheck=policy.verification==='precheck';
+  const liveKinds=[...(precheck?['verification_precheck']:[]),...(logicCases.length?['qa_logic']:[])];
   const plan={config:'run.json',controlConfig:'POLICY.json',mode:'create',hostContext,runtime:options.runtime,
     permissions:['--review-config','review.json','--workflow-config','workflow.json',
       ...(external?['--external-models',...(options['external-models-config']?['--external-models-config',path.resolve(options['external-models-config'])]:[])]:[])],
     answers:'answers',checks:planChecks,
     ...(options['check-timeout-ms']?{checkTimeoutMs:Number(options['check-timeout-ms'])}:{}),
-    ...(precheck?{liveEvidence:{directory:'exchange',kinds:['verification_precheck']}}:{})};
+    ...(liveKinds.length?{liveEvidence:{directory:'exchange',kinds:liveKinds}}:{})};
   fs.mkdirSync(file('answers'),{recursive:true,mode:0o700});
   save(file('PLAN.json'),plan);
   // The answers do not exist yet on purpose: they are written below, after the baseline.
@@ -248,7 +306,7 @@ export function quickstart(argv,{env=process.env,output=process.stdout}={}){
   save(file('answers/documentation-inspect.json'),inspectSkeleton(workflow.knowledgeCloseout!==false));
   if(policy.qa==='run')save(file('answers/qa-assess.json'),{confirmed:null});
 
-  output.write(nextSteps({definition,runDir,policy,obligations,reported,runtime:options.runtime}));
+  output.write(nextSteps({definition,runDir,policy,obligations,reported,runtime:options.runtime,logicCases}));
   return 0;
 }
 

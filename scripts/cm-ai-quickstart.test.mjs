@@ -162,14 +162,16 @@ test('options that shape the plan and the skeletons reach them, and a config the
 });
 
 test('a run the driver refuses to create leaves nothing to clean up before the retry',t=>{
-  const f=fixture(t),workflow=path.join(f.root,'workflow-in.json');
-  // Shallow validation accepts this; only the host's QA executor knows the environment is unusable.
-  fs.writeFileSync(workflow,JSON.stringify({qa:{commands:[],environment:{a:1}},documentationPaths:[],applicableAgentFiles:[]}));
-  const refused=f.start('--qa','run','--workflow-config',workflow);
+  const f=fixture(t),blocker=path.join(f.specsDir,'.reviews','.execution');
+  // A file where the host keeps its stores: nothing before the driver looks there, so the driver is what refuses.
+  fs.mkdirSync(path.dirname(blocker));fs.writeFileSync(blocker,'');
+  const refused=f.start('--qa','disabled');
   assert.notEqual(refused.status,0);
   assert.match(refused.stderr,/运行没有建/);
+  assert.match(refused.stderr,/驾驶员拒绝建运行/);
   assert.equal(fs.existsSync(path.join(f.runDir,'PLAN.json')),false);
   assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews','.execution','quickstart-run-1')),false);
+  fs.rmSync(blocker);
   assert.equal(f.start('--qa','disabled').status,0);
 });
 
@@ -301,4 +303,162 @@ test('a start-check error stops before the run exists and can be retried in plac
   assert.equal(fs.existsSync(path.join(f.runDir,'PLAN.json')),false);
   assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews','.execution')),false);
   assert.equal(f.start('--qa','disabled','--scope','target.mjs').status,0);
+});
+
+// Registered paths are the QA decision's input, not the executor's: they must not stop the run (review r1).
+const CRITICAL={authentication:['target.mjs']};
+const LIBRARY={kind:'library',carrier:'none',target:'node --check',scope:'local'};
+// Approves the feature with these logic cases; T-001 is its last task unless more are named.
+function withLogicCases(f,overrides,{tasks=['T-001']}={}){
+  fs.writeFileSync(path.join(f.specsDir,'1.work/tasks.md'),tasks.map(id=>`- [ ] ${id}: fixture\n  - 范围: \`${id==='T-001'?'target':'other'}.mjs\`\n`).join(''));
+  const cases=overrides.map((item,index)=>({id:`TC-00${index+1}`,origin:'user',kind:'logic',blocking:true,acIds:[],taskIds:['T-001'],
+    title:'Exported value',preconditions:[],steps:['Read target.mjs'],expected:['value is 42'],cleanup:[],...item}));
+  fs.writeFileSync(path.join(f.specsDir,'1.work/test-cases.json'),JSON.stringify({schemaVersion:'1.0',feature:'work',cases}));
+  fs.writeFileSync(path.join(f.specsDir,'.cm-specs-status'),JSON.stringify({status:'approved',features:['1.work'],specFiles:buildManifest(f.specsDir)}));
+}
+function ownWorkflow(f,qa){
+  const file=path.join(f.root,'workflow-in.json');
+  fs.writeFileSync(file,JSON.stringify({qa:{commands:[{id:'syntax',command:[process.execPath,'--check','target.mjs'],caseIds:['TC-001'],reuseCheck:'syntax'}],
+    environment:LIBRARY,...qa},documentationPaths:[],applicableAgentFiles:[]}));
+  return file;
+}
+
+// The row the executor wrote into its one QA report.
+function qaRow(f,id){
+  const reviews=path.join(f.specsDir,'.reviews'),reports=fs.readdirSync(reviews).filter(name=>name.endsWith('-execution.md'));
+  assert.equal(reports.length,1,reports.join());
+  const section=fs.readFileSync(path.join(reviews,reports[0]),'utf8').split(/^## /m).find(part=>part.startsWith(`${id}\n`));
+  return JSON.parse(section.slice(id.length));
+}
+const ENVIRONMENT=['--qa-environment',JSON.stringify(LIBRARY)];
+// Nothing may be left that a corrected retry would trip over.
+function assertNothingCreated(f,label){
+  assert.deepEqual(fs.existsSync(f.runDir)?fs.readdirSync(f.runDir):[],[],label);
+  assert.equal(fs.existsSync(path.join(f.specsDir,'.reviews','.execution')),false,label);
+}
+
+for(const [label,mapped,args] of [
+  ['generated workflow, no check named for the case',false,()=>ENVIRONMENT],
+  ['--case-check names the check',true,()=>[...ENVIRONMENT,'--case-check','TC-001=syntax']],
+  ['own workflow that maps the case and registers critical paths',true,f=>['--workflow-config',ownWorkflow(f,{timeoutMs:900000,criticalPaths:CRITICAL})]]])
+test(`a run with a logic case goes from creation to its answered QA without editing a file (${label})`,async t=>{
+  const f=fixture(t);withLogicCases(f,[{}]);
+  const started=f.start('--qa','run',...args(f));
+  assert.equal(started.status,0,started.stderr+started.stdout);
+  assert.deepEqual(f.read('PLAN.json').liveEvidence,{directory:'exchange',kinds:['verification_precheck','qa_logic']});
+  // The host's window must not close before the driver stops waiting for the session.
+  assert.equal(f.read('workflow.json').qa.timeoutMs,900000);
+  assert.match(started.stdout,/kind 是 qa_logic（这次 QA 可能会问 TC-001）/);
+  // No command is declared as a case's evidence by guesswork, so the session hears the consequence up front.
+  assert.deepEqual(f.read('workflow.json').qa.commands[0].caseIds,mapped?['TC-001']:[]);
+  assert[mapped?'doesNotMatch':'match'](started.stdout,/TC-001 没有对应的 QA 命令.*BLOCKED.*--case-check/);
+  if(mapped)assert.doesNotMatch(started.stdout,/没有对应的 QA 命令/);
+  const frozen=['run.json','POLICY.json','workflow.json','review.json','PLAN.json'].map(name=>[name,fs.readFileSync(path.join(f.runDir,name),'utf8')]);
+  fs.writeFileSync(path.join(f.codeProject,'target.mjs'),'export const value = 42;\n');
+  f.write('answers/develop.json',filled(f.read('answers/develop.json')));
+  f.write('answers/documentation-inspect.json',{status:'completed',reason:'Fixture inspected'});
+  f.write('answers/qa-assess.json',{confirmed:true});
+  const advanced=await runLiveDriver(DRIVE,path.join(f.runDir,'PLAN.json'),'advance',row=>row.kind==='qa_logic'
+    ?{verdict:'SUPPORTED',evidence:['target.mjs exports 42']}
+    :{items:[{requirement:'value is 42',satisfied:true,evidence:'target.mjs exports 42'}]},{env:f.env,timeoutMs:90000});
+  assert.equal(advanced.status,0,advanced.stderr);
+  assert.deepEqual(advanced.requests.map(row=>row.kind),['verification_precheck','qa_logic']);
+  assert.equal(advanced.requests[1].payload.case.id,'TC-001');
+  assert.doesNotMatch(advanced.stderr,/宿主会先超时|QA 请求预测失败/);
+  for(const [name,content] of frozen)assert.equal(fs.readFileSync(path.join(f.runDir,name),'utf8'),content,name);
+  assert.equal(JSON.parse(advanced.stdout).result.code,mapped?'run_done':'qa_result_blocked');
+  const row=qaRow(f,'TC-001');
+  assert.deepEqual([row.verdict,row.commandEvidence],mapped?['PASS',['syntax']]:['BLOCKED',[]]);
+});
+
+test('a --case-check that cannot be honoured stops before the run exists',t=>{
+  const pair=value=>['--case-check',value],run=['--qa','run',...ENVIRONMENT];
+  for(const [label,args,pattern] of [
+    ['no separator',()=>[...run,...pair('TC-001')],/--case-check 写成/],
+    ['no case',()=>[...run,...pair('=syntax')],/--case-check 写成/],
+    ['no check',()=>[...run,...pair('TC-001=')],/--case-check 写成/],
+    ['the same pair twice',()=>[...run,...pair('TC-001=syntax'),...pair('TC-001=syntax')],/--case-check 重复：TC-001=syntax/],
+    ['QA disabled',()=>['--qa','disabled',...pair('TC-001=syntax')],/--case-check 只在 --qa run/],
+    ['QA external',()=>['--qa','external',...pair('TC-001=syntax')],/--case-check 只在 --qa run/],
+    ['an own workflow',f=>['--qa','run','--workflow-config',ownWorkflow(f,{timeoutMs:900000}),...pair('TC-001=syntax')],/--case-check 不能与 --workflow-config 同用/],
+    ['an unknown check',()=>[...run,...pair('TC-001=tests')],/没有 id 为 tests 的 --check；可用的检查 id：syntax/],
+    ['an unknown case',()=>[...run,...pair('TC-009=syntax')],/TC-009 不是这次 QA 要问的 logic 用例.*可用的用例编号：TC-001$/m],
+    ['a case of a later task',()=>[...run,...pair('TC-002=syntax')],/TC-002 不是这次 QA 要问的 logic 用例/],
+    ['a browser case',()=>[...run,...pair('TC-004=syntax')],/TC-004 不是这次 QA 要问的 logic 用例/],
+    ['an unconfirmed expectation',()=>[...run,...pair('TC-003=syntax')],/TC-003 的预期结果还带 \[需确认\].*要先改规格/]]){
+    const f=fixture(t);
+    withLogicCases(f,[{},{taskIds:['T-002']},{expected:['[需确认] value is 42']},{kind:'browser'}],{tasks:['T-001','T-002']});
+    const refused=f.start(...args(f));
+    assert.equal(refused.status,2,`${label}: ${refused.stderr}${refused.stdout}`);
+    assert.match(refused.stderr,pattern,label);
+    assertNothingCreated(f,label);
+  }
+});
+
+test('many-to-many case checks reach the workflow exactly as written',t=>{
+  const f=fixture(t);withLogicCases(f,[{},{}]);
+  const run=f.start('--qa','run',...ENVIRONMENT,'--check',`again=${JSON.stringify([process.execPath,'--check','./target.mjs'])}`,
+    '--case-check','TC-001=syntax','--case-check','TC-001=again','--case-check','TC-002=again');
+  assert.equal(run.status,0,run.stderr+run.stdout);
+  assert.deepEqual(f.read('workflow.json').qa.commands.map(({id,caseIds})=>[id,caseIds]),[['syntax',['TC-001']],['again',['TC-001','TC-002']]]);
+  assert.doesNotMatch(run.stdout,/没有对应的 QA 命令/);
+});
+
+test('a case with an unconfirmed expectation is announced as blocked until the specification changes',t=>{
+  for(const own of [false,true]){
+    const f=fixture(t);withLogicCases(f,[{expected:['value is 42','结果 [需确认]']}]);
+    // Mapped or not, the executor blocks it, so the notice is the same.
+    const run=f.start('--qa','run',...(own?['--workflow-config',ownWorkflow(f,{timeoutMs:900000})]:ENVIRONMENT));
+    assert.equal(run.status,0,run.stderr+run.stdout);
+    assert.match(run.stdout,/TC-001 的预期结果还带 \[需确认\].*必然判 BLOCKED.*要先改规格/);
+    assert.doesNotMatch(run.stdout,/--case-check|没有对应的 QA 命令/);
+  }
+});
+
+test('a QA configuration the prediction cannot use stops early and names both places to look',t=>{
+  const f=fixture(t),workflow=path.join(f.root,'workflow-in.json');
+  // Shallow validation accepts this; only the host's QA executor knows the environment is unusable.
+  fs.writeFileSync(workflow,JSON.stringify({qa:{commands:[],environment:{a:1}},documentationPaths:[],applicableAgentFiles:[]}));
+  const refused=f.start('--qa','run','--workflow-config',workflow);
+  assert.equal(refused.status,2,refused.stderr+refused.stdout);
+  assert.match(refused.stderr,/运行没有建：[a-z_]+。.*工作流配置的 qa 一节.*test-cases\.json/);
+  assertNothingCreated(f);
+  assert.equal(f.start('--qa','disabled').status,0);
+});
+
+test('logic cases are served with the verification gate off too, and only when this QA will ask for them',t=>{
+  for(const mode of ['auto','disabled']){
+    const f=fixture(t);withLogicCases(f,[{}]);
+    const run=f.start('--qa','run',...ENVIRONMENT,'--verification',mode);
+    assert.equal(run.status,0,run.stderr+run.stdout);
+    assert.deepEqual(f.read('PLAN.json').liveEvidence,{directory:'exchange',kinds:['qa_logic']});
+    assert.match(run.stdout,/在前台运行并读它的 stderr/);
+    assert.match(run.stdout,/"type":"host_result".*"verdict"/);
+    assert.doesNotMatch(run.stdout,/verification_precheck：/);
+  }
+  for(const [label,cases,tasks,extra] of [
+    ['QA disabled',[{}],undefined,['--qa','disabled']],
+    ['QA external',[{}],undefined,['--qa','external']],
+    ['a case that waits for a later task',[{taskIds:['T-002']}],['T-001','T-002'],['--qa','run',...ENVIRONMENT]]]){
+    const f=fixture(t);withLogicCases(f,cases,{tasks});
+    const run=f.start(...extra);
+    assert.equal(run.status,0,`${label}: ${run.stderr}${run.stdout}`);
+    assert.deepEqual(f.read('PLAN.json').liveEvidence,{directory:'exchange',kinds:['verification_precheck']},label);
+    assert.equal(Object.hasOwn(f.read('workflow.json').qa??{},'timeoutMs'),false,label);
+    assert.doesNotMatch(run.stdout,/qa_logic/,label);
+  }
+});
+
+test('an own workflow whose answer window is shorter than the live wait is refused before anything is created',t=>{
+  for(const qa of [{},{timeoutMs:899999}]){
+    const f=fixture(t);withLogicCases(f,[{}]);
+    const run=f.start('--qa','run','--workflow-config',ownWorkflow(f,qa));
+    assert.equal(run.status,2,run.stderr+run.stdout);
+    assert.match(run.stderr,/qa\.timeoutMs.*900000/);
+    assertNothingCreated(f);
+  }
+  // Without a logic case this QA asks for, the same short window stays as it was.
+  const f=fixture(t);withLogicCases(f,[{taskIds:['T-002']}],{tasks:['T-001','T-002']});
+  const run=f.start('--qa','run','--workflow-config',ownWorkflow(f,{criticalPaths:CRITICAL}));
+  assert.equal(run.status,0,run.stderr+run.stdout);
 });

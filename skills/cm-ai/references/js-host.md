@@ -168,7 +168,7 @@ node "{CM_WORKFLOW_ROOT}/scripts/cm-ai-quickstart.mjs" --specs-dir "{SPECS_DIR}"
   --review-model "{审查模型完整 id}" --check 'tests=["node","--test"]'
 ```
 
-它调用本文的准入生成器、审查预检、启动前体检和驾驶员 `status`，写出 `run.json`、`POLICY.json`、`workflow.json`、`review.json`、已切到 `resume` 的 `PLAN.json` 和待填的答案骨架，最后打印后续每一步的确切命令。骨架里要会话下的结论都是尖括号占位，留着时驾驶员退出 2；逐条要求清单只在宿主以它为准时才列进 `develop.json`（`verification:"auto"`，或有必验条款且闸门关闭）；`precheck` 下在验证请求里作答。完成标准：输出含「基线已冻结」。不带参数运行看全部选项与各取值的后果；规格未批准、预检未过或体检有 error 时它不建运行。下文的字段说明只在它覆盖不到（见其用法末行）或运行停住需要恢复时才用。
+它调用本文的准入生成器、审查预检、启动前体检和驾驶员 `status`，写出 `run.json`、`POLICY.json`、`workflow.json`、`review.json`、已切到 `resume` 的 `PLAN.json` 和待填的答案骨架，最后打印后续每一步的确切命令。骨架里要会话下的结论都是尖括号占位，留着时驾驶员退出 2；逐条要求清单只在宿主以它为准时才列进 `develop.json`（`verification:"auto"`，或有必验条款且闸门关闭）；`precheck` 下在验证请求里作答。`--qa run` 且这次 QA 可能会问 logic 用例时，它自动声明 `qa_logic` 并把应答时限设为 15 分钟；自备 `--workflow-config` 的时限不够就不建运行。哪条检查能证明哪条 logic 用例，用可重复的 `--case-check '<用例编号>=<检查 id>'` 写明（写进 `qa.commands[].caseIds`，写错就不建运行；自备配置时直接写在配置里）；只写命令真能证明的，没写明的用例答 `SUPPORTED` 也判 BLOCKED，带 `[需确认]` 的用例必然 BLOCKED，要先改规格。完成标准：输出含「基线已冻结」。不带参数运行看全部选项与各取值的后果；规格未批准、预检未过或体检有 error 时它不建运行。下文的字段说明只在它覆盖不到（见其用法末行）或运行停住需要恢复时才用。
 
 `PLAN.json` 与 cm-fix 驾驶员一样，以自身目录解析相对路径；填写 `config`（已批准的运行定义）、
 `mode`、当前真实 `hostContext`、`runtime`、`controlConfig`（相对 PLAN 的 policy 路径）、
@@ -223,7 +223,7 @@ cm-fix 的 `learning.json`、`diagnosis.json`、`test-edits.json`、`repair-edit
 驾驶员收到 `state: "unknown"` 或 `pendingAction: "reconcile"` 的宿主结果时退出 1，并保留原输出供原 run 恢复；不能把有结果的 JSON 当成成功。
 独立审查批准后，完成前会再次运行相同检查。
 `qa_logic`、`qa_browser`、`verification_precheck` 没有可信本地 runner。单步驾驶员对本任务完成后适用的 logic case 预检 `qa_logic`，包括已被 QA 命令 `caseIds` 覆盖的 case（当前 executor 仍会请求）；只对适用、`expected` 不含 `[需确认]` 的 browser case 预检 `qa_browser`。预测需要 runner 时仍在发送前拒绝，`verification_precheck` 规则不变。
-本次适用的用例里有 logic 类（或无 `[需确认]` 的 browser 类）时，驾驶员完成不了这一步 QA：由当前 AI 会话以 `serve` 启动宿主，按 N6 与 cm-qa-engineer 应答 `qa_assess`，以及宿主实际问到的 `qa_logic` 或 `qa_browser`；拿不到浏览器证据时 `qa_browser` 如实回 BLOCKED，不能省略不答；环境恢复后可在原 run 用 `--rerun-blocked-qa` 重跑这一轮 QA（见 [QA 恢复](js-host-qa-recovery.md#已-complete-的宿主证据或环境阻断)“已 complete 的宿主证据或环境阻断”）。即使 logic case 已被 QA 命令覆盖也不能跳过这一问：静态判断为 `CONTRADICTED` 时，除非另有阻断条件（`[需确认]`、宿主请求超时或源码漂移会改判为 BLOCKED），该用例判失败，哪怕命令全部通过。
+本次适用的用例里有 logic 类（或无 `[需确认]` 的 browser 类）时，在 PLAN 的 `liveEvidence.kinds` 声明 `qa_logic`／`qa_browser`，由当前会话经驾驶员应答（合同见 `docs/live-evidence-drivers.md`；一键启动只自动声明 `qa_logic`）。没有声明时驾驶员完成不了这一步 QA：由当前 AI 会话以 `serve` 启动宿主，按 N6 与 cm-qa-engineer 应答 `qa_assess`，以及宿主实际问到的 `qa_logic` 或 `qa_browser`；拿不到浏览器证据时 `qa_browser` 如实回 BLOCKED，不能省略不答；环境恢复后可在原 run 用 `--rerun-blocked-qa` 重跑这一轮 QA（见 [QA 恢复](js-host-qa-recovery.md#已-complete-的宿主证据或环境阻断)“已 complete 的宿主证据或环境阻断”）。即使 logic case 已被 QA 命令覆盖也不能跳过这一问：静态判断为 `CONTRADICTED` 时，除非另有阻断条件（`[需确认]`、宿主请求超时或源码漂移会改判为 BLOCKED），该用例判失败，哪怕命令全部通过。
 受保护执行由原宿主处理检查；驾驶员不把人工填写的结果冒充执行证据。一次 `advance` 可能走过多个阶段，
 驾驶员会按该宿主的请求路径提前检查本次可能用到的全部答案；只读 `status` 不需要答案。
 
