@@ -1,6 +1,6 @@
 import {TYPE_INTENT,TYPE_RESULT,typeIntent,typeCorrection,typeMetadata,typeFiles,typeSnapshot,inspectTestTypeTarget,inspectTestTypeIntent,typeEvidence} from './test-type-recovery.mjs';
 import {applyTestTypeCorrection,readTestTypeCorrectionFile} from './test-type-correction.mjs';
-import {COMMAND_CORRECTION,correctionRow,inspectCommandCorrection,inspectCommandCorrectionTarget} from './command-correction.mjs';
+import {COMMAND_CORRECTION,commandCorrectionAvailable,correctionRow,inspectCommandCorrection,inspectCommandCorrectionTarget} from './command-correction.mjs';
 import {applyCommandCorrection,assertCorrectionConfigCurrent,correctionFiles} from './jest-command-correction.mjs';
 import {SOURCE_INTENT,SOURCE_RESULT,sourceIntent,sourceResult,sourceRevision,sourceRecoveryTarget,inspectSourceIntent,inspectSourceResult,successorPackage,previewSourceCorrection,sourceCorrectionReviewBaseline} from './source-correction-recovery.mjs';
 import {createTypeImportCorrection,applyTypeImportCorrection,readTypeImportCorrectionFile} from './type-import-correction.mjs';
@@ -1747,6 +1747,7 @@ export function openFixExecution(options,{bridge=null,prepare=null,causeReview=n
       ...(Object.keys(rewrites).length?{rewrites}:{}),
       ...(rewritable&&rewriteSteps(rewritable).every(base=>(retryCounts.get(base)??0)<8)
         ?{rewrite:{target:rewritable,used:rewrites[rewritable]??0,limit:MAX_FIX_REWRITES}}:{}),
+      ...(commandCorrectionAvailable({configuration:baseConfig(),records:snapshot.records,status:{stage,redTest:red},specsRoot:evidenceSpecsRoot})?{commandCorrectionAvailable:true}:{}),
       ...((configuration.externalModels||configuration.executionPolicy)&&stage==='unknown'?{reviewReconciliation:{available:reviewLedger.pending.length===1,invocationId:reviewLedger.pending[0]?.invocationId??null}}:{}),
       ...(finalReviewRecoverable?{finalReviewRecoverable:true}:{}),
       // The reviewer CLI's redacted stderr tail of the review left unknown, when it was recorded.

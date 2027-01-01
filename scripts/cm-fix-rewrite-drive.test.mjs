@@ -109,7 +109,7 @@ test('TC-011 guidance names the operation, flag, count, order and why a test did
   assert.doesNotMatch(fixProgress({...status,blockedRerun:{pending:'regression',used:2,limit:2}},f.config).nextAction,/rerun_blocked_step/);
   const progress=(stage,used,evidence)=>fixProgress({stage,rewrite:{target:'test_author',used,limit:2},redTest:{observation:{evidence}}},f.config),at=(...args)=>progress(...args).nextAction;
   assert.equal(progress('red_test_not_confirmed',0).current,'红灯测试没有按预期失败');assert.equal(progress('red_test_blocked',0).current,'红灯测试没跑成');
-  assert.match(at('red_test_not_confirmed',0),/测试命令或测试框架配置的问题.*prepare_command_correction，它只能在重写之前用/);
+  assert.match(fixProgress({stage:'red_test_not_confirmed',rewrite:{target:'test_author',used:0,limit:2},commandCorrectionAvailable:true},f.config).nextAction,/测试命令或测试框架配置的问题.*prepare_command_correction，它只能在重写之前用/);
   assert.match(at('red_test_not_confirmed',1),/重写测试；已用 1\/2 次/);assert.doesNotMatch(at('red_test_not_confirmed',1),/没跑成|rerun_blocked_step/);
   assert.match(at('red_test_blocked',0,'check timed out'),/测试没跑成（check timed out）.*确认上次的测试进程已经结束/);
   assert.match(at('red_test_blocked',2,'check timed out'),/重写测试已用满 2 次；保留历史，交用户判断/);

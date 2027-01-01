@@ -648,7 +648,8 @@ test('the installed hook still exits 0 with a hint when its checker file is gone
   await enable({env:f.env,hosts:['claude'],write:()=>{}});
   fs.unlinkSync(path.join(installDir(f.env),'cm-matt-skills.mjs'));
   const out=execFileSync(process.execPath,[path.join(installDir(f.env),SCRIPT_NAME),'hook','--host','claude'],
-    {env:{...process.env,...f.env},input:JSON.stringify({prompt:'帮我设计一个方案',session_id:'gone'}),encoding:'utf8'});
+    // Only the fixture's settings: a CM driver runs checks with CM_SKILL_HINTS=off, which would silence the hook.
+    {env:{PATH:process.env.PATH,...f.env},input:JSON.stringify({prompt:'帮我设计一个方案',session_id:'gone'}),encoding:'utf8'});
   assert.match(JSON.parse(out).systemMessage,/cm-challenge/);
 });
 
