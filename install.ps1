@@ -139,6 +139,17 @@ try {
     Stage-File "$Src\templates\ui-lens\cm-ui-lens-extract.mjs" "templates\cm-ui-lens-extract.mjs"
     New-Item -ItemType Directory -Force -Path (Join-Path $Stage "templates") | Out-Null
     Set-Content -Path (Join-Path $Stage "templates\cm-VERSION") -Value $Version
+    $SourceCommit = "unknown"
+    if (-not $env:GIT_DIR -and (Test-Path (Join-Path $Src ".git"))) {
+        try {
+            $head = & git -C $Src rev-parse --short=7 HEAD 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                $changes = & git --no-optional-locks -C $Src status --porcelain --untracked-files=normal 2>$null
+                if ($LASTEXITCODE -eq 0) { $SourceCommit = if ($changes) { "$head+dirty" } else { "$head" } }
+            }
+        } catch { $SourceCommit = "unknown" }
+    }
+    Set-Content -Path (Join-Path $Stage "templates\cm-source-commit") -Value $SourceCommit
 
     $ManagedFiles = @(
         Get-ChildItem $Stage -Recurse -File -Force | ForEach-Object {
