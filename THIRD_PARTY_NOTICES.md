@@ -18,14 +18,13 @@ License; they retain their own attribution and license status.
 
 - Source: https://github.com/alchaincyf/darwin-skill
 - Upstream author: 花叔 Huashu (`alchaincyf`)
-- License declared by upstream: MIT
+- License: MIT, Copyright (c) 2026 alchaincyf (花叔)
+- Bundled version: `v3.1.0` (commit `753ad572714a7d31045dd93d02ae888c398075f4`)
 - Bundled path: `skills/darwin-skill/`
 
-The upstream repository did not contain a standalone `LICENSE` file when this
-copy was imported. Its README explicitly declares “MIT” in the license section
-and “MIT License © 花叔 Huashu”. The local `NOTICE.md` records the imported
-files and portability changes, and carries the full MIT license text so that it
-travels with every copy of the Skill.
+The full license text is upstream's own `skills/darwin-skill/LICENSE`, so it
+travels with every copy of the Skill. `skills/darwin-skill/NOTICE.md` records
+the imported files, which are byte-identical to upstream.
 
 ## Matt Pocock skills (optional, not bundled)
 

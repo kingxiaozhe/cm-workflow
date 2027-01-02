@@ -134,7 +134,8 @@ build_pairs() {
   local part
   for part in skills agents runtime scripts compat; do
     if [ -d "$REPO/$part" ]; then
-      ( cd "$REPO/$part" && find . -type f ) \
+      # 达尔文的评分记录是用户数据：缓存仓库里即使有一份，也不列入清单。
+      ( cd "$REPO/$part" && find . -type f ! -path './darwin-skill/results.tsv' ) \
         | sed "s|^\./\(.*\)$|$REPO/$part/\1$TAB$DEST/$part/\1|"
     fi
   done
@@ -268,6 +269,7 @@ if [ -f "$MANIFEST" ]; then
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in "$DEST"/*) ;; *) continue ;; esac   # 安全网：只删 ~/.claude 内
+    [ "$f" != "$DEST/skills/darwin-skill/results.tsv" ] || continue   # 用户的评分记录永不删除
     if [ -e "$f" ]; then
       rm -f "$f" && removed=$((removed + 1)) && log "  - 删除 ${f#$DEST/}"
     fi

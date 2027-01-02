@@ -111,6 +111,9 @@ try {
     foreach ($part in "skills", "agents", "runtime", "scripts", "compat") {
         Stage-Tree (Join-Path $Src $part) $part
     }
+    # 达尔文的评分记录由用户自己产生：源码目录里跑出来的那份不安装，免得盖掉用户的。
+    $StagedResults = Join-Path $Stage "skills\darwin-skill\results.tsv"
+    if (Test-Path -LiteralPath $StagedResults) { Remove-Item -LiteralPath $StagedResults -Force }
     Stage-Tree (Join-Path $Src "docs") "cm-workflow\docs"
     Stage-Tree (Join-Path $Src "assets") "cm-workflow\assets"
     Stage-File (Join-Path $Src "README.md") "cm-workflow\README.md"

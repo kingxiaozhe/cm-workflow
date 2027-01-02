@@ -340,6 +340,13 @@ because whoever can do that can already change any file in your home directory.
 This feature protects files that another session edited from being silently
 overwritten. The symlink refusals at the entry checks stay.
 
+Darwin score history: `skills/darwin-skill/results.tsv` is your data. Installing,
+upgrading and the background updater never overwrite or delete it, and a copy
+lying in the source checkout is not installed. Reinstalling for Codex merges the
+records in the plugin cache into the new plugin. A first install, or changing
+versions by hand with `codex plugin add`, is not covered; copy the file back to
+`~/plugins/cm-workflow/skills/darwin-skill/` if you need it.
+
 Known limitations:
 
 | Limitation | Why / what to do |
