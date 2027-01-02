@@ -103,3 +103,12 @@ test('Codex 端安装记下提交编号,来源有未提交改动时注明', posi
   assert.equal(installed.status, 0, installed.stderr);
   assert.ok(installed.stdout.includes(`, 提交 ${head}，含未提交改动)`), installed.stdout);
 });
+
+test('/cm-check 汇总模板带提交编号,和机械检查的写法一致', () => {
+  const read = file => fs.readFileSync(path.join(source, file), 'utf8');
+  const output = read('skills/cm-check/SKILL.md').split('\n## 输出\n')[1];
+  const header = output.split('\n').find(line => line.startsWith('🔍 cm-check'));
+  assert.ok(header.includes('提交'), header);
+  assert.match(output, /机械检查.*PASSED.*提交.*没有.*省略/);
+  assert.match(read('scripts/cm-check-runtime.sh'), /commit_note=", 提交 /);
+});
