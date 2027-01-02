@@ -16,6 +16,8 @@
   `git rev-parse --short HEAD`。会写本目录的 `results.tsv` 和自己的工作目录；
   `restore` 会用备份覆盖目标 skill 并移走后来新增的文件（先另存）；
   `pair --redo --out <目录>` 会清空指定的输出目录
+- 测试集 `test-prompts.json` 的 `files` 可指向技能目录外（含绝对路径），这些文件会被
+  复制进工作目录交给子代理。评估第三方技能前，先看一眼这个字段
 - `scripts/screenshot.mjs`: 执行 `npm root -g` 查找 playwright，启动本机浏览器
   （独立临时用户目录）；卡片页面引用 Google Fonts
 - 版本检查: CM 安装的副本不是 git 克隆，按 `SKILL.md` 自带规则跳过
