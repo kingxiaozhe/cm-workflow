@@ -30,6 +30,8 @@ SKIP_SKILL_HINTS=""
 SKIP_MATT_SKILLS=""
 # Records what this install wrote so the next install can tell hand edits apart.
 INSTALL_MANIFEST_NAME=".cm-install-manifest.sha256"
+# User data inside the plugin directory: carried over, never part of the manifest.
+DARWIN_RESULTS="skills/darwin-skill/results.tsv"
 INSTALL_MANIFEST="$PLUGIN_DEST/$INSTALL_MANIFEST_NAME"
 GUARD_TMP=""
 # One install transaction per target; never taken over automatically. The path
@@ -424,6 +426,9 @@ for part in .codex-plugin skills runtime templates scripts agents compat docs as
   mkdir -p "$STAGE/$part"
   cp -R "$SRC_DIR/$part/." "$STAGE/$part/"
 done
+# Darwin writes the user's own score history here; a copy left in the source
+# checkout is never installed.
+rm -f "$STAGE/$DARWIN_RESULTS"
 for file in VERSION package.json README.md CHANGELOG.md AGENTS.md LICENSE THIRD_PARTY_NOTICES.md SECURITY.md CONTRIBUTING.md install-codex.sh install.sh install.ps1; do
   [ -f "$SRC_DIR/$file" ] && cp "$SRC_DIR/$file" "$STAGE/$file"
 done
@@ -481,6 +486,41 @@ if [ -e "$PLUGIN_DEST" ]; then
       [ ! -s "$GUARD_TMP/late-edits" ] || sed 's/^/    /' "$GUARD_TMP/late-edits" >&2
       [ "$late_status" -eq 0 ] || [ "$late_status" -eq 3 ] || exit 2
       exit 3
+    fi
+  fi
+  # The whole directory is replaced and the backup deleted, so carry the user's
+  # score history over first. A failed copy exits here, which restores the old plugin.
+  if [ -e "$BACKUP/$DARWIN_RESULTS" ] || [ -L "$BACKUP/$DARWIN_RESULTS" ]; then
+    if ! cp -pP "$BACKUP/$DARWIN_RESULTS" "$STAGE/$DARWIN_RESULTS"; then
+      echo "Could not carry over $DARWIN_RESULTS. Installation stopped; the previous plugin was restored." >&2
+      exit 1
+    fi
+  fi
+  # Inside Codex, Darwin writes its history into the versioned plugin cache, which
+  # `codex plugin add` deletes. Fold those rows (matched by file name, no version
+  # path assumed) into the copy that becomes the new cache.
+  if [ -d "$CODEX_HOME/plugins" ] && [ ! -L "$STAGE/$DARWIN_RESULTS" ]; then
+    # -H: the plugins directory itself may be a symbolic link (moved to another disk).
+    if ! find -H "$CODEX_HOME/plugins" -type f -path "*/cm-workflow/*/$DARWIN_RESULTS" > "$GUARD_TMP/cached-results"; then
+      echo "Could not search $CODEX_HOME/plugins for $DARWIN_RESULTS. Installation stopped." >&2
+      exit 1
+    fi
+    if [ -s "$GUARD_TMP/cached-results" ]; then
+      set --
+      [ ! -f "$STAGE/$DARWIN_RESULTS" ] || set -- "$STAGE/$DARWIN_RESULTS"
+      differs=0
+      while IFS= read -r cached; do
+        set -- "$@" "$cached"
+        cmp -s "$STAGE/$DARWIN_RESULTS" "$cached" || differs=1
+      done < "$GUARD_TMP/cached-results"
+      # Identical cached copies add nothing: leave the file byte for byte as it was.
+      if [ "$differs" -eq 1 ]; then
+      if ! awk '!seen[$0]++' "$@" > "$GUARD_TMP/merged-results" ||
+        ! cp "$GUARD_TMP/merged-results" "$STAGE/$DARWIN_RESULTS"; then
+        echo "Could not carry over $DARWIN_RESULTS. Installation stopped; the previous plugin was restored." >&2
+        exit 1
+      fi
+      fi
     fi
   fi
 fi

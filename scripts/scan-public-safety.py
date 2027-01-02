@@ -55,6 +55,14 @@ ALLOW_LOOPBACK_ENDPOINT_FILES = {
     Path("scripts/cm-test-session.test.mjs"),
     Path("scripts/policy-binding-compat.test.mjs"),
 }
+# darwin.py detects personal paths itself, so its two path regexes look like
+# personal paths. Each exception is bound to one file and the exact matched text.
+ALLOW_EXACT_MATCHES = {
+    Path("skills/darwin-skill/scripts/darwin.py"): {
+        "personal macOS path": r"/Users/(?!you\b|me\b|name\b|xxx\b|username\b|user\b|<)[A-Za-z0-9_.-]+/",
+        "personal Linux path": r"/home/(?!user\b|<)[a-z0-9_.-]+/",
+    },
+}
 URL_AUTHORITY = re.compile(r"https?://([^/\s?#'\"`<>]+)")
 LOOPBACK_AUTHORITY = re.compile(
     r"(?:localhost|127\.0\.0\.1)"
@@ -106,6 +114,8 @@ def main() -> int:
         for label, pattern in PATTERNS.items():
             for match in pattern.finditer(text):
                 if label == "private endpoint" and reviewed_loopback(relative, text, match.start()):
+                    continue
+                if match.group() == ALLOW_EXACT_MATCHES.get(relative, {}).get(label):
                     continue
                 line = text.count("\n", 0, match.start()) + 1
                 findings.append(f"{relative}:{line}: {label}")

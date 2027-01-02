@@ -201,6 +201,8 @@ cm_manifest_find_edits() {
   fe_failed=0
   for fe_rel in $fe_paths; do
     [ -n "$fe_rel" ] || continue
+    # 用户的达尔文评分记录不算手改：旧清单可能登记过它，安装也不会写它。
+    [ "$fe_rel" != "skills/darwin-skill/results.tsv" ] || continue
     fe_target="$fe_root/$fe_rel"
     fe_parent=0
     cm_manifest_parent_is_safe "$fe_root" "$fe_rel" || fe_parent=$?

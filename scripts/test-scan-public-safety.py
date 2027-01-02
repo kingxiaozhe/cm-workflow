@@ -78,6 +78,21 @@ class PublicSafetyTests(unittest.TestCase):
             self.assertIn(APPROVED + expected, result.stderr)
         self.assertNotIn(APPROVED + ":1:", result.stderr)
 
+    def test_darwin_path_regexes_are_exempt_only_as_registered(self):
+        # Built from pieces so this file does not itself look like a personal path.
+        darwin = "skills/darwin-skill/scripts/darwin.py"
+        mac = "/Users/" + r"(?!you\b|me\b|name\b|xxx\b|username\b|user\b|<)[A-Za-z0-9_.-]+/"
+        linux = "/home/" + r"(?!user\b|<)[a-z0-9_.-]+/"
+        clean = self.scan({darwin: f"{mac}|{linux}\n"})
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        other_path = self.scan({darwin: f"{mac}\n" + "/Users/" + "fixture-owner/project\n"})
+        self.assertEqual(other_path.returncode, 1, other_path.stdout)
+        self.assertIn(darwin + ":2: personal macOS path", other_path.stderr)
+        self.assertNotIn(darwin + ":1:", other_path.stderr)
+        elsewhere = self.scan({"docs/copy.md": f"{mac}\n{linux}\n"})
+        self.assertIn("docs/copy.md:1: personal macOS path", elsewhere.stderr)
+        self.assertIn("docs/copy.md:2: personal Linux path", elsewhere.stderr)
+
     def test_tracked_omx_files_are_scanned_at_root_and_nested_paths(self):
         for name in [".omx/sample.txt", "module/.omx/sample.txt"]:
             with self.subTest(name=name):

@@ -45,10 +45,10 @@ OpenAI-compatible 适配器只在用户明确启用时从本地环境变量读�
 
 | 资产 | 许可 | 义务 |
 | ---- | ---- | ---- |
-| `skills/darwin-skill/` | MIT（上游 README 明确声明） | 保留 `NOTICE.md` 和第三方总表 |
+| `skills/darwin-skill/` | MIT（上游 LICENSE，随技能收编） | 保留 `NOTICE.md` 和第三方总表 |
 | `templates/pixel/` 精灵素材 | CC0（Kenney 三个具体素材页） | 保留具体来源与 CC0 链接 |
 
-- **收编流程**：确认许可允许再分发 → 原文件尽量不改（改了在 NOTICE.md 逐条列出，如 darwin-skill 的 screenshot.mjs 路径与 macOS-only open 两处移植性修补）→ README 标注来源与许可 → 升一版（约定：每收编一个 skill 升一版）。
+- **收编流程**：确认许可允许再分发 → 原文件尽量不改（改了在 NOTICE.md 逐条列出）→ README 标注来源与许可 → 升一版（约定：每收编一个 skill 升一版）。
 - 许可不明或禁止再分发的资产，**只写「可选外部依赖 + 安装命令」**，不进仓库（huashu-design 即此模式）。
 
 ## 四、prompt 越权

@@ -371,6 +371,8 @@ mkdir -p "$STAGE"
 for part in skills agents runtime scripts compat; do
   stage_tree "$SRC_DIR/$part" "$part"
 done
+# 达尔文的评分记录由用户自己产生：源码目录里跑出来的那份不安装，免得盖掉用户的。
+rm -f "$STAGE/skills/darwin-skill/results.tsv"
 stage_tree "$SRC_DIR/docs" "cm-workflow/docs"
 stage_tree "$SRC_DIR/assets" "cm-workflow/assets"
 stage_file "$SRC_DIR/README.md" "cm-workflow/README.md"
