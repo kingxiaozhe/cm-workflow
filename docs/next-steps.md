@@ -1,10 +1,10 @@
 # 接下来要做的事
 
-2026-12-23 按 0.28.0 源码核对，2026-12-31 随 0.31.0 发版更新版本号；已做完的条目已删，历史看 git。
+2026-12-23 按 0.28.0 源码核对，2027-01-02 随 0.32.0 发版更新版本号；已做完的条目已删，历史看 git。
 
 ## 现状
 
-- 当前源码版本是 **0.31.0**，以 `VERSION` 为准；npm 上的实际版本以注册表为准。
+- 当前源码版本是 **0.32.0**，以 `VERSION` 为准；npm 上的实际版本以注册表为准。
 - origin 没有 `v0.16.5` 标签（2026-12-23 只读查询）。是否补标签由维护者决定。
 - cm-fix 的 `rediagnose` 恢复只有夹具验证；真实 Wue 原运行尚未执行恢复，不能以夹具替代其现场证据。
 
@@ -42,7 +42,7 @@ A 类和 B 类清单都已补完，明细见 `docs/untested-branches.md`；这�
 - **`results.tsv` 是软链接时不合并缓存里独有的行**：链接本身保留。
 - **测试没覆盖**：“只有缓存里有记录”与软链接两种情况。
 - **手工跑 `install.sh` / `install.ps1` 不删旧的两个结果卡模板**：残留无害；自动更新和 Codex 重装会清掉。
-- **`scripts/test-npm-install.py` 失败**（`AssertionError: templates`）：并入本次改动之前的主分支上同样失败，原因未查。
+- **`scripts/test-npm-install.py` 失败**（`AssertionError: templates`）：安装器现在会多写 `templates/cm-source-commit`，测试仍要求目录完全一致。是测试过时，安装包没问题。
 - **单次安装测试限时 150 秒**：机器负载高时会超时。
 - **项目根目录有 `.cm-external-models-v1.json` 时扫描误报**：该本机文件含绝对路径。
 
@@ -104,7 +104,7 @@ A 类和 B 类清单都已补完，明细见 `docs/untested-branches.md`；这�
 
 ## 发版
 
-0.31.0 的更新日志日期是 2026-12-31。下一版是否发、什么时候发，由维护者决定。
+0.32.0 的更新日志日期是 2027-01-02。下一版是否发、什么时候发，由维护者决定。
 
 **流程**（0.16.1～0.16.3 都这样走）：改六处版本号（`package.json`、`VERSION`、`.codex-plugin/plugin.json`、README 两处、`docs/installation.md`）→ 把 CHANGELOG「未发布」切成新版本 → 跑全套检查和 `cm-release-smoke.sh` → 开 PR 合并 → 在 `cm-workflow-dev` 目录的终端 `npm publish` 并过两步验证（这一步必须本人做）→ 下载包核对 → 在发版提交上打标记 → 两端重新安装。
 
