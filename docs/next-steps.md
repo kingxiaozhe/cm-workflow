@@ -42,7 +42,7 @@ A 类和 B 类清单都已补完，明细见 `docs/untested-branches.md`；这�
 - **`results.tsv` 是软链接时不合并缓存里独有的行**：链接本身保留。
 - **测试没覆盖**：“只有缓存里有记录”与软链接两种情况。
 - **手工跑 `install.sh` / `install.ps1` 不删旧的两个结果卡模板**：残留无害；自动更新和 Codex 重装会清掉。
-- **`scripts/test-npm-install.py` 失败**（`AssertionError: templates`）：并入本次改动之前的主分支上同样失败，原因未查。
+- **`scripts/test-npm-install.py` 失败**（`AssertionError: templates`）：安装器现在会多写 `templates/cm-source-commit`，测试仍要求目录完全一致。是测试过时，安装包没问题。
 - **单次安装测试限时 150 秒**：机器负载高时会超时。
 - **项目根目录有 `.cm-external-models-v1.json` 时扫描误报**：该本机文件含绝对路径。
 
