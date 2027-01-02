@@ -106,6 +106,12 @@ function decideNextStep(row,{surface='single',exitCode=0,operation=null,v2Conver
   if(qaPending&&v2Conversation)return keepGoing('必需 QA 已登记，本运行挂有 QA 执行器；运行 advance，由它核对执行记录并执行或读取 QA，结果以执行记录为准');
   if(qaPending)return askUser('必需 QA 已登记，本运行挂有 QA 执行器；用户同意后运行 advance，由它核对执行记录并执行或读取 QA');
   if(!v2Conversation)return askUser(`运行停在 ${where}${noQaExecutor(result)}`);
+  // A finished task with a next one needs nothing from the person (js-host.md:
+  // tasks do not stop in between). An unnamed next task is never guessed.
+  if(result.state==='fixture_completed'&&result.code==='context_refreshed'&&result.pendingAction==='start_next_task'){
+    const feature=name(result.nextTask?.feature),id=name(result.nextTask?.id);
+    if(feature&&id)return line('继续',`本任务已完成，下一个任务是 ${feature} ${id}：按 js-host-session-task.md 为它建新运行接着做，准入或入口闸拦下时按其结果停下，用户只要求做到本任务的，汇报后停下；同时把${listNotes('本任务')}，说明可随时回复是否处理或纳入范围，不等回答。不要结束本轮。`);
+  }
   if(operation==='status'&&mode==='create'&&result.state==='ready'&&!bootstrap)
     return sessionWork('develop','任务基线已冻结；在 scope 内直接改代码并自测，写 answers/develop.json（"edits":"disk"），把 PLAN 改为 mode:"resume" 后运行 advance');
   // Wue spec 17 waited 29 hours for consent to drop a run that had done nothing.

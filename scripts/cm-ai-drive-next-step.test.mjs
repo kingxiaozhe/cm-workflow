@@ -85,6 +85,22 @@ test('a finished single task is done and points at the session-boundary verdict'
   }
 });
 
+// Regression: a finished single task with a next one said "需要你" although nothing
+// was needed from the user.
+test('a finished single task hands over to the next task without asking the user',()=>{
+  const handover=(extra={})=>row('fixture_completed','context_refreshed','start_next_task',
+    {outcome:'refreshed',nextTask:{feature:'2.next',id:'T-001'},...extra});
+  const line=cmAiNextStep(handover(),v2);
+  assert.equal(verdictOf(line),'继续','next_task_handover '+line);
+  assert.match(line,/2\.next T-001/);assert.match(line,/不要结束本轮/);
+  assert.match(line,/用户只要求做到本任务的，汇报后停下/);
+  assert.match(line,/以 Carried over: 或 Scope question: 开头的 P3 问题一并列给用户/);
+  // Legacy and protected runs authorize each step, and an unnamed next task is never guessed.
+  for(const [input,options] of [[handover(),{...v2,v2Conversation:false}],[handover({nextTask:null}),v2],
+    [handover({nextTask:{feature:'2.next',id:'T 1; rm'}}),v2],[handover({outcome:'rejected'}),v2],[handover(),{...v2,exitCode:1}]])
+    assert.equal(verdictOf(cmAiNextStep(input,options)),'需要你');
+});
+
 test('batch: a feature handoff continues, a finished batch is done, member stops need the user',()=>{
   const batch={surface:'batch',exitCode:0,operation:'advance'};
   const handoff=cmAiNextStep({result:{outcome:'refreshed',state:'context_refreshed',batchComplete:true,nextFeature:'2.todo-search'}},batch);
