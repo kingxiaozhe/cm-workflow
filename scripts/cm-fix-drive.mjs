@@ -58,6 +58,7 @@ import {cmFixSessionBoundary} from '../runtime/js/session-boundary.mjs';
 import {printHandoff} from '../runtime/js/session-handoff.mjs';
 import {recordFixStepTiming,fixTimingSpecsRoot} from '../runtime/js/cm-fix/step-timing.mjs';
 import {isEntry} from '../runtime/js/is-entry.mjs';
+import {reworkReminderLines} from './cm-rework-ratio.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const HOST=path.join(here,'cm-fix-host.mjs');
@@ -276,6 +277,7 @@ function main(){
       ...(operation==='prepare_revision'&&Object.hasOwn(plan,'revisionTests')?{tests:plan.revisionTests}:{})},
     answers,paths:{...paths,round},answerFor,
     sessionBoundary:(result,op)=>cmFixSessionBoundary(result,op,{archive,runId:config.identity?.runId}),
+    taskTimes:result=>reworkReminderLines(result,{surface:'cm-fix',operation,project:path.resolve(plan.cwd)}),
     // After the host has closed: one diagnostic timing row for this step (never changes the result).
     onStepTiming:timing=>recordFixStepTiming({config,specsRoot:timingRoot,planCwd:plan.cwd,timing,stderr})});
 }

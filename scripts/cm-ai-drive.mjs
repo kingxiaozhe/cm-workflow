@@ -55,6 +55,7 @@ import {reviewPaths} from '../runtime/js/cm-ai/review-runner.mjs';
 import {validateReviewResponses} from '../runtime/js/cm-ai/review-accounting.mjs';
 import {hostHandoffDocument} from '../runtime/js/cm-ai/host-handoff.mjs';
 import {projectedImplementationSha256} from './cm-task-gate.mjs';
+import {reworkReminderLines} from './cm-rework-ratio.mjs';
 import {taskLearningHandoffBytes} from '../runtime/js/cm-ai/cm-ai-learning-handoff-writer.mjs';
 import {projectLearningWriteback} from '../runtime/js/cm-ai/cm-ai-learning-writer.mjs';
 import {inspectCmAiTaskLearningInput,createCmAiTaskLearningApplication,
@@ -1148,7 +1149,8 @@ async function main(){
   driveHost({host:HOST,args:[...buildCmAiDriveHostArgs(plan,permissions,config,loaded.control?.file),...(loaded.holdRevision?['--hold-revision']:[])],cwd:definition.codeProject,operation,request,
     answers:answer,paths:{answers:loaded.answers},answerFor,
     sessionBoundary:result=>cmAiSessionBoundary(result,{specsDir:definition.specsDir,feature:definition.feature,identity:definition.identity}),
-    taskTimes:result=>cmAiTaskTimeLines(result,{specsDir:definition.specsDir,identity:definition.identity}),
+    taskTimes:result=>[...cmAiTaskTimeLines(result,{specsDir:definition.specsDir,identity:definition.identity}),
+      ...reworkReminderLines(result,{surface:'cm-ai',operation,project:definition.codeProject})],
     rateLimitRetry:rateLimitRetryEligible(operation,plan),
     afterResult:row=>printProGuidance(row,definition.codeProject),
     nextStep:(row,{operation:sent,exitCode})=>{
