@@ -356,6 +356,16 @@ export async function batchFixture(mode,options={}){
       if(both){const runId=batchTaskRunIdFor('T-002');assert(reviewIntents(runId).includes('review-1-retry-1'),JSON.stringify(reviewIntents(runId)));}
       return next;
     }
+    // A merge that fails for a reason other than a conflict (here: a repository hook).
+    const mergeHook=path.join(codeProject,'.git','hooks','pre-merge-commit');
+    if(options.mergeHook){git(codeProject,['config','core.hooksPath','.git/hooks']);
+      // 'edits': the hook also rewrites a merged file, so git cannot undo the merge by itself.
+      // 'killed': the hook kills git mid-merge (as a timeout does), leaving the index dirty.
+      // 'formatted-killed' also rewrites a merged file first; 'unstaged-killed' leaves the index
+      // clean and the file behind, as a kill while git is still checking files out does.
+      const before={edits:'echo reformatted >> file0.js\n',killed:'kill $PPID\n',
+        'formatted-killed':'echo reformatted >> file0.js\nkill $PPID\n','unstaged-killed':'git reset -q\nkill $PPID\n'}[options.mergeHook]??'';
+      fs.writeFileSync(mergeHook,`#!/bin/sh\necho refused-by-hook >&2\n${before}exit 1\n`,{mode:0o755});}
     if(mode==='parallel-existing'){
       // Both members' scope files are committed on HEAD, so each member edits an
       // existing file. The batch must run, merge both edits and finish as usual.
@@ -436,7 +446,8 @@ export async function batchFixture(mode,options={}){
       assert.deepEqual(calls,['T-001']);return;
     }
     let result;
-    try{result=await pending;}catch(error){if(!interrupted||error.code!=='simulated_interrupt')throw error;}finally{fs.existsSync=originalExists;fs.renameSync=originalRename;}
+    try{result=await pending;}catch(error){if(options.mergeHook)result=error;
+      else if(!interrupted||error.code!=='simulated_interrupt')throw error;}finally{fs.existsSync=originalExists;fs.renameSync=originalRename;}
     if(options.interruptedComplete){
       if(options.interruptedComplete==='check')assert.equal(result.code,'complete_recheck_failed',JSON.stringify(result));
       else assert.equal(result.state,'unknown',JSON.stringify(result));
@@ -884,6 +895,62 @@ export async function batchFixture(mode,options={}){
       return;
     }
     if(mode==='parallel-resume'){assert(interrupted);const before=[...calls];result=await open().handle({operation:'advance',requestId:'resume-parallel'});assert.deepEqual(calls.slice(0,before.length),before);}
+    if(options.mergeHook){
+      // The stop names the failed Git step and the hook's words, records no conflict,
+      // and leaves the main checkout clean, so the same batch continues once fixed.
+      assert.equal(result.code,'batch_git_merge_failed',JSON.stringify(result));
+      assert.match(result.reason,/refused-by-hook/);
+      // Hook output is returned to the operator and never written to the project log.
+      assert.equal(fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').includes('refused-by-hook'),false);
+      assert.equal(fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').includes('batch_merge_conflict'),false);
+      if(options.mergeHook==='edits'){
+        // The real reason survives a failed undo, and says how to get back.
+        assert.match(result.reason,/git merge --abort/);
+        git(codeProject,['checkout','--','file0.js']);git(codeProject,['merge','--abort']);
+      }
+      assert.notEqual(spawnSync('git',['-C',codeProject,'rev-parse','-q','--verify','MERGE_HEAD']).status,0);
+      if(String(options.mergeHook).endsWith('killed')){
+        // Nothing to abort, but files are left behind: name them, and keep naming them.
+        assert.match(result.reason,/file0\.js/);assert.match(result.reason,/git reset --merge/);
+        const again=await open().handle({operation:'advance',requestId:'still-dirty'}).catch(error=>error);
+        assert.equal(again.code,options.mergeHook==='unstaged-killed'?'batch_git_merge_failed':'batch_main_dirty',JSON.stringify(again));
+        assert.match(again.reason,/file0\.js/);assert.match(again.reason,/git checkout -- /);
+        // Follow the printed steps in order.
+        if(options.mergeHook==='formatted-killed')git(codeProject,['checkout','--','file0.js']);
+        if(options.mergeHook==='unstaged-killed')fs.rmSync(path.join(codeProject,'file0.js'));
+        else git(codeProject,['reset','-q','--merge']);
+      }
+      assert.equal(git(codeProject,['status','--porcelain']),'');
+      // Unresolved files left by the operator (cherry-pick, stash pop) are named as such.
+      const blob=spawnSync('git',['-C',codeProject,'hash-object','-w','--stdin'],{input:'x\n',encoding:'utf8'}).stdout.trim();
+      assert.equal(spawnSync('git',['-C',codeProject,'update-index','--index-info'],
+        {input:[1,2,3].map(stage=>`100644 ${blob} ${stage}\tunresolved.js\n`).join('')}).status,0);
+      const unresolved=await open().handle({operation:'advance',requestId:'unresolved'}).catch(error=>error);
+      assert.equal(unresolved.code,'batch_main_dirty',JSON.stringify(unresolved));
+      assert.match(unresolved.reason,/unresolved\.js/);
+      git(codeProject,['reset','-q']);
+      // A retry while the operator has their own merge open must leave that merge alone.
+      git(codeProject,['checkout','-q','-b','operator-side']);fs.writeFileSync(path.join(codeProject,'operator.js'),'mine\n');
+      git(codeProject,['add','operator.js']);git(codeProject,['commit','-qm','operator']);git(codeProject,['checkout','-q','main']);
+      git(codeProject,['merge','-q','--no-ff','--no-commit','operator-side']);
+      const theirs=git(codeProject,['rev-parse','MERGE_HEAD']);
+      const during=await open().handle({operation:'advance',requestId:'during-operator-merge'}).catch(error=>error);
+      assert.equal(during.code,'batch_main_merge_open',JSON.stringify(during));
+      assert.equal(git(codeProject,['rev-parse','-q','--verify','MERGE_HEAD']),theirs);
+      git(codeProject,['merge','--abort']);git(codeProject,['branch','-q','-D','operator-side']);
+      fs.rmSync(mergeHook);
+      // The operator merging this very member by hand keeps their staged edit.
+      const member=fs.readFileSync(path.join(specsDir,'运行日志.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
+        .find(row=>row.phase==='batch_merge_started').member_commit;
+      git(codeProject,['merge','-q','--no-ff','--no-commit',member]);
+      fs.writeFileSync(path.join(codeProject,'file0.js'),'operator edit\n');git(codeProject,['add','file0.js']);
+      const own=await open().handle({operation:'advance',requestId:'during-own-member-merge'}).catch(error=>error);
+      assert.equal(own.code,'batch_main_merge_open',JSON.stringify(own));
+      assert.equal(git(codeProject,['rev-parse','-q','--verify','MERGE_HEAD']),member);
+      assert.equal(fs.readFileSync(path.join(codeProject,'file0.js'),'utf8'),'operator edit\n');
+      git(codeProject,['merge','--abort']);
+      result=await open().handle({operation:'advance',requestId:'after-hook-removed'});
+    }
     if(mode==='parallel-conflict'){
       assert.equal(result.code,'merge_conflict',JSON.stringify(result));assert.equal(git(codeProject,['rev-parse','HEAD']),conflictHead);
       for(const task of ['T-001','T-002'])assert(fs.existsSync(path.join(root,'.cm-worktrees',batchSegment(config.batchId),task)));

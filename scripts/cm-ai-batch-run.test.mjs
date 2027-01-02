@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createCmAiBatch,taskCommitArgs,memberRescheduleAllowed,memberRunHistory,manualCleanupCommands,gitFailure,gitFailureLog,stageAllArgs} from './cm-ai-batch-run.mjs';
+import {createCmAiBatch,taskCommitArgs,memberRescheduleAllowed,memberRunHistory,manualCleanupCommands,gitFailure,gitFailureLog,stageAllArgs,reasonWithSteps} from './cm-ai-batch-run.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {batchFixture} from './cm-ai-batch-run-fixture.mjs';
 
@@ -30,6 +30,16 @@ test('reschedule needs a raw checkpointed blocked state, never a projection over
   try{assert.equal(memberRunHistory(missing,'no-such-run'),null);}finally{fs.rmSync(missing,{recursive:true,force:true});}
 });
 
+test('a member merge refused by a hook is reported as that failure, not as a conflict, and can be retried',
+  ()=>batchFixture('worktree-each',{mergeHook:true}));
+test('a hook that edits files before refusing still reports its words and the way back',
+  ()=>batchFixture('worktree-each',{mergeHook:'edits'}));
+test('a merge killed part-way names the staged files it left and how to clear them',
+  ()=>batchFixture('worktree-each',{mergeHook:'killed'}));
+test('a hook that edits files and is then killed leaves steps that really clear the checkout',
+  ()=>batchFixture('worktree-each',{mergeHook:'formatted-killed'}));
+test('a merge killed before the index holds its files still names what it left',
+  ()=>batchFixture('worktree-each',{mergeHook:'unstaged-killed'}));
 test('dirty batch entry lists files and creates no member worktrees',()=>batchFixture('parallel-dirty'));
 test('parallel members that edit files already on HEAD run, merge both edits and finish',()=>batchFixture('parallel-existing'));
 test('parallel members merge in task order even when the later task finishes first',()=>batchFixture('parallel-existing',{slowFirst:true}));
@@ -123,11 +133,20 @@ test('a git failure names its step, exit state and last output on one bounded li
   assert.deepEqual(failure(['commit','-m','x'],{stdout:'nothing to commit\n'},'batch_merge_commit_failed'),
     ['batch_merge_commit_failed','git commit 失败：退出码 1；git 输出：nothing to commit']);
   assert.equal(failure(['--literal-pathspecs','ls-tree','-z','HEAD'],{})[0],'batch_git_ls_tree_failed');
-  // Commit and worktree steps run project hooks: their output is returned, never logged.
+  // Commit, merge and worktree steps run project hooks: their output is returned, never logged.
   const logged=(...args)=>gitFailureLog(gitFailure(args,{status:1,signal:null,stderr:'hook says X\n',stdout:''})).output;
   assert.equal(logged('add','-A'),'hook says X');
-  for(const args of [['commit','-m','x'],['worktree','add','w']])assert.doesNotMatch(logged(...args),/hook says X/);
+  for(const args of [['commit','-m','x'],['merge','--no-ff','abc'],['worktree','add','w']])assert.doesNotMatch(logged(...args),/hook says X/);
   assert.equal(gitFailureLog(new Error('x')),null);
   const long=failure(['add','路'.repeat(5000)],{stderr:`${'错'.repeat(5000)}\n`.repeat(50)})[1];
   assert(Buffer.byteLength(long)<=8192&&!/[\r\n\0]/.test(long),`${Buffer.byteLength(long)} bytes`);
+  // Hosts drop a reason over the limit whole, so Git's words give way and the steps stay.
+  const steps='步'.repeat(1500),joined=reasonWithSteps(long,steps);
+  assert(Buffer.byteLength(joined)<=8192&&joined.startsWith('git add')&&joined.endsWith(`；${steps}`),`${Buffer.byteLength(joined)} bytes`);
+  assert.equal(reasonWithSteps('a','b'),'a；b');
+  // A hook's real error comes last, so the cut falls on the start of Git's output.
+  const said=failure(['merge','--no-ff','abc'],{stderr:`${`${'错'.repeat(200)}\n`.repeat(9)}缺少工单号\n`})[1];
+  const cut=reasonWithSteps(said,'步'.repeat(1500));
+  assert(Buffer.byteLength(cut)<=8192&&cut.startsWith('git merge --no-ff abc 失败：退出码 1；git 输出：…')
+    &&cut.includes('缺少工单号；步'),cut.slice(0,200));
 });
