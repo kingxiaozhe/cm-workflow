@@ -187,6 +187,14 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     const output=git(cwd,args,code);
     return (config.externalModels||config.executionPolicy)&&args[0]==='status'?withoutCmLocalFiles(output):output;
   };
+  // What the main checkout holds beyond HEAD, for the operator to clear. Specs inside the
+  // repository are left out: the batch writes its own log there.
+  const mainLeftovers=()=>{
+    const inside=path.relative(config.codeProject,config.specsDir);
+    const exclude=inside&&!inside.startsWith('..')?['--','.',`:(exclude,literal)${inside}`]:[];
+    return batchGit(config.codeProject,['status','--porcelain','-z','--untracked-files=all',...exclude]).split('\0')
+      .map(entry=>entry.replace(/^[ MADRCUT?!]{1,2} /,'')).filter(name=>name&&!CM_LOCAL_FILES.includes(name));
+  };
   const plans=new Map();
   for(const task of config.tasks){
     shape(task,['feature','taskId','scope','requirements']);
@@ -719,12 +727,38 @@ export function createCmAiBatch({configuration,executionFor,logHome,runtime='cod
     }
     const current=batchGit(config.codeProject,['rev-parse','HEAD']);
     if(current===intent.expected_old){
+      // A merge already open here is not this attempt's, even for the same commit: the
+      // operator may be resolving it by hand, so it is neither merged over nor aborted.
+      if(mergeHead(batchGit,config.codeProject)!==null)
+        throw tagDiagnosticReason(Object.assign(new Error('batch_main_merge_open'),{code:'batch_main_merge_open'}),
+          '主目录有未结束的合并，批次没有动它。如果是你在手工合并这个成员，直接提交即可；否则执行 git merge --abort。然后再推进，期间不要在主目录新增其他提交');
+      // Git cannot merge over staged or unresolved files, and a merge that timed out or was
+      // killed leaves them with no MERGE_HEAD. Name them instead of failing the same way again.
+      const staged=batchGit(config.codeProject,['diff','--cached','--name-only','-z']).split('\0').filter(Boolean);
+      if(staged.length)
+        throw tagDiagnosticReason(Object.assign(new Error('batch_main_dirty'),{code:'batch_main_dirty'}),
+          `批次没有动主目录。${leftoverHint([...new Set([...staged,...mainLeftovers()])])}`);
       const restore=unionAttributes(config.codeProject);
       let result;
       try{result=spawnSync('git',['-C',config.codeProject,'merge','--no-ff','--no-edit',intent.member_commit],gitOptions());}
       finally{restore();}
       if(result.error||result.status!==0){
         const files=batchGit(config.codeProject,['diff','--name-only','--diff-filter=U']).split('\n').filter(Boolean);
+        // No conflicted file means this is not a conflict (a hook, an untracked file):
+        // stop with Git's own words, undoing whatever this attempt left open.
+        if(!files.length){
+          const failure=gitFailure(['merge','--no-ff',intent.member_commit],result);
+          let hint='处理原因后直接再推进，期间不要在主目录新增提交';
+          if(mergeHead(batchGit,config.codeProject)===intent.member_commit){
+            try{batchGit(config.codeProject,['merge','--abort'],'batch_merge_abort_failed');}
+            catch{hint='撤销这次合并也失败了，主目录停在合并中：另存或丢弃钩子改过的文件后执行 git merge --abort，再推进；期间不要在主目录新增提交';}
+          }else{
+            // A timeout or a kill can leave files with no merge open, staged or not.
+            const left=mainLeftovers();
+            if(left.length)hint=leftoverHint(left);
+          }
+          throw tagDiagnosticReason(failure,reasonWithSteps(failure.reason,hint));
+        }
         batchGit(config.codeProject,['merge','--abort'],'batch_merge_abort_failed');
         need(batchGit(config.codeProject,['rev-parse','HEAD'])===intent.expected_old,'batch_merge_history_changed');
         record('batch_merge_conflict',{from_key:key,code:'merge_conflict',files,expected_old:intent.expected_old});
@@ -1511,28 +1545,41 @@ const shellWord=word=>/^[\w@%+=:,./-]+$/.test(word)?word:`'${word.replace(/'/g,`
 export function manualCleanupCommands({repo,worktree,branch}){
   return [`git -C ${shellWord(repo)} worktree remove ${shellWord(worktree)}`,`git -C ${shellWord(repo)} branch -d ${shellWord(branch)}`];
 }
+// Hosts drop a reason over 8192 bytes whole: shorten Git's words, never the steps.
+// Git's last lines name the cause, so the cut falls on the start of its output.
+export function reasonWithSteps(said,steps){
+  const room=8192-Buffer.byteLength(`；${steps}`),whole=`${said}；${steps}`;
+  if(Buffer.byteLength(said)<=room)return whole;
+  const marker='git 输出：',at=said.indexOf(marker),head=`${at<0?'':said.slice(0,at+marker.length)}…`;
+  let tail=Array.from(at<0?said:said.slice(at+marker.length));
+  while(Buffer.byteLength(head+tail.join(''))>room)tail=tail.slice(64);
+  return `${head}${tail.join('')}；${steps}`;
+}
+function leftoverHint(names){
+  return `主目录有改动或新文件（${names.length} 个：${names.slice(0,10).map(name=>oneLine(name,120)).join('、')}）。先核对：自己的改动先另存，自己开的操作（如 cherry-pick）先解决或放弃；合并中断或钩子留下的，依次对改过的文件执行 git checkout -- 文件，执行 git reset --merge，删掉多出来的新文件。然后再推进，期间不要在主目录新增提交`;
+}
 function gitOptions(){return {encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024,env:{...process.env,GIT_TERMINAL_PROMPT:'0'}};}
 // A bare code hid which git step failed and why, so every retry looked the same: the
 // code names the step, the one-line reason carries the exit state and git's own last lines.
 const gitFailures=new WeakMap();
 // The project-log fields of a failed git step; null for any other error.
 export const gitFailureLog=error=>gitFailures.get(error)??null;
+const oneLine=(value,limit)=>value.replace(/[\s\x00-\x1f\x7f\u2028\u2029]+/gu,' ').trim().slice(0,limit);
 export function gitFailure(args,result,code){
   const step=args.find(arg=>!arg.startsWith('-'))??'command';
   code??=`batch_git_${step.replaceAll('-','_')}_failed`;
-  const line=(value,limit)=>value.replace(/[\s\x00-\x1f\x7f\u2028\u2029]+/gu,' ').trim().slice(0,limit);
   // A commit's arguments are the whole task description; the step name is enough.
-  const command=line(`git ${(step==='commit'?[step]:args).join(' ')}`,300);
+  const command=oneLine(`git ${(step==='commit'?[step]:args).join(' ')}`,300);
   const outcome=result.error?.code==='ETIMEDOUT'?`超过 ${gitOptions().timeout/1000} 秒被中止`
     :result.error?`无法执行（${result.error.code??'未知错误'}）`
     :result.signal?`收到信号 ${result.signal}`:`退出码 ${result.status}`;
   // Commit hooks print to stderr too; git reports "nothing to commit" on stdout.
   const said=[result.stderr,result.stdout].find(value=>value?.trim())??'';
-  const tail=said.trim().split(/\r?\n/).slice(-10).map(value=>line(value,200)).filter(Boolean).join(' / ');
+  const tail=said.trim().split(/\r?\n/).slice(-10).map(value=>oneLine(value,200)).filter(Boolean).join(' / ');
   const error=Object.assign(new Error(code),{code});
-  // The project log is often committed. Commit and worktree steps run the project's own
+  // The project log is often committed. Commit, merge and worktree steps run the project's own
   // hooks, whose output may hold anything, so the log says only where to see it.
-  gitFailures.set(error,{code,git_step:step,command,outcome,output:['commit','worktree'].includes(step)?'not logged: may contain hook output; see the returned reason':tail});
+  gitFailures.set(error,{code,git_step:step,command,outcome,output:['commit','merge','worktree'].includes(step)?'not logged: may contain hook output; see the returned reason':tail});
   return tagDiagnosticReason(error,`${command} 失败：${outcome}${tail?`；git 输出：${tail}`:'；git 没有输出'}`);
 }
 function git(cwd,args,code){
