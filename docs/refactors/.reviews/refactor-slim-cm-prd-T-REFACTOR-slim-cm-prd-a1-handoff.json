@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "task_id": "T-REFACTOR-slim-cm-prd",
+  "attempt": 1,
+  "status": "ready_for_review",
+  "changed_files": [
+    "CHANGELOG.md",
+    "scripts/cm-skill-size.test.mjs",
+    "skills/cm-prd/SKILL.md",
+    "skills/cm-prd/references/task-breakdown.md",
+    "skills/cm-prd/references/ui-baseline.md"
+  ],
+  "implementation_sha256": "90b8d1ca46e538b7c04a254b78fad4ccd7f0aebe1590957eb90d006e9bb0e26d",
+  "verification": [
+    {
+      "command": "./scripts/cm-check-runtime.sh",
+      "status": "passed",
+      "evidence": "PASSED (plugin v0.31.0)"
+    },
+    {
+      "command": "node --test scripts/cm-prd*.test.mjs scripts/cm-doc-links.test.mjs scripts/cm-skill-hints.test.mjs scripts/cm-entry-realpath.test.mjs",
+      "status": "passed",
+      "evidence": "548 pass, 0 fail"
+    },
+    {
+      "command": "node --test scripts/cm-skill-size.test.mjs",
+      "status": "passed",
+      "evidence": "2 pass; both fail on the baseline tree"
+    },
+    {
+      "command": "python3 scripts/validate-public-repo.py; python3 scripts/scan-public-safety.py; python3 scripts/test-cm-prd-review-gate.py",
+      "status": "passed",
+      "evidence": "exit 0 each"
+    },
+    {
+      "command": "byte-for-byte reassembly judge",
+      "status": "passed",
+      "evidence": "docs/refactors/slim-cm-prd/judge-report.md"
+    }
+  ],
+  "evidence": [
+    "docs/refactors/20270102-slim-cm-prd.md",
+    "docs/refactors/slim-cm-prd/judge-report.md"
+  ],
+  "blockers": [],
+  "scope_deviation": []
+}
