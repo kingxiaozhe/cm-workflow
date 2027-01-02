@@ -27,6 +27,20 @@ cm_manifest_select_hasher() {
   fi
 }
 
+# Prints what the installers record about their source: "<7 hex>", "<7 hex>+dirty",
+# or "unknown" when the source is not itself a git checkout (npm package, copied
+# folder). Always written, so a reinstall never keeps an older commit.
+cm_source_commit() {
+  local dir="$1" head status
+  [ -e "$dir/.git" ] || { echo unknown; return 0; }
+  head="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+    git -C "$dir" rev-parse --short=7 HEAD 2>/dev/null)" &&
+    status="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+      git --no-optional-locks -C "$dir" status --porcelain --untracked-files=normal 2>/dev/null)" ||
+    { echo unknown; return 0; }
+  if [ -z "$status" ]; then echo "$head"; else echo "${head}+dirty"; fi
+}
+
 cm_manifest_abs() {
   case "$1" in
     /*) printf '%s\n' "$1" ;;

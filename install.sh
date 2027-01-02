@@ -399,6 +399,7 @@ stage_file "$SRC_DIR/templates/hooks/pre-commit-cm-task-check" "templates/cm-tas
 stage_file "$SRC_DIR/templates/refactor/cm-refactor-denies.json" "templates/cm-refactor-denies.json"
 stage_file "$SRC_DIR/templates/ui-lens/cm-ui-lens-extract.mjs" "templates/cm-ui-lens-extract.mjs"
 printf '%s\n' "$VERSION" > "$STAGE/templates/cm-VERSION"
+cm_source_commit "$SRC_DIR" > "$STAGE/templates/cm-source-commit"
 
 for executable in \
   "$STAGE/scripts/cm-check-runtime.sh" \

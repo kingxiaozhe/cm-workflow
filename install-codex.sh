@@ -428,6 +428,8 @@ for file in VERSION package.json README.md CHANGELOG.md AGENTS.md LICENSE THIRD_
   [ -f "$SRC_DIR/$file" ] && cp "$SRC_DIR/$file" "$STAGE/$file"
 done
 
+cm_source_commit "$SRC_DIR" > "$STAGE/templates/cm-source-commit"
+
 chmod +x "$STAGE/install-codex.sh" "$STAGE/install.sh" "$STAGE/scripts/cm-check-runtime.sh"
 if [ -f "$UPDATE_CACHEBUSTER" ]; then
   "$PYTHON_BIN" "$UPDATE_CACHEBUSTER" "$STAGE"

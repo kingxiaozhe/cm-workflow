@@ -1138,4 +1138,14 @@ if [ "$FAILURES" -ne 0 ]; then
   exit 1
 fi
 
-echo "cm runtime check: PASSED ($MODE v$version)"
+# The installers record the source commit; anything else (unknown, or an older
+# install without the file) prints the version alone.
+commit_note=""
+commit_pattern='^([0-9a-f]{7,40})([+]dirty)?$'
+if [ -f "$ROOT/templates/cm-source-commit" ] &&
+  [[ "$(tr -d '[:space:]' < "$ROOT/templates/cm-source-commit")" =~ $commit_pattern ]]; then
+  commit_note=", 提交 ${BASH_REMATCH[1]}"
+  [ -z "${BASH_REMATCH[2]}" ] || commit_note="${commit_note}，含未提交改动"
+fi
+
+echo "cm runtime check: PASSED ($MODE v${version}${commit_note})"
