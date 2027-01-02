@@ -31,6 +31,7 @@ import {validateHostWorkflowConfiguration} from '../runtime/js/cm-ai/host-workfl
 import {digest} from '../runtime/js/cm-ai/effect-contract.mjs';
 import {validateRunDefinition} from './cm-ai-run.mjs';
 import {createCmAiBatch} from './cm-ai-batch-run.mjs';
+import {reworkReminderLines} from './cm-rework-ratio.mjs';
 import {readConversationReviewConfiguration,readConversationProtection} from './cm-ai-host.mjs';
 import {validateCmAiAnswer,developFilename,preflightDevelopDeliveries,baselineScope,inputLimitFrom,
   applyDevelopEdits,protectedDevelopEdits,reviewResponseWriteFailure,developPreview,plannedCheckResults,journalRestBytes,
@@ -526,6 +527,7 @@ function main(){
   driveHost({host:HOST,args:buildCmAiBatchDriveHostArgs(plan,permissions,config,loaded.control?.file,loaded.holds),
     cwd:bundle.batch.codeProject,operation,request,
     answers:loaded.answers,answerFor,rateLimitRetry:rateLimitRetryEligible(operation,plan)?'batch':false,
+    taskTimes:result=>reworkReminderLines(result,{surface:'batch',operation,project:bundle.batch.codeProject}),
     nextStep:(row,{operation:sent,exitCode})=>{
       const v2Conversation=loaded.control?.policy?.development==='conversation'
         &&!permissions.includes('--protected-config')&&!permissions.includes('--protected-conversation-config');
