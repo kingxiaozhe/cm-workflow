@@ -18,6 +18,7 @@ CORE_SKILLS = (
     "cm-ai",
     "cm-test",
     "cm-security",
+    "cm-fast",
     "cm-fix",
     "cm-refactor",
     "cm-check",

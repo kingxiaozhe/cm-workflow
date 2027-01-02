@@ -49,6 +49,12 @@ flowchart LR
 host, creating run records, changing approval state or replacing formal review.
 Its three analysis passes are not three independent review attempts.
 
+`cm-fast` is a trial, opt-in entry for small fixes and small features. It runs
+from its own `SKILL.md` alone: it does not start the JS host, and it creates no
+run records, specs, approval state or N4 receipts. Its fresh-context review is
+still mandatory, but the result cannot stand in for formal workflow evidence.
+High-risk or larger changes stop there and go to the full workflows.
+
 ## Sources of truth
 
 - Each numbered feature's `tasks.md` is the authoritative business-task state.

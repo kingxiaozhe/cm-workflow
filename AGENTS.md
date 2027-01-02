@@ -141,3 +141,5 @@ Read the relevant files under `.claude/rules/` when modifying shell scripts, doc
 - **自动重建运行前先过新建运行的同一道准入**：批次把停住的成员改排成新运行时，只看了旧运行的终态，没看新运行会不会被已审交接拒绝，结果改排后每次 `advance` 和 `status` 都抛 `handoff_exists`。任何自动新建运行的决定，都用单任务新建时的同一个判断预检（共用函数，不抄条件），不满足就留在原运行并说明原因。来源：批次改排撞已审交接修复；证据：`runtime/js/cm-ai/host-handoff.mjs` 的 `taskHandoffReviewed`、`scripts/cm-ai-batch-run-member-stops.test.mjs` 的 reviewedBlocked 用例。[已结构化]
 
 - **新门禁必须显式启用并验证旧执行链**：新增验收合同时，旧规格、无映射与无新宿主入口默认沿原协议；只有明确标记的新运行冻结新合同，历史回放核对已登记事实而不重解释当前解释器身份。用真实规格全任务枚举及驾驶/批次/恢复全套回归验证，不能以新增功能夹具通过代替旧执行链兼容。来源：cm019 R1；证据：`scripts/cm019-r1-contract.test.mjs`、`scripts/cm019-review-gates.test.mjs` 和本轮全套回归记录。[已结构化]
+
+- **cm-ai 用外部模型配置运行后，要在代码目录里跑公开安全扫描**：在去掉 .cm-external-models-v1.json 和 .cm-model-config.lock 的副本里扫；前者写有本机主目录路径，直接扫会报错，也不能提交。来源：2.delivery-handover-shared/T-001/a1；证据：scripts/scan-public-safety.py。[仅记忆] <!-- cm-learning-v1:080803c71ba349c02df69f8f909e9a475f4729e5fd9e49f94cc6791d6d1ce391 -->

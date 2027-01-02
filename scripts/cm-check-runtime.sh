@@ -270,6 +270,7 @@ else
   fail "cannot determine installation mode (missing plugin manifest and templates/cm-VERSION)"
 fi
 require_file "runtime/project-context.md"
+require_file "runtime/delivery-handover.md"
 require_file "runtime/external-expert.md"
 require_file "runtime/logging.md"
 require_file "runtime/model-efficiency.md"
@@ -723,7 +724,7 @@ for consumer in \
     fail "external-expert AUTO routing is not wired into $consumer"
 done
 
-for name in cm-challenge cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fix cm-refactor cm-check cm-runtime cm-notify; do
+for name in cm-challenge cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fast cm-fix cm-refactor cm-check cm-runtime cm-notify; do
   require_file "skills/$name/SKILL.md"
   require_file "compat/claude-commands/$name.md"
   wrapper="$ROOT/compat/claude-commands/$name.md"
@@ -734,6 +735,7 @@ for name in cm-challenge cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fix
 done
 
 # cm-check 第 2 组口径：除独立配置工具 cm-notify 外，核心 Skill 必须用链接或反引号路径引用真实存在的 runtime/ 合同。
+# cm-fast 与 cm-challenge 一样不在这个循环里：cm-fast 只靠自身正文执行，不引用 runtime/ 合同。
 for name in cm-idea cm-init cm-prd cm-ai cm-test cm-security cm-fix cm-refactor cm-check cm-runtime; do
   runtime_ref_ok=0
   for ref in $(grep -oE '(\]\(\.\./\.\./runtime/[A-Za-z0-9._/-]+\.(md|json|mjs)[)#]|`\.\./\.\./runtime/[A-Za-z0-9._/-]+\.(md|json|mjs)[`#])' "$ROOT/skills/$name/SKILL.md" | sed -E 's/^(\]\(|`)//; s/.$//'); do
@@ -955,17 +957,18 @@ grep -Fq 'policies.generate_cases' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq 'DELIVERY_MODE=diff|branch|draft-mr' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'delivery/pull_request' "$ROOT/skills/cm-ai/references/N8-finish.md" ||
   fail "workflow policies are parsed but not consumed by their execution nodes"
-# The delivery hand-over is one reference with three callers; the command it names must exist and take
-# the option it tells the session to pass, and the log contract must know the event it tells it to write.
-handover="$ROOT/skills/cm-ai/references/delivery-handover.md"
+# The delivery hand-over is one shared reference that several flows point to; the command it names must exist and
+# take every option it tells the session to pass, and the log contract must know the event it tells it to write.
+handover="$ROOT/runtime/delivery-handover.md"
 [ -f "$handover" ] && [ -f "$ROOT/scripts/cm-delivery.mjs" ] && [ -f "$ROOT/scripts/cm-log-event.py" ] &&
   grep -Fq 'scripts/cm-delivery.mjs" run --specs "{SPECS_DIR}" --code-project "{CODE_PROJECT}" --unresolved' "$handover" &&
-  grep -Fq 'scripts/cm-log-event.py" --workflow cm-ai' "$handover" &&
+  grep -Fq 'scripts/cm-log-event.py" --workflow {本流程名}' "$handover" &&
   grep -Fq '"diagnostic": true' "$handover" &&
   grep -Fq '`pull_request`, `merge`' "$ROOT/runtime/logging.md" ||
   fail "delivery hand-over reference, its commands or its log event is missing"
 run_flags="$(grep -F "run:[[" "$ROOT/scripts/cm-delivery.mjs" || true)"
-for option in --specs --code-project --unresolved --repository; do
+passed_flags="$(grep -F 'cm-delivery.mjs" run' "$handover" | grep -o -- '--[a-z-]*' | sort -u || true)"
+for option in --specs --code-project --unresolved --repository $passed_flags; do
   case "$run_flags" in
     *"'$option'"*) ;;
     *) fail "cm-delivery.mjs run does not take $option, which the hand-over reference passes" ;;
@@ -984,11 +987,14 @@ grep -Fq '这条分支要交付的全部任务' "$handover" && grep -Fq -- '-han
   grep -Fq '用户当面的' "$handover" ||
   fail "delivery hand-over reference narrowed the unresolved list or dropped the person's own word"
 # Its callers: the exception in N8 1.7 and the call after run_done, the standing-authorization exception and
-# the closing report of the JS host, and the configuration contract.
+# the closing report of the JS host (both through the short cm-ai reference), and every file that names the shared one.
 [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/N8-finish.md")" -ge 2 ] &&
-  [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/js-host.md")" -ge 2 ] &&
-  grep -Fq 'delivery-handover' "$ROOT/runtime/workflow-config.md" ||
+  [ "$(grep -c 'delivery-handover' "$ROOT/skills/cm-ai/references/js-host.md")" -ge 2 ] ||
   fail "a caller no longer points to the delivery hand-over reference"
+for caller in skills/cm-ai/references/delivery-handover.md skills/cm-fix/SKILL.md skills/cm-refactor/SKILL.md skills/cm-test/SKILL.md runtime/workflow-config.md; do
+  grep -Fq 'runtime/delivery-handover.md' "$ROOT/$caller" ||
+    fail "$caller no longer points to runtime/delivery-handover.md"
+done
 grep -Fq 'cm-spec-manifest.py' "$ROOT/skills/cm-prd/SKILL.md" &&
   grep -Fq -- '--status-file' "$ROOT/skills/cm-ai/references/N1-init.md" &&
   grep -Fq 'specFiles' "$ROOT/runtime/test-contract.md" ||

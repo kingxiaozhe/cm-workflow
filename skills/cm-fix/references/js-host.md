@@ -233,8 +233,31 @@ beforeSha256严格复制expected中该路径的摘要（原不存在则null）�
 （证据缺、环境不符、清理失败）以及它们的 `revision_` 形式不是应答失败，但处理好原因后可在原运行重跑这一步：以 `--allow-rerun-blocked-step` 启动 cm-fix 宿主，
 发送 `{"requestId":"rerun-1","operation":"rerun_blocked_step","reason":"已处理的阻断原因"}`（驾驶员：PLAN `reason` + `permissions` 含该旗标）。
 宿主追加 `fix-blocked-rerun-N`（绑定该步骤 intent 与阻断结果的摘要），阶段回到该步骤的 `*_required`，下次执行用 `-retry-N-` ID；阻断结果保留为历史，
-写测试/修复同样固定基线。每个步骤最多重跑 2 次（`status.blockedRerun` 显示已用次数），用满报 `fix_blocked_rerun_limit`。`defect_remaining`/`regressed` 仍走 `prepare_revision`。
-QA 修复子流程经父宿主 `fix_action` 同样可用（`--allow-qa-fix-rerun-blocked-step`），见下节「QA 修复子流程的恢复操作」。
+写测试/修复同样固定基线。每个步骤最多重跑 2 次（`status.blockedRerun` 显示已用次数），用满报 `fix_blocked_rerun_limit`。回归结论是 `defect_remaining`/`regressed` 时，重跑只适合环境原因；修复本身不对，审查前用下节 `rewrite_step`，审查之后的审后回归不过才走 `prepare_revision`。
+QA 修复子流程经父宿主 `fix_action` 同样可用（`--allow-qa-fix-rerun-blocked-step`），见后文「QA 修复子流程的恢复操作」。
+
+### 审查前原地重写
+
+第一轮最终审查之前，测试或修复写错了，在原运行里重写，不取消重开：
+
+| 停在 | 条件 | 回到 |
+| --- | --- | --- |
+| `red_test_not_confirmed`、`red_test_blocked` | 配置了 `testAuthor`；没用过 `prepare_command_correction` | `test_author_required` |
+| `regression_blocked` | 回归结论是 `defect_remaining` 或 `regressed`；没用过测试类型更正 | `repair_required` |
+
+以 `--allow-rewrite-step` 启动宿主，发送 `{"requestId":"rewrite-1","operation":"rewrite_step","reason":"断言写错了字段"}`（驾驶员：PLAN `reason` + `permissions` 含该旗标，可不带 `answers`）。
+`status.rewrite` 有值才可用，写测试和写修复各最多 2 次，用满报 `fix_rewrite_limit` 并交人判断。它只退回阶段，写测试、红灯、修复、回归仍各看各的开关。
+
+顺序不能反：
+1. 先发 `rewrite_step`，在这之前不改动也不还原任何文件；否则阶段变成证据失效，报 `fix_rewrite_unavailable`，写回原内容后可再发。
+2. 更新 `test-edits.json` 或 `repair-edits.json`；内容本身写错却不更新，会原样重放、白耗一次。
+3. 受保护模式，或上次多改了这次不需要的文件，这时才还原到动手前的内容。受保护模式没还原会报 `fix_protected_residue` 并列出文件。
+
+宿主追加 `fix-rewrite-N`，失败的记录和红灯输出保留，审查看到的改前内容仍是第一次动手前的样子；重写经过写进交接证据供独立审查核对。
+不能用的情况：红灯已经确认（那时发现测试写错仍要取消重开，防止为了让修复通过而改松测试）、回归无法判断或没跑成（用 `rerun_blocked_step`）、纯视觉缺陷、第二轮、QA 修复子运行。
+Jest 报找不到配置文件时先走[命令更正](command-correction.md)，它只管这一种错误：重写之后不能再更正，更正之后也不能再重写测试。其他命令写错不能在原运行里改。
+红灯因环境原因没跑成或没按预期失败时，`rerun_blocked_step` 不能用：先处理好环境、确认上次的测试进程已结束，再发 `rewrite_step`，答案文件可以不变，照样占一次次数。
+重写修复之前先确认错在修复：红灯测试断言写错、新测试自己弄坏了类型检查，重写修复都没有用。
 
 ### QA 修复子流程的恢复操作
 

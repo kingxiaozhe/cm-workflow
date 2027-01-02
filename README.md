@@ -17,6 +17,15 @@
 
 ## 最近更新
 
+**0.31.0**
+
+- **修 bug 流程更快**：找到原因后直接建正式运行，不再先在临时副本里完整做一遍。三个真实缺陷各重跑一遍，合计从约 154 分钟降到约 100 分钟，花费基本没降；样本小，只能当大概。
+- **修 bug 时测试或修复写错了，审查前能在原运行重写**：用 `rewrite_step`（开关 `--allow-rewrite-step`）回到写错的那一步，各最多 2 次，失败记录都保留给独立审查看。修复前的失败一旦确认，就不能再用它改测试。
+- **新增只读的交付清单 `cm-delivery.mjs manifest`**：列出哪些改动已通过独立审查、哪些运行没做完、规格是否仍是批准时的内容。
+- **收尾时可以把推送和合并转交给本机的交付增强包**：写功能、修 bug、只整理结构、补测试四个流程都支持；没装增强包时和以前完全一样。
+- **看板的度量表能排序、筛选、搜索和翻页**：刷新不再清掉选中的文字，文件里的内容一律按纯文本显示。
+- 其余改动见 [CHANGELOG](CHANGELOG.md)。
+
 **0.30.0**
 
 - **许可证从 MIT 换成 PolyForm Shield 1.0.0**：个人和公司照旧免费使用、修改；不能拿它提供与 CM Workflow 竞争、或与许可方及其关联方用它提供的产品竞争的产品或服务，免费提供也算。0.29.0 及更早版本仍按 MIT。以 [LICENSE](LICENSE) 原文为准，说明见 [License](#license)。
@@ -392,7 +401,7 @@ $cm-check
 
 仓库直接分发 Skills 和脚本，无需在仓库根目录运行 `npm install` 或构建。完整安装行为、覆盖范围和卸载说明见[安装指南](docs/installation.md)。
 
-需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.30.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
+需要固定版本时可使用 `npx @aibyzero/cm-workflow@0.31.0 install`，请在 CM Workflow 源码仓库以外的目录执行，例如用户主目录。npm 安装入口复用原安装器，要求与覆盖范围见[安装指南](docs/installation.md#npm-installation-macos-codex)。
 
 ## 升级旧版本
 
@@ -424,7 +433,7 @@ git pull --ff-only origin main
 
 ## 选择命令
 
-以下是十二个核心入口（含可选讨论入口 cm-challenge 与独立配置工具 cm-runtime、cm-notify）。Codex 使用 `$cm-*`，Claude Code 使用 `/cm-*`。
+以下是十三个核心入口（含可选讨论入口 cm-challenge、试用入口 cm-fast 与独立配置工具 cm-runtime、cm-notify）。Codex 使用 `$cm-*`，Claude Code 使用 `/cm-*`。
 
 | 你想做什么 | Codex 入口 | 产出或下一步 |
 | --- | --- | --- |
@@ -436,6 +445,7 @@ git pull --ff-only origin main
 | 安全扫描与业务复核 | `$cm-security`（全量用 `--all`） | 漏洞候选、业务影响与未检查范围 |
 | 测试已有功能 | `$cm-test {项目路径}` | 分层测试结果与证据 |
 | 修复可复现缺陷 | `$cm-fix {specs路径} {项目路径} {问题}` | 红灯测试、最小修复、回归验证 |
+| 用最少步骤修小 bug 或做小功能（试用） | `$cm-fast {需求}` | 本地提交与验证说明；保留独立审查，碰到高风险或大改动会停下，请你改走完整流程 |
 | 整理结构并保持行为 | `$cm-refactor` | 按行为等价约束分批重构 |
 | 查看/切换运行时声明 | `$cm-runtime` 默认查看并保留；主动选修改才进入预设向导 | 中英提示；预览后明确确认才写；高级模型入口只提供说明；仅影响新 run |
 | 切换手机提醒渠道 | `$cm-notify` 查看；`bark` / `pushplus` 切换；`test` 发测试推送；`preview` 预览文案；`off` 关闭 | 同一时刻只开一个渠道；密钥由你自己填进文件，命令只检查能否解析、从不显示；暂不支持 Windows |
@@ -481,7 +491,7 @@ $cm-ai ~/projects/my-app-specs ~/code/my-app
 
 JS 运行器按 N1–N8 管理初始化、Feature、开发、审查、任务完成、QA、上下文重载和收尾。任务完成与整轮运行完成分别检查；必需 QA 或文档核验未通过时，不能宣布整轮交付完成。
 
-交付策略可以是本地 `diff`、本地 `branch` 或 `draft-mr`。实际 Git 操作仍受宿主能力和当前授权约束；配置 `draft-mr` 本身不会授予 push 或创建 PR/MR 的权限；本机装了交付增强包、有授权记录且核对全过时，整轮收尾后由它推送并开草稿合并申请，授权到合并档才合并（`skills/cm-ai/references/delivery-handover.md`）。生产发布保留人工确认。
+交付策略可以是本地 `diff`、本地 `branch` 或 `draft-mr`。实际 Git 操作仍受宿主能力和当前授权约束；配置 `draft-mr` 本身不会授予 push 或创建 PR/MR 的权限；本机装了交付增强包、有授权记录且核对全过时，四个开发流程收尾时由它推送并开草稿合并申请，授权到合并档才合并（`runtime/delivery-handover.md`）。生产发布保留人工确认。
 
 ## 测试已有功能
 
@@ -597,12 +607,13 @@ Pi 资源加载器直接发现 Skills 与 Prompts，不运行上述安装器，�
 
 `skills/` 保存工作流与角色规则，`runtime/js/cm-ai/` 保存共享 JS 实现，`scripts/` 提供入口、单步驾驭员（`cm-*-drive.mjs`）与验证工具。`experiments/js-orchestration/` 是历史兼容夹具，CI 单独跑它但不阻断合并。`compat/claude-commands/` 只做历史命令转发；根 `package.json` 保存 Pi/BYZ 包元数据和 npm 安装命令入口，无 npm 依赖或构建脚本。
 
-入口目录与计数：12 个核心入口（包括可选讨论入口 `cm-challenge` 与独立工具 `cm-runtime`、`cm-notify`），11 个工种 Skill 与 6 个兼容 agent；独立工具不参与工种配对。
+入口目录与计数：13 个核心入口（包括可选讨论入口 `cm-challenge`、试用入口 `cm-fast` 与独立工具 `cm-runtime`、`cm-notify`），11 个工种 Skill 与 6 个兼容 agent；独立工具不参与工种配对。
 
 ```text
 skills/
 ├── cm-{idea,init,prd,ai,test,security,fix,refactor,check}/
 ├── cm-challenge/                # 可选方案推敲，不进入 N1–N8
+├── cm-fast/                     # 快速通道（试用），不进入 N1–N8
 ├── cm-runtime/                  # 独立声明工具，不进入 N1–N8
 ├── cm-notify/                   # 独立提醒渠道工具，不进入 N1–N8
 ├── cm-*-engineer/、cm-*-expert/、cm-*-manager/、cm-doc-syncer/

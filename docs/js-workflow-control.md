@@ -111,6 +111,16 @@ cm-ai 宿主返回的可选 `guidance` 说明当前阻塞与下一步：`summary
 `advance`/`run` 不自行放弃，放弃不跳过原阶段的校验、授权和独立审查。
 诊断答案（首次、观察复诊、重新诊断）不合格时宿主报 `invalid_diagnosis`（诊断里写明字段与上限），不再静默成 `unknown`；首次与观察复诊仍按本节放弃重做，`pending=rediagnosis` 则用原 `rediagnose` 在同一登记下重新作答。
 
+## cm-fix 审查前原地重写
+
+第一轮最终审查之前，红灯测试没按预期失败或没跑成（`red_test_not_confirmed`、`red_test_blocked`），或修复后回归结论为
+`defect_remaining`、`regressed` 时，以 `--allow-rewrite-step` 启动 cm-fix 宿主，发送
+`{"requestId":"rewrite-1","operation":"rewrite_step","reason":"具体原因"}`，回到写测试或写修复重写。
+两个目标各最多 2 次；原因规则同 `abandon_step`。宿主追加 `fix-rewrite-N` 和 `rerun` 日志，失败记录、红灯输出与改前基线不变，
+重写经过进入交接证据。红灯确认后不能再原地重写测试；QA 修复子流程不开放。
+放弃、阻断重跑、命令更正和重写共用每个步骤 8 次的重做编号上限，超过时分别报 `fix_abandon_limit`、`fix_blocked_rerun_unavailable`、`fix_rewrite_unavailable`。
+条件与操作顺序见 [cm-fix 宿主接线](../skills/cm-fix/references/js-host.md#审查前原地重写)。
+
 ## cm-fix 原因审查与第二轮最终审查的一次性放弃重审
 
 原因审查或第二轮最终审查已登记但没有审查结论（宿主中途被杀、超时、断连或取消）时，`status.stage=unknown`
@@ -387,7 +397,7 @@ scope 和 requirements 是相对代码根的已有 runner 输入，不是额外�
 
 **任务语法 3（`- 开发: 会话`）**：语法 3 与 2 的任务行完全相同，只多认一种任务子项 `- 开发: 会话`（别名 `developer: session`；写开发进程/`provider` 视为默认），表示该任务由当前会话完成（例如浏览器人工走查），只能是功能的最后一个任务、最多一个、不进并行组。语法 1、2 下同一行仍是说明文字，不重新赋义。版本按规格目录绑定：`/cm:prd` 新会话在规格目录还没有 `.cm-specs-status` 或其 `taskGrammar` 已是 3 时绑定语法 3 与当前自检规则 9（会话任务位置检查，要求新写的会话任务在自己下面声明执行脚本文件、核对走查内容的 `- 必跑检查:`，并要求每个未完成任务的必验合同没有说不清的条目），否则沿用语法 2 与规则 10（规则 6 加同一项合同检查）；旧会话按自己绑定的规则继续（无绑定字段时取语法 2、规则 3 的固定值；规则 7 是未发布的首版证据检查，只供它落盘的记录按原样复算）；首次发布写会话绑定的语法，此后发布与批准沿用状态里携带的语法，2 不会被批准成 3。批次规划从语法 3 的 tasks.md 生成 `batch.memberDevelopment`（只列会话成员），v2 `development:"provider"` 批次里这些成员不交开发进程，由驾驶员的实时 `develop` 请求交给会话（见 `docs/live-evidence-drivers.md`）。旧版本批准的 manifest 按旧归一化规则计算，核验时每行同时接受新旧规则的摘要，因此已批准的规格原样继续匹配（有意的小幅放宽：旧批准下全角冒号或缩进任务行的勾选变化也按运行时标记处理）；只有旧规则下批准时就已勾选的无冒号／缩进任务行，在之后再勾选别的此类任务时仍会漂移，需要重新批准一次（新批准按新规则记录）。
 
-规格待审批时先展示摘要卡并请用户回复“开始”（例外：常设授权开着、cm-prd 发布时判定规格无风险点，`cm-ai-admission.mjs --approve --standing-initial` 直接批准，见 `skills/cm-ai/references/standing-initial-approval.md`）。只识别“开始”“开始吧”“可以开始”“确认开始”“开始执行”“现在开始”“可以，请开始开发”“开工”“开工吧”“批准开工”“同意开工”“批准开始”“同意开始”及其尾部标点/空白（整句匹配，“开始开发”“请开始开发”等仍不算）；单独的“批准”“同意”和带附加条件的句子同样不算；泛化授权仍是 `not_approval`，提示明确回复“开始”。`--approve` 写入仍须原完整准入门禁。
+规格待审批时先展示摘要卡并请用户回复“开始”（例外：常设授权开着、cm-prd 发布时判定规格无风险点，`cm-ai-admission.mjs --approve --standing-initial` 直接批准，见 `skills/cm-ai/references/standing-initial-approval.md`）。只识别“开始”“开始吧”“可以开始”“确认开始”“开始执行”“现在开始”“可以，请开始开发”“开工”“开工吧”“批准开工”“同意开工”“批准开始”“同意开始”及其尾部标点/空白，字词之间的逗号、顿号、句号和空白不影响识别（“批准，开工”等于“批准开工”；整句匹配，“开始开发”“请开始开发”等仍不算）；单独的“批准”“同意”和带附加条件的句子同样不算；泛化授权仍是 `not_approval`，提示明确回复“开始”。`--approve` 写入仍须原完整准入门禁。
 
 ```bash
 node scripts/cm-ai-run.mjs serve --config /absolute/run.json --mode create

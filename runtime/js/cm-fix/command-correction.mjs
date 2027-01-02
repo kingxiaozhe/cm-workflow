@@ -1,4 +1,5 @@
 // Read-only qualification and immutable record validation for one startup correction.
+import path from 'node:path';
 import {digest,json,need,shape} from '../cm-ai/effect-contract.mjs';
 import {verifyFixRedEvidence} from './red-test.mjs';
 import {COMMAND_CORRECTION,correctionRow,deriveJestCorrection,readCorrectionConfig,correctionFiles} from './jest-command-correction.mjs';
@@ -20,6 +21,9 @@ export function inspectCommandCorrectionTarget({configuration,records,status,spe
  need(!correctionRow(records),'fix_command_correction_used');
  need(status.stage==='red_test_not_confirmed'&&status.redTest?.status==='not_red'
   &&!configuration.qaSource&&!configuration.externalModels&&!configuration.executionPolicy,'fix_command_correction_unavailable');
+ // Only the first red test result qualifies: after a rewrite or a repeated red test the record
+ // validation above refuses, so the preview must refuse too.
+ need(records.at(-1)?.id==='fix-red-test-result','fix_command_correction_history');
  const raw=verifyFixRedEvidence(status.redTest,configuration.redTest,specsRoot);
  const stderr=Buffer.from(raw.stderrBase64,'base64').toString('utf8');
  const stdout=Buffer.from(raw.stdoutBase64,'base64').toString('utf8');
@@ -31,7 +35,21 @@ export function inspectCommandCorrectionTarget({configuration,records,status,spe
  const mutable=[...(configuration.repair?.scope??[]),...(configuration.redTest?.testFiles??[]),...(configuration.baseline?.testFiles??[])];
  need(!mutable.includes(declaration.path),'fix_command_correction_config');
  const configFile=readCorrectionConfig(configuration,declaration),commands=deriveJestCorrection(configuration,declaration,configFile),files=correctionFiles(configuration,declaration);
+ // A red command that already names a config would not change; correcting only the others cannot help.
+ need(commands.some(c=>c.id==='red-test'),'fix_command_correction_unavailable');
  need(commands.every(c=>!c.before.includes('--')&&!c.before.includes('-c')),'fix_command_correction_config');
  return {configurationDigest:digest(configuration),historyDigest:digest(records),redResultDigest:digest(records.at(-1)),outputSha256:status.redTest.output.sha256,
   declaration:json(declaration),configFile,commands,files,snapshotDigest:digest(files)};
+}
+// Whether prepare_command_correction would still be accepted, for guidance only. The package.json can
+// only sit in --rootDir.
+export function commandCorrectionAvailable({configuration,records,status,specsRoot}){
+ if(status.stage!=='red_test_not_confirmed')return false;
+ const command=configuration.redTest?.command??[],at=command.indexOf('--rootDir');
+ if(at<0||!command[at+1])return false;
+ try{
+  inspectCommandCorrectionTarget({configuration,records,status,specsRoot,
+   declaration:{kind:'jest-config-path',path:path.posix.join(command[at+1],'package.json')}});
+  return true;
+ }catch{return false;}
 }
